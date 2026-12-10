@@ -109,6 +109,24 @@ Memory tools:
 Memory is injected as append-only instruction entries: a snapshot at session
 start and deltas afterwards. Existing entries are never rewritten.
 
+## Cross-device
+
+OpenCode sessions live in each device's local database and are not synced.
+oh-my-team keeps portable project intent separate from device-local runtime:
+
+- Portable: `.oh-my-team/project.json`, `.oh-my-team/plan.json`,
+  `.oh-my-team/memory/team.md`, and
+  `.oh-my-team/agents/<role>/{memory.md,skills.json,skills/}`.
+- Device-local: `state.json`, `memory/meta/`, snapshots, queue, worktrees, and
+  `runtime/device.json`.
+
+The whole `.oh-my-team/` directory stays git-ignored; copy portable files
+manually or with external sync. On the first Chief chat on a new device, the
+plugin recreates missing role sessions at the project root, repairs stale or
+foreign bindings, and injects full memory snapshots. It does not prompt agents
+or create worktrees; `team_spawn` does that. See
+[docs/cross-device.md](docs/cross-device.md).
+
 ## Project state
 
 ```text
@@ -147,6 +165,7 @@ pnpm test
 - [Architecture](docs/architecture.md)
 - [Agent roles](docs/agents.md)
 - [OpenCode compatibility notes](docs/compatibility.md)
+- [Cross-device use](docs/cross-device.md)
 - [Memory v1 plan](docs/plans/memory-v1.md)
 - [Migration from opencode-team](docs/migration.md)
 - [Release](docs/release.md)
