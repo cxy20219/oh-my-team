@@ -200,6 +200,14 @@ const waitSchema = {
   additionalProperties: false,
 } as const;
 
+const reportSchema = {
+  type: "object",
+  properties: {
+    roles: { type: "array", items: { type: "string" } },
+  },
+  additionalProperties: false,
+} as const;
+
 const collectSchema = {
   type: "object",
   properties: {
@@ -709,6 +717,78 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           }
           await sleep(pollMs, context.signal);
         }
+      },
+    });
+
+    editor.add({
+      name: "report",
+      description:
+        "Build a final markdown report from state, live status, branch commits, diffstat, and blockers.",
+      input: reportSchema,
+      options: { codemode: true },
+      execute: async (input) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as { roles?: string[] };
+        const selected =
+          value.roles && value.roles.length > 0
+            ? state.sessions.filter((session) => value.roles!.includes(session.role))
+            : state.sessions;
+        const lines = [
+          "# Team Report",
+          "",
+          `Project: \`${state.projectRoot}\``,
+          `Base: ${state.base}`,
+          `Updated: ${state.updatedAt}`,
+          "",
+          "| role | status | agent | live | commits | blocker |",
+          "|---|---|---|---|---|---|",
+        ];
+        const details: string[] = [];
+        for (const session of selected) {
+          let live = "-";
+          try {
+            const status = await liveStatus(ctx, session);
+            live = status.blocked
+              ? "blocked"
+              : status.final
+                ? `final:${status.outcome ?? "-"}`
+                : status.running
+                  ? "running"
+                  : "waiting";
+          } catch (error) {
+            live = `error:${String(error).slice(0, 80)}`;
+          }
+          let commits = "-";
+          let diffstat = "";
+          try {
+            const log = await git(root, [
+              "log",
+              "--oneline",
+              `${state.base}..${session.branch}`,
+            ]);
+            commits = log
+              ? `${log.split("\n").length}`
+              : "0";
+            const stat = await git(root, [
+              "diff",
+              "--stat",
+              `${state.base}..${session.branch}`,
+            ]);
+            diffstat = stat;
+          } catch {
+            commits = "?";
+          }
+          lines.push(
+            `| ${session.role} | ${session.status} | ${session.agent ?? "-"} | ${live} | ${commits} | ${session.blocker.replaceAll("|", "\\|") || "-"} |`,
+          );
+          details.push(
+            `## ${session.role}\nstatus=${session.status} live=${live} branch=${session.branch}\n\n${
+              diffstat ? `\`\`\`\n${diffstat}\n\`\`\`` : "(no diffstat)"
+            }`,
+          );
+        }
+        return { content: `${lines.join("\n")}\n\n${details.join("\n\n")}` };
       },
     });
 
