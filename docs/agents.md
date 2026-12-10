@@ -86,6 +86,12 @@ They are recreated on demand and are safe to delete.
   unchanged.
 - Agent definitions are retained after cleanup; only worktrees are removed.
 
+## Model inheritance
+
+A worker session inherits the Chief session's selected model when it is created.
+This keeps provider/auth/region behavior consistent between Chief and workers.
+Override it per role with `model: { providerID, id }` in `team_spawn`.
+
 ## Role overrides
 
 `team_spawn` also accepts `title`, `instructions`, `hidden`, `color`, `model`,

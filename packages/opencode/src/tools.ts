@@ -502,6 +502,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const lines: string[] = [];
         const prepared: Prepared[] = [];
         const warnings: string[] = [];
+        const caller = await ctx.session.get({ sessionID: context.sessionID });
+        const inheritedModel = caller.model;
         const plan = await readPlan(root);
         if (plan?.base && plan.base !== value.base) {
           warnings.push(`plan base ${plan.base} != spawn base ${value.base}`);
@@ -544,6 +546,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             });
           }
 
+          const model = spec.model ?? inheritedModel;
           let sessionID = existing?.sessionID;
           if (sessionID) {
             try {
@@ -552,6 +555,14 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               await ctx.session.update({ sessionID, title: spec.title });
               if (info.agent !== ensured.agentID) {
                 await ctx.session.switchAgent({ sessionID, agent: ensured.agentID });
+              }
+              if (
+                model &&
+                (info.model?.providerID !== model.providerID ||
+                  info.model?.id !== model.id ||
+                  info.model?.variant !== model.variant)
+              ) {
+                await ctx.session.switchModel({ sessionID, model });
               }
             } catch {
               sessionID = undefined;
@@ -562,6 +573,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               title: spec.title,
               location: { directory },
               agent: ensured.agentID,
+              ...(model ? { model } : {}),
               metadata: {
                 "oh-my-team": {
                   role: spec.role,

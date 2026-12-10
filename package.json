@@ -8,7 +8,9 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:live": "pnpm build && node scripts/live-test.mjs",
+    "test:live:model": "pnpm build && node scripts/live-test.mjs --with-model"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
