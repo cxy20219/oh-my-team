@@ -1,4 +1,51 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { teamRoot } from "./state.js";
 import type { TeamPlan } from "./types.js";
+
+export interface PlanFile {
+  version: 1;
+  base?: string;
+  plan: TeamPlan;
+  updatedAt: string;
+}
+
+export function planFile(projectRoot: string): string {
+  return join(teamRoot(projectRoot), "plan.json");
+}
+
+export async function writePlan(
+  projectRoot: string,
+  plan: TeamPlan,
+  base?: string,
+): Promise<PlanFile> {
+  const value: PlanFile = {
+    version: 1,
+    ...(base ? { base } : {}),
+    plan,
+    updatedAt: new Date().toISOString(),
+  };
+  const path = planFile(projectRoot);
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await rename(tmp, path);
+  return value;
+}
+
+export async function readPlan(projectRoot: string): Promise<PlanFile | undefined> {
+  try {
+    const raw = await readFile(planFile(projectRoot), "utf8");
+    const value = JSON.parse(raw) as PlanFile;
+    if (value.version !== 1 || !value.plan || !Array.isArray(value.plan.workstreams)) {
+      return undefined;
+    }
+    return value;
+  } catch {
+    return undefined;
+  }
+}
 
 export function validatePlan(plan: unknown): string[] {
   const errors: string[] = [];

@@ -7,13 +7,16 @@ import {
   findSession,
   markSession,
   migrateLegacyState,
+  readPlan,
   nowIso,
   readTeamState,
   renderSessionState,
   roleAgentID,
   sessionStateFile,
   worktreePath,
+  writePlan,
   type RolePermission,
+  type TeamPlan,
   type TeamSession,
   type TeamState,
   type TeamStatus,
@@ -51,6 +54,7 @@ const fileSchema = {
 const planSchema = {
   type: "object",
   properties: {
+    base: { type: "string" },
     goal: { type: "string" },
     acceptance: { type: "array", items: { type: "string" } },
     nonGoals: { type: "array", items: { type: "string" } },
@@ -423,13 +427,27 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: planSchema,
       options: { codemode: true },
       execute: async (input) => {
+        const root = projectRoot(ctx);
         const { validatePlan } = await import("@oh-my-team/core");
         const errors = validatePlan(input);
+        if (errors.length > 0) {
+          return {
+            content: `plan: ${errors.length} error(s)\n- ${errors.join("\n- ")}`,
+            metadata: { errors },
+          };
+        }
+        const value = input as {
+          base?: string;
+          goal: string;
+          acceptance: string[];
+          workstreams: Array<Record<string, unknown>>;
+        } & Record<string, unknown>;
+        const base = value.base ?? "main";
+        const { base: _base, ...plan } = value;
+        await writePlan(root, plan as unknown as TeamPlan, base);
         return {
-          content:
-            errors.length === 0
-              ? "plan: ok"
-              : `plan: ${errors.length} error(s)\n- ${errors.join("\n- ")}`,
+          content: `plan: ok\nbase=${base}\nworkstreams=${value.workstreams.length}\nplan=${root}/.oh-my-team/plan.json`,
+          metadata: { base, workstreams: value.workstreams.length },
         };
       },
     });
@@ -484,6 +502,13 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const lines: string[] = [];
         const prepared: Prepared[] = [];
         const warnings: string[] = [];
+        const plan = await readPlan(root);
+        if (plan?.base && plan.base !== value.base) {
+          warnings.push(`plan base ${plan.base} != spawn base ${value.base}`);
+        }
+        const plannedRoles = new Set(
+          plan?.plan.workstreams.map((workstream) => workstream.role) ?? [],
+        );
         const forwarded =
           value.forwardAttachments === false
             ? []
@@ -504,6 +529,9 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             ...(spec.permissions ? { permissions: spec.permissions } : {}),
           });
           if (ensured.warning) warnings.push(ensured.warning);
+          if (plan && !plannedRoles.has(spec.role)) {
+            warnings.push(`role ${spec.role} is not in the saved plan`);
+          }
 
           const existing = findSession(state, spec.role);
           const directory = worktreePath(root, spec.role);
@@ -745,16 +773,23 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           value.roles && value.roles.length > 0
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
             : state.sessions;
+        const plan = await readPlan(root);
         const lines = [
           "# Team Report",
           "",
           `Project: \`${state.projectRoot}\``,
           `Base: ${state.base}`,
           `Updated: ${state.updatedAt}`,
+        ];
+        if (plan) {
+          lines.push("", `Goal: ${plan.plan.goal}`, "", "Acceptance:");
+          for (const item of plan.plan.acceptance) lines.push(`- ${item}`);
+        }
+        lines.push(
           "",
           "| role | status | agent | live | commits | blocker |",
           "|---|---|---|---|---|---|",
-        ];
+        );
         const details: string[] = [];
         for (const session of selected) {
           let live = "-";

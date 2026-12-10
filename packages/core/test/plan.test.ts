@@ -1,5 +1,8 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { validatePlan } from "../src/index.js";
+import { readPlan, validatePlan, writePlan } from "../src/index.js";
 
 describe("team plan", () => {
   it("accepts a plan with unique workstreams", () => {
@@ -72,5 +75,33 @@ describe("team plan", () => {
     });
     expect(errors).toContain("duplicate workstream agent: team-backend");
     expect(errors).toContain("workstreams[2].agent is reserved: chief");
+  });
+});
+
+describe("plan file", () => {
+  it("writes and reads the plan with its base", async () => {
+    const root = await mkdtemp(join(tmpdir(), "oh-my-team-plan-"));
+    try {
+      const plan = {
+        goal: "ship",
+        acceptance: ["tests pass"],
+        workstreams: [
+          {
+            role: "backend",
+            title: "后端开发",
+            deliverable: "API",
+            files: ["server/"],
+            acceptance: ["go test ./..."],
+          },
+        ],
+      };
+      await writePlan(root, plan, "main");
+      const loaded = await readPlan(root);
+      expect(loaded?.base).toBe("main");
+      expect(loaded?.plan.goal).toBe("ship");
+      expect(loaded?.plan.workstreams[0]?.role).toBe("backend");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
