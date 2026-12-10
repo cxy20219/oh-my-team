@@ -1,0 +1,170 @@
+import { Plugin } from "@opencode/plugin";
+import {
+  findSession,
+  nowIso,
+  publishSessionState,
+  readTeamState,
+  renderSessionState,
+  writeTeamState,
+  type TeamState,
+} from "@oh-my-team/core";
+import { CHIEF_SYSTEM } from "./chief-prompt.js";
+import { registerTools } from "./tools.js";
+import { STATE_KEY, type Ctx } from "./state-sync.js";
+
+function projectRoot(ctx: Ctx): string {
+  return ctx.location.project.canonical;
+}
+
+function option(ctx: Ctx, key: string, fallback: string): string {
+  const value = ctx.options[key];
+  return typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+async function registerChief(ctx: Ctx, agentID: string): Promise<void> {
+  await ctx.agent.transform((editor) => {
+    editor.update(agentID, (agent) => {
+      agent.description =
+        "Chief 团队总管（仅当前项目）：制定阶段计划，创建并指挥顶层会话，负责分工、跟进、解阻、验收和汇报";
+      agent.mode = "primary";
+      agent.system = CHIEF_SYSTEM;
+      agent.color = "#3b82f6";
+      agent.permissions = [
+        { action: "subagent", resource: "*", effect: "deny" },
+        { action: "skill", resource: "*", effect: "allow" },
+        { action: "shell", resource: "*", effect: "allow" },
+        { action: "shell", resource: "opencode session delete *", effect: "ask" },
+        { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
+      ];
+    });
+  });
+}
+
+async function registerCommands(ctx: Ctx): Promise<void> {
+  await ctx.command.transform((editor) => {
+    editor.add({
+      name: "team-status",
+      description: "Show oh-my-team project session state",
+      execute: async ({ sessionID }) => {
+        await ctx.session.prompt({
+          sessionID,
+          text: "Use the team_status tool to show the current project's team sessions, then summarize the state.",
+        });
+      },
+    });
+    editor.add({
+      name: "team-plan",
+      description: "Create and validate an oh-my-team plan",
+      execute: async ({ sessionID }) => {
+        await ctx.session.prompt({
+          sessionID,
+          text: "Draft an oh-my-team plan with goal, acceptance, workstreams, file boundaries, dependencies, risks and communication cadence. Use team_plan to validate it before team_spawn.",
+        });
+      },
+    });
+  });
+}
+
+type EventLike = {
+  type: string;
+  data?: { sessionID?: string };
+};
+
+async function handleEvent(
+  ctx: Ctx,
+  state: TeamState,
+  root: string,
+  event: EventLike,
+): Promise<void> {
+  const sessionID = event.data?.sessionID;
+  if (!sessionID) return;
+  const session = state.sessions.find((item) => item.sessionID === sessionID);
+  if (!session) return;
+  if (session.status === "done") return;
+
+  switch (event.type) {
+    case "session.execution.started":
+      session.status = "running";
+      session.blocker = "";
+      break;
+    case "session.execution.succeeded":
+      session.status = "review";
+      session.blocker = "";
+      break;
+    case "session.execution.failed":
+      session.status = "blocked";
+      session.blocker = "execution failed";
+      break;
+    case "session.execution.interrupted":
+      session.status = "blocked";
+      session.blocker = "execution interrupted";
+      break;
+    case "session.idle":
+      if (session.status === "running") session.status = "review";
+      break;
+    case "permission.asked":
+      session.status = "blocked";
+      session.blocker = "permission pending";
+      break;
+    case "form.created":
+      session.status = "blocked";
+      session.blocker = "form pending";
+      break;
+    default:
+      return;
+  }
+  session.updatedAt = nowIso();
+  const saved = await writeTeamState(root, state);
+  await publishSessionState(root, saved);
+  await ctx.session.instructions.entry.put({
+    sessionID,
+    key: STATE_KEY,
+    value: renderSessionState(saved),
+  });
+}
+
+async function watchEvents(ctx: Ctx, root: string, controller: AbortController): Promise<void> {
+  let queue: Promise<void> = Promise.resolve();
+  const events = ctx.event.subscribe({
+    types: [
+      "session.execution.started",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+      "session.idle",
+      "permission.asked",
+      "form.created",
+    ],
+    signal: controller.signal,
+  });
+  for await (const event of events) {
+    const typed = event as EventLike;
+    queue = queue
+      .then(async () => {
+        const state = await readTeamState(root);
+        await handleEvent(ctx, state, root, typed);
+      })
+      .catch((error) => {
+        console.error("[oh-my-team] event sync failed", error);
+      });
+  }
+}
+
+export default Plugin.define({
+  id: "oh-my-team",
+  async setup(ctx) {
+    const root = projectRoot(ctx);
+    const agentID = option(ctx, "agentID", "chief");
+    const workerAgent = option(ctx, "workerAgent", "build");
+
+    await registerChief(ctx, agentID);
+    await registerTools(ctx, workerAgent);
+    await registerCommands(ctx);
+
+    const controller = new AbortController();
+    void watchEvents(ctx, root, controller).catch((error) => {
+      console.error("[oh-my-team] event watcher failed", error);
+    });
+    return () => controller.abort();
+  },
+});

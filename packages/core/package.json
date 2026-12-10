@@ -1,0 +1,36 @@
+{
+  "name": "@oh-my-team/core",
+  "version": "0.1.0",
+  "description": "Platform-neutral team planning, state, and project-local worktree primitives for oh-my-team.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxy20219/oh-my-team.git"
+  },
+  "homepage": "https://github.com/cxy20219/oh-my-team",
+  "bugs": {
+    "url": "https://github.com/cxy20219/oh-my-team/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "@oh-my-team/opencode",
+  "version": "0.1.0",
+  "description": "OpenCode plugin for oh-my-team: chief agent, team tools, project-local worktrees, and event-driven session state.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@oh-my-team/core": "workspace:*",
+    "@opencode/plugin": "^2.5.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxy20219/oh-my-team.git"
+  },
+  "homepage": "https://github.com/cxy20219/oh-my-team",
+  "bugs": {
+    "url": "https://github.com/cxy20219/oh-my-team/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

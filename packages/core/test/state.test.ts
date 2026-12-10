@@ -1,0 +1,74 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  assertProjectLocal,
+  createTeamState,
+  markSession,
+  publishSessionState,
+  readTeamState,
+  renderSessionState,
+  sessionStateFile,
+  stateFile,
+  writeTeamState,
+} from "../src/index.js";
+
+const roots: string[] = [];
+
+async function tempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "oh-my-team-core-"));
+  roots.push(root);
+  return root;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe("team state", () => {
+  it("writes, reads, marks, and renders sessions", async () => {
+    const root = await tempRoot();
+    let state = createTeamState(root, "master");
+    state.sessions.push({
+      role: "backend",
+      title: "后端开发",
+      branch: "team/backend",
+      directory: join(root, ".oh-my-team/worktrees/backend"),
+      status: "planned",
+      current: "",
+      blocker: "",
+      updatedAt: new Date().toISOString(),
+    });
+    state = await writeTeamState(root, state);
+    state = await markSession(root, state, "backend", {
+      status: "blocked",
+      current: "等待 schema",
+      blocker: "arch 未交付",
+    });
+
+    const loaded = await readTeamState(root);
+    expect(loaded.sessions[0]?.status).toBe("blocked");
+    expect(loaded.sessions[0]?.blocker).toBe("arch 未交付");
+
+    const markdown = renderSessionState(loaded);
+    expect(markdown).toContain("| backend | 后端开发 |");
+    expect(markdown).toContain("等待 schema");
+
+    const path = await publishSessionState(root, loaded);
+    expect(path).toBe(sessionStateFile(root));
+  });
+
+  it("rejects paths outside the project root", () => {
+    expect(() => assertProjectLocal("/repo", "/tmp/outside")).toThrow();
+    expect(() => assertProjectLocal("/repo", "/repo/.oh-my-team/state.json")).not.toThrow();
+  });
+
+  it("does not keep a temp file after atomic writes", async () => {
+    const root = await tempRoot();
+    await writeTeamState(root, createTeamState(root, "master"));
+    expect(stateFile(root)).toContain(".oh-my-team/state.json");
+    await expect(readFile(join(root, ".oh-my-team/state.json.tmp"))).rejects.toThrow();
+  });
+});
+
