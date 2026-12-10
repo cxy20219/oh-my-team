@@ -43,6 +43,7 @@ the same shared server.
 | 13 | Do file attachments preserve their source in session context? | **Yes.** `session.prompt({ files })` stores `data`, `mime`, `source`, and `name`; `session.context` returns them. | Auto-forward reads the latest user message with files. |
 | 14 | Are `/var` and `/private/var` file URIs interchangeable? | **Not as strings.** macOS temp paths may appear with either prefix. | Compare `realpath` for the project root and attachment path. |
 | 15 | Can state and markdown writes race? | **Yes.** Fixed temp names caused an `ENOENT` during spawn. | Use a unique temp name per atomic write. |
+| 16 | What is `ctx.location.project.canonical` inside a linked worktree? | **The main project root.** `location.directory` is the worktree, but `project.canonical` is the canonical checkout. | `projectRoot(ctx)` and `readTeamState` work from a worktree plugin instance. No separate family resolver is needed for state. |
 
 ## Design decisions
 
@@ -74,9 +75,9 @@ the same shared server.
 
 ## Remaining risks
 
-- Worktree locations may load a separate plugin instance or project context.
-  The main project registers the agent transform; a worktree-only server may
-  not see it. This must be covered by the project-family resolver.
+- Worktree plugin instances resolve `project.canonical` to the main checkout,
+  so state and role registration work. A worktree-only server still needs the
+  main checkout to exist for canonical resolution.
 - `experimental.idle`, `instructions.entry`, and `worktree.transform` are
   experimental APIs. Pin the OpenCode version in the README.
 - A user-defined agent with the same ID is detected by the `[oh-my-team]`
