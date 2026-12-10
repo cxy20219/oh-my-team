@@ -86,6 +86,11 @@ context hook. See [docs/agents.md](docs/agents.md).
 - `SESSION_STATE.md` is injected into team sessions as an instruction entry.
 - Sessions are retained after worktrees are cleaned; they are not deleted by default.
 
+## Compatibility
+
+- OpenCode `2.3.2`
+- `@opencode/plugin` `2.5.1` (pinned exactly)
+
 ## Development
 
 ```sh

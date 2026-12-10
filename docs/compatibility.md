@@ -1,6 +1,8 @@
 # OpenCode compatibility notes
 
 Tested on 2026-12-10 with OpenCode `2.3.2` and `@opencode/plugin 2.5.1`.
+The plugin dependency is pinned to exactly `2.5.1`; upgrade it together with a
+full probe run.
 
 These notes record the assumptions verified before building the role-agent
 system. They are intentionally concrete; re-run the probes when upgrading
