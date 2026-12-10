@@ -5,7 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dest = join(homedir(), ".config", "opencode", "oh-my-team-plugin");
+const dest = process.env.OH_MY_TEAM_PLUGIN_DIR
+  ? resolve(process.env.OH_MY_TEAM_PLUGIN_DIR)
+  : join(homedir(), ".config", "opencode", "oh-my-team-plugin");
 const plugin = join(repo, "packages", "opencode");
 const core = join(repo, "packages", "core");
 

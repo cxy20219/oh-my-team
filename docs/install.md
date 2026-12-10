@@ -40,7 +40,15 @@ OpenCode service caches ES module URLs. Rebuilding can leave the service with a
 stale core module and the plugin turns red. Copying the runtime files to a new
 directory gives the server fresh module URLs.
 
-Re-run `pnpm install:opencode` after changing the plugin, then `opencode reload`.
+Re-run the installer after changing the plugin, then `opencode reload`.
+
+For an already-running service, install into a **new** directory so the server
+sees fresh module URLs, then update the `plugins` entry:
+
+```sh
+OH_MY_TEAM_PLUGIN_DIR=~/.config/opencode/oh-my-team-plugin-2 pnpm install:opencode
+```
+
 
 ## Verify
 

@@ -48,31 +48,6 @@ async function registerChief(ctx: Ctx, agentID: string): Promise<void> {
   });
 }
 
-async function registerCommands(ctx: Ctx): Promise<void> {
-  await ctx.command.transform((editor) => {
-    editor.add({
-      name: "team-status",
-      description: "Show oh-my-team project session state",
-      execute: async ({ sessionID }) => {
-        await ctx.session.prompt({
-          sessionID,
-          text: "Use the team_status tool to show the current project's team sessions, then summarize the state.",
-        });
-      },
-    });
-    editor.add({
-      name: "team-plan",
-      description: "Create and validate an oh-my-team plan",
-      execute: async ({ sessionID }) => {
-        await ctx.session.prompt({
-          sessionID,
-          text: "Draft an oh-my-team plan with goal, acceptance, workstreams, file boundaries, dependencies, risks and communication cadence. Use team_plan to validate it before team_spawn.",
-        });
-      },
-    });
-  });
-}
-
 type EventLike = {
   type: string;
   data?: { sessionID?: string };
@@ -168,7 +143,6 @@ export default Plugin.define({
 
     await registerChief(ctx, agentID);
     await registerTools(ctx);
-    await registerCommands(ctx);
 
     try {
       const state = await readTeamState(root);

@@ -77,11 +77,6 @@ context hook. See [docs/agents.md](docs/agents.md).
 | `team_migrate` | Import legacy `.opencode-team.json` state without deleting it |
 | `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
-### Commands
-
-- `/team-plan`
-- `/team-status`
-
 ## Project state
 
 ```text
