@@ -117,6 +117,7 @@ pnpm test
 - [Architecture](docs/architecture.md)
 - [Agent roles](docs/agents.md)
 - [OpenCode compatibility notes](docs/compatibility.md)
+- [Migration from opencode-team](docs/migration.md)
 
 ## License
 
