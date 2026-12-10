@@ -74,6 +74,42 @@ export async function writeTeamState(
   return next;
 }
 
+const writeQueues = new Map<string, Promise<void>>();
+
+/**
+ * Serialize a read-modify-write cycle per project. Event and tool writers can
+ * overlap; a mutator always sees the latest state and returns false to skip a
+ * write when nothing changed.
+ */
+export async function updateTeamState(
+  projectRoot: string,
+  mutate: (state: TeamState) => boolean | void | Promise<boolean | void>,
+): Promise<TeamState | undefined> {
+  const root = resolve(projectRoot);
+  const previous = writeQueues.get(root) ?? Promise.resolve();
+  const run = previous.then(async () => {
+    let state: TeamState;
+    try {
+      state = await readTeamState(root);
+    } catch {
+      return undefined;
+    }
+    const changed = await mutate(state);
+    if (changed === false) return state;
+    return await writeTeamState(root, state);
+  });
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  writeQueues.set(root, tail);
+  try {
+    return await run;
+  } finally {
+    if (writeQueues.get(root) === tail) writeQueues.delete(root);
+  }
+}
+
 export function findSession(
   state: TeamState,
   role: string,

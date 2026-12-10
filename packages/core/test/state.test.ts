@@ -11,6 +11,7 @@ import {
   renderSessionState,
   sessionStateFile,
   stateFile,
+  updateTeamState,
   writeTeamState,
 } from "../src/index.js";
 
@@ -57,6 +58,30 @@ describe("team state", () => {
 
     const path = await publishSessionState(root, loaded);
     expect(path).toBe(sessionStateFile(root));
+  });
+
+  it("serializes concurrent read-modify-write updates", async () => {
+    const root = await tempRoot();
+    await writeTeamState(root, createTeamState(root, "master"));
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        updateTeamState(root, (state) => {
+          state.sessions.push({
+            role: `role-${index}`,
+            title: `Role ${index}`,
+            branch: `team/role-${index}`,
+            directory: join(root, ".oh-my-team/worktrees", `role-${index}`),
+            status: "planned",
+            current: "",
+            blocker: "",
+            updatedAt: new Date().toISOString(),
+          });
+          return true;
+        }),
+      ),
+    );
+    const loaded = await readTeamState(root);
+    expect(loaded.sessions).toHaveLength(20);
   });
 
   it("rejects paths outside the project root", () => {

@@ -72,6 +72,7 @@ context hook. See [docs/agents.md](docs/agents.md).
 | `team_permission` | List or answer pending worker permission requests |
 | `team_form` | List, answer, or cancel pending worker forms (when supported) |
 | `team_agents` | List role templates, generated agent files, and current assignments |
+| `team_migrate` | Import legacy `.opencode-team.json` state without deleting it |
 | `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
 ### Commands

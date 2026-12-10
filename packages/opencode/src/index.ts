@@ -5,8 +5,7 @@ import {
   publishSessionState,
   readTeamState,
   renderSessionState,
-  writeTeamState,
-  type TeamState,
+  updateTeamState,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
@@ -81,50 +80,52 @@ type EventLike = {
 
 async function handleEvent(
   ctx: Ctx,
-  state: TeamState,
   root: string,
   event: EventLike,
 ): Promise<void> {
   const sessionID = event.data?.sessionID;
   if (!sessionID) return;
-  const session = state.sessions.find((item) => item.sessionID === sessionID);
-  if (!session) return;
-  if (!session.promptedAt) return;
-  if (session.status === "done") return;
+  const saved = await updateTeamState(root, (state) => {
+    const session = state.sessions.find((item) => item.sessionID === sessionID);
+    if (!session) return false;
+    if (!session.promptedAt) return false;
+    if (session.status === "done") return false;
 
-  switch (event.type) {
-    case "session.execution.started":
-      session.status = "running";
-      session.blocker = "";
-      break;
-    case "session.execution.succeeded":
-      session.status = "review";
-      session.blocker = "";
-      break;
-    case "session.execution.failed":
-      session.status = "blocked";
-      session.blocker = "execution failed";
-      break;
-    case "session.execution.interrupted":
-      session.status = "blocked";
-      session.blocker = "execution interrupted";
-      break;
-    case "session.idle":
-      if (session.status === "running") session.status = "review";
-      break;
-    case "permission.asked":
-      session.status = "blocked";
-      session.blocker = "permission pending";
-      break;
-    case "form.created":
-      session.status = "blocked";
-      session.blocker = "form pending";
-      break;
-    default:
-      return;
-  }
-  session.updatedAt = nowIso();
-  const saved = await writeTeamState(root, state);
+    switch (event.type) {
+      case "session.execution.started":
+        session.status = "running";
+        session.blocker = "";
+        break;
+      case "session.execution.succeeded":
+        session.status = "review";
+        session.blocker = "";
+        break;
+      case "session.execution.failed":
+        session.status = "blocked";
+        session.blocker = "execution failed";
+        break;
+      case "session.execution.interrupted":
+        session.status = "blocked";
+        session.blocker = "execution interrupted";
+        break;
+      case "session.idle":
+        if (session.status === "running") session.status = "review";
+        break;
+      case "permission.asked":
+        session.status = "blocked";
+        session.blocker = "permission pending";
+        break;
+      case "form.created":
+        session.status = "blocked";
+        session.blocker = "form pending";
+        break;
+      default:
+        return false;
+    }
+    session.updatedAt = nowIso();
+    return true;
+  });
+  if (!saved) return;
   await publishSessionState(root, saved);
   await ctx.session.instructions.entry.put({
     sessionID,
@@ -151,8 +152,7 @@ async function watchEvents(ctx: Ctx, root: string, controller: AbortController):
     const typed = event as EventLike;
     queue = queue
       .then(async () => {
-        const state = await readTeamState(root);
-        await handleEvent(ctx, state, root, typed);
+        await handleEvent(ctx, root, typed);
       })
       .catch((error) => {
         console.error("[oh-my-team] event sync failed", error);

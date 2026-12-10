@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   assertProjectLocal,
@@ -6,6 +6,7 @@ import {
   DEFAULT_ROLE_TEMPLATES,
   findSession,
   markSession,
+  migrateLegacyState,
   nowIso,
   readTeamState,
   renderSessionState,
@@ -180,6 +181,15 @@ const cleanupSchema = {
     roles: { type: "array", items: { type: "string" } },
     force: { type: "boolean" },
     deleteBranches: { type: "boolean" },
+  },
+  additionalProperties: false,
+} as const;
+
+const migrateSchema = {
+  type: "object",
+  properties: {
+    source: { type: "string" },
+    force: { type: "boolean" },
   },
   additionalProperties: false,
 } as const;
@@ -1139,6 +1149,38 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           );
         }
         return { content: lines.join("\n") };
+      },
+    });
+
+    editor.add({
+      name: "migrate",
+      description:
+        "Import a legacy .opencode-team.json state into .oh-my-team/state.json without deleting the old file.",
+      input: migrateSchema,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = projectRoot(ctx);
+        const value = input as { source?: string; force?: boolean };
+        const candidates = [
+          join(root, ".opencode-team.json"),
+          join(root, ".opencode-team", "state.json"),
+        ];
+        const source = value.source
+          ? resolve(root, value.source)
+          : candidates.find((path) => existsSync(path));
+        if (!source) throw new Error("legacy state not found");
+        assertProjectLocal(root, source);
+        const target = join(root, ".oh-my-team", "state.json");
+        if (existsSync(target) && !value.force) {
+          throw new Error(`${target} already exists; use force to replace it`);
+        }
+        const raw = JSON.parse(readFileSync(source, "utf8")) as unknown;
+        const state = migrateLegacyState(root, raw);
+        const markdown = await sync(ctx, state, root, context.sessionID);
+        return {
+          content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n\n${markdown}`,
+          metadata: { source, sessions: state.sessions.length },
+        };
       },
     });
 
