@@ -1,0 +1,243 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  readTeamState,
+  writeTeamState,
+  type TeamSession,
+} from "@oh-my-team/core";
+import { ensureRoleSessions } from "../src/cross-device.js";
+import { ensureProjectWorkspace } from "../src/memory-store.js";
+import { ensureProjectInfo, upsertProjectRole } from "../src/project-store.js";
+import type { Ctx } from "../src/state-sync.js";
+
+const roots: string[] = [];
+
+async function root(): Promise<string> {
+  const value = await mkdtemp(join(tmpdir(), "oh-my-team-cross-device-"));
+  roots.push(value);
+  return value;
+}
+
+interface FakeSession {
+  id: string;
+  projectID: string;
+  agent?: string;
+  parentID?: string;
+  location: { directory: string };
+}
+
+interface CreateInput {
+  title?: string;
+  agent?: string;
+  location?: { directory: string };
+  metadata?: Record<string, unknown>;
+}
+
+function fakeCtx(projectRoot: string, projectID = "proj_current") {
+  const sessions = new Map<string, FakeSession>();
+  const calls = {
+    create: [] as CreateInput[],
+    get: [] as string[],
+    switchAgent: [] as Array<{ sessionID: string; agent: string }>,
+    prompt: [] as unknown[],
+  };
+  let next = 0;
+  const ctx = {
+    location: { project: { canonical: projectRoot, id: projectID } },
+    session: {
+      create: async (input: CreateInput) => {
+        calls.create.push(input);
+        const info: FakeSession = {
+          id: `ses_created_${++next}`,
+          projectID,
+          agent: input.agent,
+          location: input.location ?? { directory: projectRoot },
+        };
+        sessions.set(info.id, info);
+        return info;
+      },
+      get: async ({ sessionID }: { sessionID: string }) => {
+        calls.get.push(sessionID);
+        const info = sessions.get(sessionID);
+        if (!info) throw new Error(`session not found: ${sessionID}`);
+        return info;
+      },
+      switchAgent: async ({ sessionID, agent }: { sessionID: string; agent: string }) => {
+        calls.switchAgent.push({ sessionID, agent });
+        const info = sessions.get(sessionID);
+        if (!info) throw new Error(`session not found: ${sessionID}`);
+        info.agent = agent;
+      },
+      prompt: async (input: unknown) => {
+        calls.prompt.push(input);
+      },
+    },
+  } as unknown as Ctx;
+  return { ctx, calls, sessions };
+}
+
+function session(role: string, sessionID: string, directory: string): TeamSession {
+  return {
+    role,
+    title: role,
+    agent: `old-${role}`,
+    sessionID,
+    branch: "old-branch",
+    directory,
+    status: "running",
+    current: "old work",
+    blocker: "",
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function projectWithRoles(
+  roles: string[],
+): Promise<{ project: string; projectID: string; agents: Record<string, string> }> {
+  const project = await root();
+  await ensureProjectWorkspace(project, "main");
+  for (const role of roles) await upsertProjectRole(project, role, `${role} title`);
+  const info = await ensureProjectInfo(project);
+  const agents = Object.fromEntries(
+    roles.map((role) => [role, info.roles[role]!.agent]),
+  );
+  return { project, projectID: info.projectID, agents };
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+});
+
+describe("cross-device role bootstrap", () => {
+  it("creates root sessions for project roles without prompting", async () => {
+    const { project, projectID, agents } = await projectWithRoles(["backend", "frontend"]);
+    const { ctx, calls } = fakeCtx(project);
+
+    await ensureRoleSessions(ctx, project, { agent: "chief", chiefAgentID: "chief" });
+
+    expect(calls.create).toHaveLength(2);
+    expect(calls.prompt).toHaveLength(0);
+    for (const input of calls.create) {
+      expect(input.location?.directory).toBe(resolve(project));
+      expect(input.metadata).toMatchObject({
+        "oh-my-team": {
+          projectID,
+          role: expect.any(String),
+          deviceID: expect.any(String),
+        },
+      });
+    }
+    const state = await readTeamState(project);
+    expect(state.sessions).toHaveLength(2);
+    for (const entry of state.sessions) {
+      expect(entry.status).toBe("planned");
+      expect(entry.branch).toBe("main");
+      expect(entry.directory).toBe(resolve(project));
+      expect(entry.agent).toBe(agents[entry.role]);
+      expect(entry.sessionID).toBeTruthy();
+    }
+  });
+
+  it("reuses a valid root or worktree session and switches a stale agent", async () => {
+    const { project, agents } = await projectWithRoles(["backend", "frontend"]);
+    const { ctx, calls, sessions } = fakeCtx(project);
+    await ensureRoleSessions(ctx, project, "chief");
+    expect(calls.create).toHaveLength(2);
+    calls.create.length = 0;
+
+    const first = await readTeamState(project);
+    const backend = first.sessions.find((entry) => entry.role === "backend")!;
+    const frontend = first.sessions.find((entry) => entry.role === "frontend")!;
+    const worktree = resolve(project, ".oh-my-team", "worktrees", "backend");
+    backend.directory = worktree;
+    sessions.get(backend.sessionID!)!.location = { directory: worktree };
+    await writeTeamState(project, first);
+
+    await ensureRoleSessions(ctx, project, "chief");
+    expect(calls.create).toHaveLength(0);
+    const reused = await readTeamState(project);
+    expect(reused.sessions.find((entry) => entry.role === "backend")?.directory).toBe(worktree);
+    expect(reused.sessions.find((entry) => entry.role === "frontend")?.directory).toBe(
+      resolve(project),
+    );
+
+    sessions.get(frontend.sessionID!)!.agent = "old-agent";
+    await ensureRoleSessions(ctx, project, "chief");
+    expect(calls.switchAgent).toContainEqual({
+      sessionID: frontend.sessionID,
+      agent: agents.frontend,
+    });
+    expect(calls.create).toHaveLength(0);
+  });
+
+  it("replaces missing and foreign sessions with fresh root sessions", async () => {
+    const { project, projectID, agents } = await projectWithRoles(["backend", "frontend"]);
+    const state = await readTeamState(project);
+    state.sessions.push(
+      session("backend", "ses_missing", "/old/device/project"),
+      session("frontend", "ses_foreign", resolve(project)),
+    );
+    await writeTeamState(project, state);
+
+    const { ctx, calls, sessions } = fakeCtx(project);
+    sessions.set("ses_foreign", {
+      id: "ses_foreign",
+      projectID: "proj_other",
+      agent: "old-agent",
+      location: { directory: resolve(project) },
+    });
+
+    await ensureRoleSessions(ctx, project);
+
+    expect(calls.create).toHaveLength(2);
+    expect(calls.get).toEqual(expect.arrayContaining(["ses_missing", "ses_foreign"]));
+    const saved = await readTeamState(project);
+    expect(saved.sessions).toHaveLength(2);
+    for (const role of ["backend", "frontend"]) {
+      const entry = saved.sessions.find((item) => item.role === role)!;
+      expect(entry.sessionID).not.toBe(`ses_${role === "backend" ? "missing" : "foreign"}`);
+      expect(entry.agent).toBe(agents[role]);
+      expect(entry.status).toBe("planned");
+      expect(entry.branch).toBe("main");
+      expect(entry.directory).toBe(resolve(project));
+    }
+    expect(saved.sessions.some((entry) => entry.sessionID === "ses_missing")).toBe(false);
+    expect(saved.sessions.some((entry) => entry.sessionID === "ses_foreign")).toBe(false);
+
+    const metadata = calls.create.map(
+      (input) => input.metadata as { "oh-my-team": { projectID: string } },
+    );
+    expect(metadata.every((value) => value["oh-my-team"].projectID === projectID)).toBe(true);
+  });
+
+  it("does nothing for build, plan, general, or an unknown agent", async () => {
+    const { project } = await projectWithRoles(["backend"]);
+    const { ctx, calls } = fakeCtx(project);
+
+    for (const agent of ["build", "plan", "general", "something-else"]) {
+      await ensureRoleSessions(ctx, project, agent);
+    }
+    await ensureRoleSessions(ctx, project, { agent: "build", chiefAgentID: "chief" });
+
+    expect(calls.create).toHaveLength(0);
+    expect(calls.get).toHaveLength(0);
+    expect(calls.switchAgent).toHaveLength(0);
+    expect(calls.prompt).toHaveLength(0);
+    expect((await readTeamState(project)).sessions).toHaveLength(0);
+  });
+
+  it("serializes concurrent Chief bootstraps per project", async () => {
+    const { project } = await projectWithRoles(["backend", "frontend"]);
+    const { ctx, calls } = fakeCtx(project);
+
+    await Promise.all([
+      ensureRoleSessions(ctx, project, "chief"),
+      ensureRoleSessions(ctx, project, "chief"),
+    ]);
+
+    expect(calls.create).toHaveLength(2);
+    expect((await readTeamState(project)).sessions).toHaveLength(2);
+  });
+});

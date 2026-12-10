@@ -4,7 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_ROLE_TEMPLATES,
   readTeamState,
+  roleAgentID,
   roleAgentIDForProject,
+  sanitizeAgentPart,
 } from "@oh-my-team/core";
 import { currentBranch, git } from "./git.js";
 
@@ -28,15 +30,36 @@ export function projectFile(root: string): string {
 
 async function readProject(root: string): Promise<ProjectInfo | undefined> {
   try {
-    const value = JSON.parse(await readFile(projectFile(root), "utf8")) as ProjectInfo;
-    if (value.version !== 1 || typeof value.projectID !== "string" || !value.projectID) {
-      return undefined;
+    const value = JSON.parse(await readFile(projectFile(root), "utf8")) as Partial<ProjectInfo>;
+    if (!value || typeof value !== "object") return undefined;
+    if (typeof value.projectID !== "string" || !value.projectID) return undefined;
+    const roles: Record<string, ProjectRole> = {};
+    if (value.roles && typeof value.roles === "object") {
+      for (const [role, entry] of Object.entries(value.roles)) {
+        if (!entry || typeof entry !== "object") continue;
+        const roleValue = entry as Partial<ProjectRole>;
+        const agent =
+          typeof roleValue.agent === "string" ? roleValue.agent.trim() : "";
+        roles[role] = {
+          title:
+            typeof roleValue.title === "string" && roleValue.title
+              ? roleValue.title
+              : templateTitle(role),
+          agent: agent || roleAgentIDForProject(value.projectID, role),
+          ...(Array.isArray(roleValue.skills)
+            ? { skills: roleValue.skills.filter((item) => typeof item === "string") }
+            : {}),
+          ...(typeof roleValue.instructions === "string"
+            ? { instructions: roleValue.instructions }
+            : {}),
+        };
+      }
     }
     return {
       version: 1,
       projectID: value.projectID,
       base: typeof value.base === "string" ? value.base : "main",
-      roles: value.roles && typeof value.roles === "object" ? value.roles : {},
+      roles,
     };
   } catch {
     return undefined;
@@ -66,6 +89,26 @@ async function directoryRoles(root: string): Promise<string[]> {
 
 function templateTitle(role: string): string {
   return DEFAULT_ROLE_TEMPLATES.find((template) => template.role === role)?.title ?? role;
+}
+
+function isPathDerivedAgent(agent: string, root: string, role: string): boolean {
+  if (agent === roleAgentID(root, role)) return true;
+  // Older checkouts generated team-<sha1(path)[0..6]>-<role>. Treat that
+  // shape as generated so the id can move to the project-id namespace.
+  return (
+    /^team-[0-9a-f]{6}-/i.test(agent) &&
+    agent.slice("team-123456-".length) === sanitizeAgentPart(role)
+  );
+}
+
+export function projectRoleAgent(
+  project: ProjectInfo,
+  root: string,
+  role: string,
+): string {
+  const configured = project.roles[role]?.agent;
+  if (configured && !isPathDerivedAgent(configured, root, role)) return configured;
+  return roleAgentIDForProject(project.projectID, role);
 }
 
 function compact(info: ProjectInfo): ProjectInfo {
@@ -99,19 +142,39 @@ export async function ensureProjectInfo(
   for (const session of state?.sessions ?? []) {
     if (!session.role || session.role === "chief") continue;
     const current = roles[session.role];
+    const currentAgent =
+      current?.agent && !isPathDerivedAgent(current.agent, root, session.role)
+        ? current.agent
+        : undefined;
+    const stateAgent =
+      session.agent && !isPathDerivedAgent(session.agent, root, session.role)
+        ? session.agent
+        : undefined;
     roles[session.role] = {
       title: current?.title ?? session.title ?? templateTitle(session.role),
-      agent: current?.agent ?? roleAgentIDForProject(projectID, session.role),
+      agent: currentAgent ?? stateAgent ?? roleAgentIDForProject(projectID, session.role),
       ...(current?.skills ? { skills: current.skills } : {}),
       ...(current?.instructions ? { instructions: current.instructions } : {}),
     };
   }
   for (const role of await directoryRoles(root)) {
-    if (role === "chief" || roles[role]) continue;
+    if (role === "chief") continue;
+    const current = roles[role];
+    const currentAgent =
+      current?.agent && !isPathDerivedAgent(current.agent, root, role)
+        ? current.agent
+        : undefined;
     roles[role] = {
-      title: templateTitle(role),
-      agent: roleAgentIDForProject(projectID, role),
+      title: current?.title ?? templateTitle(role),
+      agent: currentAgent ?? roleAgentIDForProject(projectID, role),
+      ...(current?.skills ? { skills: current.skills } : {}),
+      ...(current?.instructions ? { instructions: current.instructions } : {}),
     };
+  }
+  for (const [role, current] of Object.entries(roles)) {
+    if (role === "chief" || !current.agent) continue;
+    if (!isPathDerivedAgent(current.agent, root, role)) continue;
+    roles[role] = { ...current, agent: roleAgentIDForProject(projectID, role) };
   }
 
   const info: ProjectInfo = {

@@ -23,6 +23,7 @@ import {
   type MemorySnapshot,
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
+import { ensureRoleSessions } from "./cross-device.js";
 import type { Ctx } from "./state-sync.js";
 
 export interface TeamRole {
@@ -214,10 +215,17 @@ export async function registerMemoryHooks(
     const root = ctx.location.project.canonical;
     const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
     if (!role) return;
+    await ensureProjectWorkspace(root);
     if (role.role === "chief") {
-      await ensureProjectWorkspace(root);
+      try {
+        await ensureRoleSessions(ctx, root, {
+          agent: event.agent,
+          chiefAgentID,
+        });
+      } catch (error) {
+        console.error("[oh-my-team] role session bootstrap failed", error);
+      }
     } else {
-      await ensureProjectWorkspace(root);
       await ensureAgentWorkspace(root, role.role);
     }
     await injectMemory(ctx, root, event.sessionID, role, event.system);

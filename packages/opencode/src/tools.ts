@@ -11,7 +11,6 @@ import {
   nowIso,
   readTeamState,
   renderSessionState,
-  roleAgentID,
   sessionStateFile,
   worktreePath,
   writePlan,
@@ -23,6 +22,7 @@ import {
 } from "@oh-my-team/core";
 import { agentFile, ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
 import { callerAttachments } from "./attachments.js";
+import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
   commitsAhead,
   currentBranch,
@@ -1378,6 +1378,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       options: { codemode: true },
       execute: async () => {
         const root = projectRoot(ctx);
+        const project = await ensureProjectInfo(root);
         let sessions: TeamSession[] = [];
         try {
           sessions = (await readTeamState(root)).sessions;
@@ -1387,7 +1388,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const lines = ["| role | agent | file | status |", "|---|---|---|---|"];
         for (const template of DEFAULT_ROLE_TEMPLATES) {
           const session = sessions.find((item) => item.role === template.role);
-          const agentID = session?.agent ?? roleAgentID(root, template.role);
+          const agentID = session?.agent ?? projectRoleAgent(project, root, template.role);
           lines.push(
             `| ${template.role} | ${agentID} | ${existsSync(agentFile(root, agentID)) ? "yes" : "no"} | ${session?.status ?? "-"} |`,
           );
