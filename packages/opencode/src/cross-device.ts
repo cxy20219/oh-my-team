@@ -144,6 +144,14 @@ async function bootstrap(ctx: Ctx, root: string): Promise<void> {
   const state = await loadOrCreateState(projectRoot, project.base);
   const currentProjectID = ctx.location?.project?.id;
   let changed = false;
+  if (state.base !== project.base) {
+    state.base = project.base;
+    changed = true;
+  }
+  if (resolve(state.projectRoot) !== projectRoot) {
+    state.projectRoot = projectRoot;
+    changed = true;
+  }
 
   for (const [role, settings] of roles) {
     const title = roleTitle(role, settings.title);
