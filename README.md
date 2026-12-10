@@ -102,6 +102,7 @@ Memory tools:
 | `memory_recall` | Read current and archived entries |
 | `memory_apply` | Apply structured maintenance ops |
 | `memory_tidy` | Queue a tidy pass |
+| `memory_undo` | Undo the latest tidy batch |
 | `memory_skill_list` | List this agent's skills |
 | `memory_skill_read` | Read this agent's skill |
 

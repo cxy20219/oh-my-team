@@ -17,6 +17,7 @@ import {
   recallMemory,
   revisionOf,
   scopeKey,
+  undoTidy,
   writeQueue,
 } from "./memory-store.js";
 import { syncMemoryScope, type TeamRole } from "./memory-hooks.js";
@@ -256,6 +257,33 @@ export async function registerMemoryTools(
         const remaining = queue.filter((item) => item.scope !== scopeKey(scope));
         if (remaining.length !== queue.length) await writeQueue(root, remaining);
         return { content: `applied ${ops.length} ops; ${usageLine(result.entries, scope)}` };
+      },
+    });
+
+    editor.add({
+      name: "undo",
+      description: "Undo the latest tidy batch for own or team memory.",
+      input: {
+        type: "object",
+        properties: {
+          scope: scopeSchema,
+          batch: { type: "string" },
+        },
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = ctx.location.project.canonical;
+        const state = await readTeamState(root).catch(() => undefined);
+        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        if (!role) throw new Error("memory tools are only available to team agents");
+        const value = input as { scope?: "own" | "team"; batch?: string };
+        const scope = targetScope(role, value.scope);
+        const result = await undoTidy(root, scope, value.batch);
+        await syncMemoryScope(ctx, root, role, scope, context.sessionID);
+        return {
+          content: `undo: ${result.batch} ${scopeKey(scope)} revision=${result.revision}`,
+        };
       },
     });
 

@@ -122,31 +122,41 @@ export async function injectMemory(
     } else {
       const teamEntries = snapshot.teamEntries ?? [];
       const agentEntries = snapshot.agentEntries ?? [];
-      if (
-        snapshot.teamRevision !== team.revision ||
-        !snapshot.teamEntries ||
-        snapshot.teamHash !== teamHash
-      ) {
-        texts.push(
-          wrap(
-            "team",
-            team.revision,
-            "delta",
-            renderMemoryDelta(teamEntries, team.entries) || "(team memory updated)",
-          ),
-        );
+      const teamChanged =
+        snapshot.teamHash !== undefined
+          ? snapshot.teamHash !== teamHash
+          : JSON.stringify(teamEntries) !== JSON.stringify(team.entries);
+      const agentChanged =
+        snapshot.agentHash !== undefined
+          ? snapshot.agentHash !== agentHash
+          : JSON.stringify(agentEntries) !== JSON.stringify(agent.entries);
+      if (teamChanged || snapshot.teamRevision !== team.revision) {
+        const delta = renderMemoryDelta(teamEntries, team.entries);
+        if (delta) {
+          texts.push(wrap("team", team.revision, "delta", delta));
+        }
       }
-      if (
-        snapshot.agentRevision !== agent.revision ||
-        !snapshot.agentEntries ||
-        snapshot.agentHash !== agentHash
-      ) {
+      if (agentChanged || snapshot.agentRevision !== agent.revision) {
+        const delta = renderMemoryDelta(agentEntries, agent.entries);
+        if (delta) {
+          texts.push(wrap(`agent:${role.role}`, agent.revision, "delta", delta));
+        }
+      }
+      if (skills.length > 0 && snapshot.skillsHash !== skillsHash) {
         texts.push(
           wrap(
-            `agent:${role.role}`,
-            agent.revision,
+            `skills:${role.role}`,
+            0,
             "delta",
-            renderMemoryDelta(agentEntries, agent.entries) || "(agent memory updated)",
+            renderSkillCatalog(
+              role.role,
+              skills.map((skill) => ({
+                id: skill.id,
+                ...(skill.title ? { title: skill.title } : {}),
+                ...(skill.description ? { description: skill.description } : {}),
+                path: skill.path,
+              })),
+            ),
           ),
         );
       }

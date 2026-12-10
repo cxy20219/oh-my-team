@@ -71,6 +71,59 @@ export interface MemoryQueueItem {
   updatedAt: string;
 }
 
+export interface MemoryBatch {
+  batch: string;
+  scope: string;
+  time: string;
+  before: MemoryEntry[];
+  after: MemoryEntry[];
+  removed: MemoryEntry[];
+}
+
+function batchDir(root: string, scope: MemoryScope): string {
+  return join(memoryPaths(root).meta, "tidy", scopeKey(scope).replaceAll(":", "-"));
+}
+
+export async function readBatches(
+  root: string,
+  scope: MemoryScope,
+): Promise<MemoryBatch[]> {
+  const dir = batchDir(root, scope);
+  checkRoot(root, dir);
+  const files = await listFiles(dir);
+  const batches: MemoryBatch[] = [];
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    const value = await readJson<MemoryBatch | undefined>(join(dir, file), undefined);
+    if (value?.batch && Array.isArray(value.before) && Array.isArray(value.after)) {
+      batches.push(value);
+    }
+  }
+  return batches.sort((a, b) => b.time.localeCompare(a.time));
+}
+
+export async function undoTidy(
+  root: string,
+  scope: MemoryScope,
+  batchID?: string,
+): Promise<{ revision: number; batch: string }> {
+  const projectRoot = resolve(root);
+  const batches = await readBatches(projectRoot, scope);
+  const batch = batchID ? batches.find((item) => item.batch === batchID) : batches[0];
+  if (!batch) throw new Error("no tidy batch to undo");
+  const current = await readEntries(projectRoot, scope);
+  if (JSON.stringify(current) !== JSON.stringify(batch.after)) {
+    throw new Error("memory changed since that tidy; cannot undo as a whole");
+  }
+  const result = await writeMemory(projectRoot, scope, batch.before, {
+    by: "user",
+    op: "undo",
+    before: current,
+    reason: "undo",
+  });
+  return { revision: result.revision, batch: batch.batch };
+}
+
 export interface SkillInfo {
   id: string;
   title?: string;
@@ -337,12 +390,26 @@ async function writeMemoryUnlocked(
   await writeJson(projectRoot, memoryPaths(projectRoot).pending, pending);
   await atomicWrite(projectRoot, path, pending.after);
   const removed = options.removed ?? [];
+  let batchID: string | undefined;
   if (removed.length > 0) {
-    const dir = archiveDir(projectRoot, scope);
+    batchID = randomUUID();
+    const batch: MemoryBatch = {
+      batch: batchID,
+      scope: key,
+      time: nowIso(),
+      before,
+      after: next.entries,
+      removed,
+    };
+    const dir = batchDir(projectRoot, scope);
     checkRoot(projectRoot, dir);
     await mkdir(dir, { recursive: true });
+    await writeJson(projectRoot, join(dir, `${batchID}.json`), batch);
+    const dirArchive = archiveDir(projectRoot, scope);
+    checkRoot(projectRoot, dirArchive);
+    await mkdir(dirArchive, { recursive: true });
     await appendFile(
-      join(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`),
+      join(dirArchive, `${new Date().toISOString().slice(0, 10)}.jsonl`),
       `${removed
         .map((entry) => JSON.stringify({ ...entry, archivedAt: nowIso(), reason: options.reason ?? "overflow" }))
         .join("\n")}\n`,

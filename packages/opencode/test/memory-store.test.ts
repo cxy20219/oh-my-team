@@ -9,10 +9,13 @@ import {
   memoryPaths,
   recoverPending,
   mutateMemory,
+  readBatches,
   readEntries,
   readQueue,
   readSkill,
   recallMemory,
+  undoTidy,
+  writeMemory,
 } from "../src/memory-store.js";
 
 const roots: string[] = [];
@@ -94,6 +97,23 @@ describe("memory store", () => {
     await recoverPending(project);
     expect(await readFile(target, "utf8")).toContain("recovered");
     await expect(readFile(paths.pending, "utf8")).rejects.toThrow();
+  });
+
+  it("undoes a tidy batch when the file still matches", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const kept = { id: "keep", text: "keep", source: "agent", added: "2026-01-01T00:00:00.000Z", pinned: false };
+    const removed = { id: "gone", text: "gone", source: "agent", added: "2026-01-02T00:00:00.000Z", pinned: false };
+    await writeMemory(project, scope, [kept], {
+      by: "chief",
+      op: "tidy",
+      before: [kept, removed],
+      removed: [removed],
+    });
+    expect(await readBatches(project, scope)).toHaveLength(1);
+    await undoTidy(project, scope);
+    expect((await readEntries(project, scope)).map((entry) => entry.id).sort()).toEqual(["gone", "keep"]);
   });
 
   it("reads only the agent's own skills", async () => {
