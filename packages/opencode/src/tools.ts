@@ -217,6 +217,17 @@ const collectSchema = {
   additionalProperties: false,
 } as const;
 
+const verifySchema = {
+  type: "object",
+  properties: {
+    roles: { type: "array", items: { type: "string" } },
+    commands: { type: "array", items: { type: "string" } },
+    timeoutMs: { type: "number" },
+  },
+  required: ["commands"],
+  additionalProperties: false,
+} as const;
+
 const mergeSchema = {
   type: "object",
   properties: {
@@ -854,6 +865,68 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           );
         }
         return { content: sections.join("\n\n") };
+      },
+    });
+
+    editor.add({
+      name: "verify",
+      description:
+        "Run acceptance commands in each role worktree and mark it review or blocked.",
+      input: verifySchema,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as {
+          roles?: string[];
+          commands: string[];
+          timeoutMs?: number;
+        };
+        if (!Array.isArray(value.commands) || value.commands.length === 0) {
+          throw new Error("commands must be a non-empty array");
+        }
+        const selected =
+          value.roles && value.roles.length > 0
+            ? state.sessions.filter((session) => value.roles!.includes(session.role))
+            : state.sessions;
+        if (selected.length === 0) throw new Error("no team sessions to verify");
+        const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 300_000, 1_000), 1_800_000);
+        const notes: string[] = [];
+        const issues: string[] = [];
+        for (const session of selected) {
+          if (!existsSync(session.directory)) {
+            session.status = "blocked";
+            session.blocker = `verify: directory missing ${session.directory}`;
+            issues.push(`${session.role}: ${session.blocker}`);
+            continue;
+          }
+          const failures: string[] = [];
+          for (const command of value.commands) {
+            const result = await runCommand(session.directory, command, timeoutMs);
+            if (!result.ok) {
+              failures.push(
+                `${command} (timedOut=${result.timedOut}): ${result.stderr.slice(0, 1_000)}`,
+              );
+            }
+          }
+          if (failures.length === 0) {
+            session.status = "review";
+            session.blocker = "";
+            notes.push(`${session.role}: verify ok (${value.commands.length} command(s))`);
+          } else {
+            session.status = "blocked";
+            session.blocker = `verify failed: ${failures[0]}`;
+            issues.push(`${session.role}: ${failures.join("; ")}`);
+          }
+          session.updatedAt = nowIso();
+        }
+        const markdown = await sync(ctx, state, root, context.sessionID);
+        return {
+          content: `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
+            issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
+          }\n\n${markdown}`,
+          metadata: { notes, issues },
+        };
       },
     });
 

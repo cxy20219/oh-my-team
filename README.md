@@ -65,6 +65,7 @@ context hook. See [docs/agents.md](docs/agents.md).
 | `team_wait` | Wait for selected roles with timeout; no shell watcher |
 | `team_collect` | Read the latest assistant text and tool finishes per role |
 | `team_report` | Build a final markdown report with live status, commits, diffstat, and blockers |
+| `team_verify` | Run acceptance commands in role worktrees and mark review/blocked |
 | `team_send` | Send a follow-up task to one role |
 | `team_mark` | Update status/current/blocker |
 | `team_publish` | Write `.oh-my-team/SESSION_STATE.md` |
