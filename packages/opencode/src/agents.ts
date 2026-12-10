@@ -149,7 +149,8 @@ async function writeAgentFile(input: {
 }): Promise<{ file: string; created: boolean }> {
   const file = agentFile(input.projectRoot, input.agentID);
   const exists = existsSync(file);
-  if (!exists) {
+  const managed = exists ? readFileSync(file, "utf8").includes(MANAGED_AGENT_PREFIX) : false;
+  if (!exists || managed) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(
       file,
