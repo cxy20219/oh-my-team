@@ -1,0 +1,241 @@
+import {
+  readTeamState,
+  renderMemory,
+  renderMemoryDelta,
+  renderSkillCatalog,
+  type MemoryEntry,
+  type MemoryScope,
+} from "@oh-my-team/core";
+import {
+  enqueue,
+  ensureAgentWorkspace,
+  ensureProjectWorkspace,
+  listSkills,
+  readEntriesWithRevision,
+  readQueue,
+  readReviewed,
+  readSnapshot,
+  recoverPending,
+  writeReviewed,
+  writeSnapshot,
+  type MemorySnapshot,
+} from "./memory-store.js";
+import { runMaintenance } from "./memory-maintenance.js";
+import type { Ctx } from "./state-sync.js";
+
+export interface TeamRole {
+  role: string;
+  scope: MemoryScope;
+}
+
+const injectionLocks = new Map<string, Promise<void>>();
+
+function safePart(value: string): string {
+  return value.replace(/[^a-z0-9_-]+/gi, "-").toLowerCase();
+}
+
+function memoryKey(seq: number, scope: string, mode: string): string {
+  return `oh-my-team.memory.${String(seq).padStart(10, "0")}.${scope}.${mode}`;
+}
+
+function wrap(
+  scope: string,
+  revision: number,
+  mode: "snapshot" | "delta",
+  text: string,
+): string {
+  return `<oh-my-team-memory scope="${scope}" revision="${revision}" mode="${mode}">\n${text}\n</oh-my-team-memory>`;
+}
+
+async function roleFor(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  agentID: string,
+  chiefAgentID: string,
+): Promise<TeamRole | undefined> {
+  if (agentID === chiefAgentID) {
+    return { role: "chief", scope: { kind: "agent", role: "chief" } };
+  }
+  try {
+    const state = await readTeamState(root);
+    const session = state.sessions.find(
+      (item) => item.sessionID === sessionID || item.agent === agentID,
+    );
+    if (!session) return undefined;
+    return { role: session.role, scope: { kind: "agent", role: session.role } };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function injectMemory(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  role: TeamRole,
+  system?: Array<{ type: "text"; text: string }>,
+): Promise<void> {
+  const key = `${root}:${sessionID}`;
+  const previous = injectionLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(async () => {
+    await recoverPending(root);
+    const team = await readEntriesWithRevision(root, { kind: "team" });
+    const agent = await readEntriesWithRevision(root, role.scope);
+    const skills = await listSkills(root, role.role);
+    const snapshot = await readSnapshot(root, sessionID);
+    const texts: string[] = [];
+    let seq = snapshot?.nextSeq ?? 0;
+
+    if (!snapshot) {
+      texts.push(wrap("team", team.revision, "snapshot", renderMemory({ kind: "team" }, team.entries)));
+      texts.push(
+        wrap(
+          `agent:${role.role}`,
+          agent.revision,
+          "snapshot",
+          renderMemory(role.scope, agent.entries),
+        ),
+      );
+      if (skills.length > 0) {
+        texts.push(
+          wrap(
+            `skills:${role.role}`,
+            0,
+            "snapshot",
+            renderSkillCatalog(
+              role.role,
+              skills.map((skill) => ({
+                id: skill.id,
+                ...(skill.title ? { title: skill.title } : {}),
+                ...(skill.description ? { description: skill.description } : {}),
+                path: skill.path,
+              })),
+            ),
+          ),
+        );
+      }
+    } else {
+      const teamEntries = snapshot.teamEntries ?? [];
+      const agentEntries = snapshot.agentEntries ?? [];
+      if (snapshot.teamRevision !== team.revision || !snapshot.teamEntries) {
+        texts.push(
+          wrap(
+            "team",
+            team.revision,
+            "delta",
+            renderMemoryDelta(teamEntries, team.entries) || "(team memory updated)",
+          ),
+        );
+      }
+      if (snapshot.agentRevision !== agent.revision || !snapshot.agentEntries) {
+        texts.push(
+          wrap(
+            `agent:${role.role}`,
+            agent.revision,
+            "delta",
+            renderMemoryDelta(agentEntries, agent.entries) || "(agent memory updated)",
+          ),
+        );
+      }
+    }
+
+    if (texts.length === 0) return;
+    for (const text of texts) {
+      const scopeName = text.includes('scope="team"')
+        ? "team"
+        : text.includes(`scope="agent:${role.role}"`)
+          ? `agent.${safePart(role.role)}`
+          : `skills.${safePart(role.role)}`;
+      try {
+        await ctx.session.instructions.entry.put({
+          sessionID,
+          key: memoryKey(seq, scopeName, text.includes('mode="delta"') ? "delta" : "snapshot"),
+          value: text,
+        });
+      } catch (error) {
+        console.error(`[oh-my-team] memory injection failed for ${sessionID}`, error);
+        return;
+      }
+      seq += 1;
+    }
+    if (system) system.push({ type: "text", text: texts.join("\n\n") });
+    const next: MemorySnapshot = {
+      teamRevision: team.revision,
+      agentRevision: agent.revision,
+      nextSeq: seq,
+      updatedAt: new Date().toISOString(),
+      teamEntries: team.entries,
+      agentEntries: agent.entries,
+    };
+    await writeSnapshot(root, sessionID, next);
+  });
+  injectionLocks.set(
+    key,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  await run;
+}
+
+export async function registerMemoryHooks(
+  ctx: Ctx,
+  chiefAgentID: string,
+): Promise<void> {
+  await ctx.session.hook("context", async (event) => {
+    const root = ctx.location.project.canonical;
+    const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
+    if (!role) return;
+    if (role.role === "chief") {
+      await ensureProjectWorkspace(root);
+    } else {
+      await ensureProjectWorkspace(root);
+      await ensureAgentWorkspace(root, role.role);
+    }
+    await injectMemory(ctx, root, event.sessionID, role, event.system);
+  });
+
+  await ctx.session.hook("experimental.idle", async (event) => {
+    if (event.background.length > 0) return;
+    const root = ctx.location.project.canonical;
+    const info = await ctx.session.get({ sessionID: event.sessionID });
+    const role = await roleFor(ctx, root, event.sessionID, info.agent ?? "", chiefAgentID);
+    if (!role) return;
+    const reviewed = await readReviewed(root);
+    const messages = await ctx.session.context({ sessionID: event.sessionID });
+    const latest = messages.at(-1);
+    if (latest && reviewed[role.role] !== latest.id) {
+      await enqueue(root, role.scope, "review", 50);
+    }
+    await runMaintenance(ctx, root, role, event.sessionID);
+  });
+}
+
+export async function syncMemoryScope(
+  ctx: Ctx,
+  root: string,
+  role: TeamRole,
+  scope: MemoryScope,
+  sessionID?: string,
+): Promise<void> {
+  const seen = new Set<string>();
+  const state = await readTeamState(root).catch(() => undefined);
+  for (const session of state?.sessions ?? []) {
+    if (!session.sessionID) continue;
+    if (scope.kind === "agent" && session.role !== scope.role) continue;
+    seen.add(session.sessionID);
+    await injectMemory(ctx, root, session.sessionID, {
+      role: session.role,
+      scope: { kind: "agent", role: session.role },
+    });
+  }
+  if (sessionID && !seen.has(sessionID)) {
+    await injectMemory(ctx, root, sessionID, role);
+  }
+}
+
+export function scopeForRole(role: string): MemoryScope {
+  return { kind: "agent", role };
+}

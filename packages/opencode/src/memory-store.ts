@@ -1,0 +1,568 @@
+import { existsSync } from "node:fs";
+import {
+  appendFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  applyMemoryOps,
+  assertProjectLocal,
+  createTeamState,
+  ensureGitExclude,
+  formatEntry,
+  memoryLimit,
+  memoryUsage,
+  newEntryId,
+  nowIso,
+  parseMemory,
+  planOverflow,
+  readTeamState,
+  renderMemory,
+  type MemoryEntry,
+  type MemoryOp,
+  type MemoryScope,
+  writeTeamState,
+} from "@oh-my-team/core";
+import { currentBranch } from "./git.js";
+
+export const TEAM_MEMORY_FILE = "memory/team.md";
+const META = "memory/meta";
+
+export interface MemoryPaths {
+  root: string;
+  team: string;
+  meta: string;
+  journal: string;
+  pending: string;
+  queue: string;
+  reviewed: string;
+  revisions: string;
+  snapshots: string;
+  archive: string;
+}
+
+export interface MemorySnapshot {
+  teamRevision: number;
+  agentRevision?: number;
+  nextSeq: number;
+  updatedAt: string;
+  teamEntries?: MemoryEntry[];
+  agentEntries?: MemoryEntry[];
+}
+
+export interface MemoryQueueItem {
+  id: string;
+  scope: string;
+  reason: "overflow" | "review" | "tidy";
+  priority: number;
+  attempts: number;
+  nextRunAt: string;
+  status: "pending" | "running" | "failed";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillInfo {
+  id: string;
+  title?: string;
+  description?: string;
+  path: string;
+}
+
+const ensureLocks = new Map<string, Promise<void>>();
+const writeLocks = new Map<string, Promise<void>>();
+
+function lock<T>(
+  map: Map<string, Promise<void>>,
+  key: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const previous = map.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  map.set(
+    key,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run.finally(() => {
+    if (map.get(key) === undefined) return;
+  });
+}
+
+export function scopeKey(scope: MemoryScope): string {
+  return scope.kind === "team" ? "team" : `agent:${scope.role ?? "unknown"}`;
+}
+
+export function roleDir(root: string, role: string): string {
+  return join(root, ".oh-my-team", "agents", role);
+}
+
+export function memoryPaths(root: string): MemoryPaths {
+  const base = join(root, ".oh-my-team");
+  const meta = join(base, META);
+  return {
+    root: base,
+    team: join(base, TEAM_MEMORY_FILE),
+    meta,
+    journal: join(meta, "journal.jsonl"),
+    pending: join(meta, "pending.json"),
+    queue: join(meta, "queue.json"),
+    reviewed: join(meta, "reviewed.json"),
+    revisions: join(meta, "revisions.json"),
+    snapshots: join(meta, "snapshots"),
+    archive: join(base, "memory", "archive"),
+  };
+}
+
+export function memoryFile(root: string, scope: MemoryScope): string {
+  const paths = memoryPaths(root);
+  if (scope.kind === "team") return paths.team;
+  return join(roleDir(root, scope.role ?? "unknown"), "memory.md");
+}
+
+function archiveDir(root: string, scope: MemoryScope): string {
+  return scope.kind === "team"
+    ? join(memoryPaths(root).archive, "team")
+    : join(roleDir(root, scope.role ?? "unknown"), "archive");
+}
+
+function journalScope(scope: MemoryScope): string {
+  return scopeKey(scope);
+}
+
+async function atomicWrite(root: string, path: string, text: string): Promise<void> {
+  assertProjectLocal(root, path);
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, text, "utf8");
+  await rename(tmp, path);
+}
+
+async function readJson<T>(path: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJson(root: string, path: string, value: unknown): Promise<void> {
+  await atomicWrite(root, path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function checkRoot(root: string, path: string): void {
+  assertProjectLocal(root, path);
+}
+
+async function appendJournal(
+  root: string,
+  row: Record<string, unknown>,
+): Promise<void> {
+  const path = memoryPaths(root).journal;
+  checkRoot(root, path);
+  await mkdir(dirname(path), { recursive: true });
+  await appendFile(path, `${JSON.stringify(row)}\n`, "utf8");
+}
+
+export async function readRevisions(
+  root: string,
+): Promise<Record<string, number>> {
+  return readJson<Record<string, number>>(memoryPaths(root).revisions, {});
+}
+
+export async function revisionOf(
+  root: string,
+  scope: MemoryScope,
+): Promise<number> {
+  return (await readRevisions(root))[scopeKey(scope)] ?? 0;
+}
+
+async function bumpRevision(
+  root: string,
+  scope: MemoryScope,
+): Promise<number> {
+  const revisions = await readRevisions(root);
+  const key = scopeKey(scope);
+  revisions[key] = (revisions[key] ?? 0) + 1;
+  await writeJson(root, memoryPaths(root).revisions, revisions);
+  return revisions[key]!;
+}
+
+export async function ensureProjectWorkspace(
+  root: string,
+  base?: string,
+): Promise<boolean> {
+  const projectRoot = resolve(root);
+  return lock(ensureLocks, projectRoot, async () => {
+    const paths = memoryPaths(projectRoot);
+    const created = !existsSync(paths.root);
+    await mkdir(join(paths.root, "memory", "meta", "snapshots"), { recursive: true });
+    await mkdir(paths.archive, { recursive: true });
+    await mkdir(join(paths.meta, "tidy"), { recursive: true });
+    for (const file of [paths.team, paths.journal, paths.queue, paths.reviewed, paths.revisions]) {
+      if (!existsSync(file)) {
+        await writeFile(
+          file,
+          file === paths.team
+            ? "# Team Memory\n"
+            : file === paths.journal
+              ? ""
+              : file === paths.queue
+                ? "[]\n"
+                : "{}\n",
+          "utf8",
+        );
+      }
+    }
+    await ensureAgentWorkspace(projectRoot, "chief");
+    try {
+      const state = await readTeamState(projectRoot).catch(() => undefined);
+      if (!state) {
+        const branch = await currentBranch(projectRoot).catch(() => "main");
+        await writeTeamState(projectRoot, createTeamState(projectRoot, branch));
+      }
+    } catch {
+      // A project without git still gets its memory workspace.
+    }
+    try {
+      await ensureGitExclude(projectRoot, [".oh-my-team/"]);
+    } catch {
+      // project may not be a git repository
+    }
+    return created;
+  });
+}
+
+export async function ensureAgentWorkspace(
+  root: string,
+  role: string,
+): Promise<void> {
+  const projectRoot = resolve(root);
+  return lock(ensureLocks, `${projectRoot}:${role}`, async () => {
+    const dir = roleDir(projectRoot, role);
+    checkRoot(projectRoot, dir);
+    await mkdir(join(dir, "skills"), { recursive: true });
+    await mkdir(join(dir, "archive"), { recursive: true });
+    const memory = join(dir, "memory.md");
+    if (!existsSync(memory)) {
+      await writeFile(memory, `# Agent Memory: ${role}\n`, "utf8");
+    }
+    const skills = join(dir, "skills.json");
+    if (!existsSync(skills)) {
+      await writeFile(skills, `${JSON.stringify({ skills: [] }, null, 2)}\n`, "utf8");
+    }
+  });
+}
+
+export async function readEntries(
+  root: string,
+  scope: MemoryScope,
+): Promise<MemoryEntry[]> {
+  const path = memoryFile(root, scope);
+  checkRoot(root, path);
+  try {
+    return parseMemory(await readFile(path, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+export async function readEntriesWithRevision(
+  root: string,
+  scope: MemoryScope,
+): Promise<{ entries: MemoryEntry[]; revision: number }> {
+  return {
+    entries: await readEntries(root, scope),
+    revision: await revisionOf(root, scope),
+  };
+}
+
+export async function readSnapshot(
+  root: string,
+  sessionID: string,
+): Promise<MemorySnapshot | undefined> {
+  const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
+  checkRoot(root, path);
+  return readJson<MemorySnapshot | undefined>(path, undefined);
+}
+
+export async function writeSnapshot(
+  root: string,
+  sessionID: string,
+  snapshot: MemorySnapshot,
+): Promise<void> {
+  const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
+  checkRoot(root, path);
+  await writeJson(root, path, snapshot);
+}
+
+async function writeMemoryUnlocked(
+  projectRoot: string,
+  scope: MemoryScope,
+  entries: MemoryEntry[],
+  options: {
+    by: string;
+    op: string;
+    before?: MemoryEntry[];
+    removed?: MemoryEntry[];
+    reason?: string;
+  },
+): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage> }> {
+  const key = scopeKey(scope);
+  const before = options.before ?? (await readEntries(projectRoot, scope));
+  const next = {
+    entries,
+    revision: (await revisionOf(projectRoot, scope)) + 1,
+  };
+  const path = memoryFile(projectRoot, scope);
+  checkRoot(projectRoot, path);
+  const pending = {
+    id: `${Date.now()}-${scopeKey(scope)}`,
+    path,
+    before: renderMemory(scope, before),
+    after: renderMemory(scope, next.entries),
+    scope: key,
+  };
+  await writeJson(projectRoot, memoryPaths(projectRoot).pending, pending);
+  await atomicWrite(projectRoot, path, pending.after);
+  const removed = options.removed ?? [];
+  if (removed.length > 0) {
+    const dir = archiveDir(projectRoot, scope);
+    checkRoot(projectRoot, dir);
+    await mkdir(dir, { recursive: true });
+    await appendFile(
+      join(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`),
+      `${removed
+        .map((entry) => JSON.stringify({ ...entry, archivedAt: nowIso(), reason: options.reason ?? "overflow" }))
+        .join("\n")}\n`,
+      "utf8",
+    );
+  }
+  await appendJournal(projectRoot, {
+    id: pending.id,
+    time: nowIso(),
+    scope: key,
+    op: options.op,
+    by: options.by,
+    revision: next.revision,
+    beforeCount: before.length,
+    afterCount: next.entries.length,
+    removed: removed.map((entry) => entry.id),
+  });
+  await bumpRevision(projectRoot, scope);
+  await rm(memoryPaths(projectRoot).pending, { force: true });
+  return {
+    revision: next.revision,
+    usage: memoryUsage(next.entries, memoryLimit(scope)),
+  };
+}
+
+export async function writeMemory(
+  root: string,
+  scope: MemoryScope,
+  entries: MemoryEntry[],
+  options: {
+    by: string;
+    op: string;
+    before?: MemoryEntry[];
+    removed?: MemoryEntry[];
+    reason?: string;
+  },
+): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage> }> {
+  const projectRoot = resolve(root);
+  return lock(writeLocks, `${projectRoot}:${scopeKey(scope)}`, () =>
+    writeMemoryUnlocked(projectRoot, scope, entries, options),
+  );
+}
+
+export async function mutateMemory(
+  root: string,
+  scope: MemoryScope,
+  mutate: (entries: MemoryEntry[]) => { ops?: MemoryOp[]; reason?: string },
+  by: string,
+): Promise<{ entries: MemoryEntry[]; revision: number; usage: ReturnType<typeof memoryUsage>; removed: MemoryEntry[] }> {
+  const projectRoot = resolve(root);
+  const key = scopeKey(scope);
+  return lock(writeLocks, `${projectRoot}:${key}`, async () => {
+    const before = await readEntries(projectRoot, scope);
+    const action = mutate(before);
+    const applied = applyMemoryOps(before, action.ops ?? [], { source: by });
+    const limit = memoryLimit(scope);
+    const overflow = planOverflow(applied.entries, limit);
+    const result = await writeMemoryUnlocked(projectRoot, scope, overflow.kept, {
+      by,
+      op: action.reason ?? "update",
+      before,
+      removed: overflow.removed,
+      reason: action.reason ?? "overflow",
+    });
+    if (overflow.removed.length > 0) {
+      await enqueue(root, scope, "overflow");
+    }
+    return {
+      entries: overflow.kept,
+      revision: result.revision,
+      usage: result.usage,
+      removed: overflow.removed,
+    };
+  });
+}
+
+export async function recallMemory(
+  root: string,
+  scope: MemoryScope,
+): Promise<{ entries: MemoryEntry[]; archive: MemoryEntry[]; revision: number }> {
+  const entries = await readEntries(root, scope);
+  const dir = archiveDir(root, scope);
+  const archive: MemoryEntry[] = [];
+  try {
+    for (const file of await listFiles(dir)) {
+      if (!file.endsWith(".jsonl")) continue;
+      const text = await readFile(join(dir, file), "utf8");
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const row = JSON.parse(line) as MemoryEntry;
+          if (row.id && row.text) archive.push(row);
+        } catch {
+          // ignore a torn archive line
+        }
+      }
+    }
+  } catch {
+    // no archive
+  }
+  return { entries, archive, revision: await revisionOf(root, scope) };
+}
+
+async function listFiles(dir: string): Promise<string[]> {
+  try {
+    return await readdir(dir);
+  } catch {
+    return [];
+  }
+}
+
+export async function readQueue(root: string): Promise<MemoryQueueItem[]> {
+  const value = await readJson<unknown>(memoryPaths(root).queue, []);
+  return Array.isArray(value) ? (value as MemoryQueueItem[]) : [];
+}
+
+export async function writeQueue(root: string, queue: MemoryQueueItem[]): Promise<void> {
+  await writeJson(root, memoryPaths(root).queue, queue);
+}
+
+export async function enqueue(
+  root: string,
+  scope: MemoryScope,
+  reason: MemoryQueueItem["reason"],
+  priority?: number,
+): Promise<MemoryQueueItem> {
+  const projectRoot = resolve(root);
+  return lock(writeLocks, `${projectRoot}:queue`, async () => {
+    const queue = await readQueue(projectRoot);
+    const key = scopeKey(scope);
+    const existing = queue.find(
+      (item) => item.scope === key && item.status !== "running",
+    );
+    const basePriority =
+      priority ??
+      (reason === "overflow"
+        ? key === "team"
+          ? 100
+          : key === "agent:chief"
+            ? 90
+            : 80
+        : reason === "review"
+          ? 50
+          : 20);
+    if (existing) {
+      existing.reason =
+        existing.reason === "overflow" || reason !== "overflow" ? existing.reason : "overflow";
+      existing.priority = Math.max(existing.priority, basePriority);
+      existing.nextRunAt = nowIso();
+      existing.updatedAt = nowIso();
+      await writeQueue(projectRoot, queue);
+      return existing;
+    }
+    const item: MemoryQueueItem = {
+      id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+      scope: key,
+      reason,
+      priority: basePriority,
+      attempts: 0,
+      nextRunAt: nowIso(),
+      status: "pending",
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    queue.push(item);
+    await writeQueue(projectRoot, queue);
+    return item;
+  });
+}
+
+export async function readReviewed(root: string): Promise<Record<string, string>> {
+  return readJson<Record<string, string>>(memoryPaths(root).reviewed, {});
+}
+
+export async function writeReviewed(
+  root: string,
+  value: Record<string, string>,
+): Promise<void> {
+  await writeJson(root, memoryPaths(root).reviewed, value);
+}
+
+export async function listSkills(root: string, role: string): Promise<SkillInfo[]> {
+  const path = join(roleDir(root, role), "skills.json");
+  checkRoot(root, path);
+  const value = await readJson<{ skills?: SkillInfo[] }>(path, { skills: [] });
+  return (value.skills ?? []).filter(
+    (skill) => skill && typeof skill.id === "string" && typeof skill.path === "string",
+  );
+}
+
+export async function readSkill(
+  root: string,
+  role: string,
+  skillID: string,
+): Promise<{ info: SkillInfo; content: string } | undefined> {
+  const skills = await listSkills(root, role);
+  const info = skills.find((skill) => skill.id === skillID);
+  if (!info) return undefined;
+  const path = resolve(join(roleDir(root, role), info.path));
+  checkRoot(root, path);
+  assertProjectLocal(roleDir(root, role), path);
+  try {
+    return { info, content: await readFile(path, "utf8") };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function recoverPending(root: string): Promise<void> {
+  const path = memoryPaths(root).pending;
+  const pending = await readJson<{
+    path?: string;
+    after?: string;
+  } | undefined>(path, undefined);
+  if (!pending?.path || typeof pending.after !== "string") {
+    await rm(path, { force: true });
+    return;
+  }
+  checkRoot(root, pending.path);
+  try {
+    await atomicWrite(root, pending.path, pending.after);
+  } finally {
+    await rm(path, { force: true });
+  }
+}
+

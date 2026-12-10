@@ -11,6 +11,7 @@ import {
   type TeamState,
 } from "@oh-my-team/core";
 import type { Ctx } from "./state-sync.js";
+import { ensureAgentWorkspace } from "./memory-store.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
 
@@ -211,6 +212,7 @@ export async function ensureRoleAgent(
     };
   }
 
+  await ensureAgentWorkspace(projectRoot, input.role);
   const written = await writeAgentFile({
     projectRoot,
     agentID,

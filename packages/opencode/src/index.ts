@@ -11,6 +11,8 @@ import { registerTools } from "./tools.js";
 import { getBuildAgent, registerRoleHook, registerRolesFromState } from "./agents.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
+import { registerMemoryHooks } from "./memory-hooks.js";
+import { registerMemoryTools } from "./memory-tools.js";
 
 function projectRoot(ctx: Ctx): string {
   return ctx.location.project.canonical;
@@ -143,6 +145,8 @@ export default Plugin.define({
 
     await registerChief(ctx, agentID);
     await registerTools(ctx);
+    await registerMemoryTools(ctx, agentID);
+    await registerMemoryHooks(ctx, agentID);
 
     try {
       const state = await readTeamState(root);

@@ -77,6 +77,37 @@ context hook. See [docs/agents.md](docs/agents.md).
 | `team_migrate` | Import legacy `.opencode-team.json` state without deleting it |
 | `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
+## Memory
+
+Each project team agent has a project-local directory:
+
+```text
+.oh-my-team/agents/<role>/
+├── memory.md
+├── skills.json
+└── skills/<skill-id>/SKILL.md
+```
+
+The team shares `.oh-my-team/memory/team.md` (8000 characters). Agent memory is
+1000 characters. The Chief directory is created lazily on the first Chief chat
+in a project.
+
+Memory tools:
+
+| Tool | Purpose |
+|---|---|
+| `memory_usage` | Usage, revisions, and maintenance queue |
+| `memory_remember` | Append own or team memory |
+| `memory_forget` | Remove an entry into the archive |
+| `memory_recall` | Read current and archived entries |
+| `memory_apply` | Apply structured maintenance ops |
+| `memory_tidy` | Queue a tidy pass |
+| `memory_skill_list` | List this agent's skills |
+| `memory_skill_read` | Read this agent's skill |
+
+Memory is injected as append-only instruction entries: a snapshot at session
+start and deltas afterwards. Existing entries are never rewritten.
+
 ## Project state
 
 ```text
@@ -115,6 +146,7 @@ pnpm test
 - [Architecture](docs/architecture.md)
 - [Agent roles](docs/agents.md)
 - [OpenCode compatibility notes](docs/compatibility.md)
+- [Memory v1 plan](docs/plans/memory-v1.md)
 - [Migration from opencode-team](docs/migration.md)
 - [Release](docs/release.md)
 - [Install in OpenCode](docs/install.md)
