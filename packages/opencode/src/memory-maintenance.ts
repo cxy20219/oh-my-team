@@ -6,6 +6,7 @@ import {
   type MemoryScope,
 } from "@oh-my-team/core";
 import {
+  markTidied,
   mutateMemory,
   readEntries,
   readQueue,
@@ -249,6 +250,7 @@ export async function runMaintenance(
         reviewed[scope.role ?? owner.role] = batch.latest;
         await writeReviewed(root, reviewed);
       }
+      if (item.reason !== "review") await markTidied(root, scope);
       await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
       return { changed: false, message: "maintenance returned no ops" };
     }
@@ -262,6 +264,7 @@ export async function runMaintenance(
       reviewed[scope.role ?? owner.role] = batch.latest;
       await writeReviewed(root, reviewed);
     }
+    if (item.reason !== "review") await markTidied(root, scope);
     await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
     return {
       changed: true,

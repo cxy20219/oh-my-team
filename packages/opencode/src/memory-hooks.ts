@@ -12,8 +12,9 @@ import {
   ensureAgentWorkspace,
   ensureProjectWorkspace,
   listSkills,
+  readEntries,
   readEntriesWithRevision,
-  readQueue,
+  readTidyState,
   readReviewed,
   readSnapshot,
   recoverPending,
@@ -233,6 +234,18 @@ export async function registerMemoryHooks(
     const latest = messages.at(-1);
     if (latest && reviewed[role.role] !== latest.id) {
       await enqueue(root, role.scope, "review", 50);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const tidied = await readTidyState(root);
+    const ownEntries = await readEntries(root, role.scope);
+    if (ownEntries.length > 0 && tidied[`agent:${role.role}`] !== today) {
+      await enqueue(root, role.scope, "tidy", role.role === "chief" ? 30 : 20);
+    }
+    if (role.role === "chief") {
+      const teamEntries = await readEntries(root, { kind: "team" });
+      if (teamEntries.length > 0 && tidied.team !== today) {
+        await enqueue(root, { kind: "team" }, "tidy", 20);
+      }
     }
     await runMaintenance(ctx, root, role, event.sessionID);
   });

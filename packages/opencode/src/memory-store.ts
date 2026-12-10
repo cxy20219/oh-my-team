@@ -43,6 +43,7 @@ export interface MemoryPaths {
   queue: string;
   reviewed: string;
   revisions: string;
+  tidy: string;
   snapshots: string;
   archive: string;
 }
@@ -173,6 +174,7 @@ export function memoryPaths(root: string): MemoryPaths {
     queue: join(meta, "queue.json"),
     reviewed: join(meta, "reviewed.json"),
     revisions: join(meta, "revisions.json"),
+    tidy: join(meta, "tidy.json"),
     snapshots: join(meta, "snapshots"),
     archive: join(base, "memory", "archive"),
   };
@@ -263,7 +265,7 @@ export async function ensureProjectWorkspace(
     await mkdir(join(paths.root, "memory", "meta", "snapshots"), { recursive: true });
     await mkdir(paths.archive, { recursive: true });
     await mkdir(join(paths.meta, "tidy"), { recursive: true });
-    for (const file of [paths.team, paths.journal, paths.queue, paths.reviewed, paths.revisions]) {
+    for (const file of [paths.team, paths.journal, paths.queue, paths.reviewed, paths.revisions, paths.tidy]) {
       if (!existsSync(file)) {
         await writeFile(
           file,
@@ -578,6 +580,16 @@ export async function enqueue(
     await writeQueue(projectRoot, queue);
     return item;
   });
+}
+
+export async function readTidyState(root: string): Promise<Record<string, string>> {
+  return readJson<Record<string, string>>(memoryPaths(root).tidy, {});
+}
+
+export async function markTidied(root: string, scope: MemoryScope): Promise<void> {
+  const state = await readTidyState(root);
+  state[scopeKey(scope)] = new Date().toISOString().slice(0, 10);
+  await writeJson(root, memoryPaths(root).tidy, state);
 }
 
 export async function readReviewed(root: string): Promise<Record<string, string>> {
