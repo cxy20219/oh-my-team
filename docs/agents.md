@@ -44,7 +44,7 @@ user-customized `build` system prompt, that text is copied into the body.
 ---
 description: "[oh-my-team] 负责 API、服务、数据层和后端测试"
 mode: primary
-hidden: true
+hidden: false
 permissions:
   - action: "*"
     resource: "*"

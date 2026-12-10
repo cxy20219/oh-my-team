@@ -8,7 +8,12 @@ import {
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
-import { getBuildAgent, registerRoleHook, registerRolesFromState } from "./agents.js";
+import {
+  ensureRoleAgent,
+  getBuildAgent,
+  registerRoleHook,
+  registerRolesFromState,
+} from "./agents.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
@@ -148,11 +153,20 @@ export default Plugin.define({
     await registerMemoryTools(ctx, agentID);
     await registerMemoryHooks(ctx, agentID);
 
+    let state;
     try {
-      const state = await readTeamState(root);
+      state = await readTeamState(root);
       registerRolesFromState(state);
     } catch {
       // No team state yet.
+    }
+    for (const session of state?.sessions ?? []) {
+      if (!session.role || session.role === "chief") continue;
+      await ensureRoleAgent(ctx, root, {
+        role: session.role,
+        title: session.title,
+        ...(session.agent ? { agent: session.agent } : {}),
+      });
     }
     await registerRoleHook(ctx);
 

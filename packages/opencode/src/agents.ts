@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
+  assertProjectLocal,
   ensureGitExclude,
   getRoleTemplate,
   renderAgentMarkdown,
@@ -140,6 +141,7 @@ function fileIsManaged(file: string): boolean {
 
 async function writeAgentFile(input: {
   projectRoot: string;
+  location?: string;
   agentID: string;
   description: string;
   hidden: boolean;
@@ -149,23 +151,36 @@ async function writeAgentFile(input: {
   system?: string;
 }): Promise<{ file: string; created: boolean }> {
   const file = agentFile(input.projectRoot, input.agentID);
-  const exists = existsSync(file);
-  const managed = exists ? readFileSync(file, "utf8").includes(MANAGED_AGENT_PREFIX) : false;
-  if (!exists || managed) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(
-      file,
-      renderAgentMarkdown({
-        description: input.description,
-        mode: "primary",
-        hidden: input.hidden,
-        ...(input.color ? { color: input.color } : {}),
-        ...(input.model ? { model: input.model } : {}),
-        permissions: input.permissions,
-        ...(input.system ? { system: input.system } : {}),
-      }),
-      "utf8",
-    );
+  const markdown = renderAgentMarkdown({
+    description: input.description,
+    mode: "primary",
+    hidden: input.hidden,
+    ...(input.color ? { color: input.color } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    permissions: input.permissions,
+    ...(input.system ? { system: input.system } : {}),
+  });
+  const roots = [input.projectRoot];
+  if (input.location && resolve(input.location) !== resolve(input.projectRoot)) {
+    try {
+      assertProjectLocal(input.projectRoot, input.location);
+      roots.push(input.location);
+    } catch {
+      // The plugin may be running from a global location outside the project.
+    }
+  }
+  let created = false;
+  for (const root of roots) {
+    const target = agentFile(root, input.agentID);
+    const exists = existsSync(target);
+    if (exists) {
+      const managed = readFileSync(target, "utf8").includes(MANAGED_AGENT_PREFIX);
+      if (!managed) continue;
+    } else {
+      created = true;
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, markdown, "utf8");
   }
   try {
     await ensureGitExclude(input.projectRoot, [
@@ -175,7 +190,7 @@ async function writeAgentFile(input: {
   } catch {
     // A project without a git repository still gets the agent file.
   }
-  return { file, created: !exists };
+  return { file, created };
 }
 
 export async function ensureRoleAgent(
@@ -215,9 +230,10 @@ export async function ensureRoleAgent(
   await ensureAgentWorkspace(projectRoot, input.role);
   const written = await writeAgentFile({
     projectRoot,
+    location: ctx.location.directory,
     agentID,
     description,
-    hidden: input.hidden ?? true,
+    hidden: input.hidden ?? false,
     ...(color ? { color } : {}),
     ...(input.model ? { model: input.model } : {}),
     permissions,
@@ -229,7 +245,7 @@ export async function ensureRoleAgent(
       agent.name = title as typeof agent.name;
       agent.description = description;
       agent.mode = "primary";
-      agent.hidden = input.hidden ?? true;
+      agent.hidden = input.hidden ?? false;
       if (color) agent.color = color;
       if (input.model) agent.model = input.model as typeof agent.model;
       else if (build?.model) agent.model = build.model as typeof agent.model;
