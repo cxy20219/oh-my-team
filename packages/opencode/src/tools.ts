@@ -21,6 +21,7 @@ import {
   commitsAhead,
   currentBranch,
   deleteBranch,
+  git,
   isClean,
   mergeNoFf,
   removeWorktree,
@@ -233,6 +234,7 @@ function files(value: unknown): Array<{ uri: string; name?: string }> {
 interface LiveStatus {
   running: boolean;
   final: boolean;
+  blocked: boolean;
   stale: boolean;
   outcome?: string;
   idle?: number;
@@ -241,7 +243,7 @@ interface LiveStatus {
 
 async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
   if (!session.sessionID) {
-    return { running: false, final: false, stale: false };
+    return { running: false, final: false, blocked: false, stale: false };
   }
   const info = await ctx.session.get({ sessionID: session.sessionID });
   const busy = info.time.busy;
@@ -253,6 +255,7 @@ async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
     return {
       running: false,
       final: true,
+      blocked: false,
       stale: false,
       ...(info.outcome ? { outcome: info.outcome } : {}),
       ...(idle !== undefined ? { idle } : {}),
@@ -264,9 +267,11 @@ async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
     !running &&
     Boolean(info.outcome) &&
     (promptedAt === 0 || (idle !== undefined && idle >= promptedAt));
+  const blocked = session.status === "blocked" && !running;
   return {
     running,
     final,
+    blocked,
     stale,
     ...(info.outcome ? { outcome: info.outcome } : {}),
     ...(idle !== undefined ? { idle } : {}),
@@ -568,7 +573,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           try {
             const live = await liveStatus(ctx, session);
             lines.push(
-              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${live.running} final=${live.final} stale=${live.stale} outcome=${live.outcome ?? "-"}`,
+              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${live.running} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"}`,
             );
           } catch (error) {
             lines.push(`${session.role}: session error: ${String(error)}`);
@@ -617,9 +622,12 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             }
             try {
               const live = await liveStatus(ctx, session);
-              if (live.final) {
+              if (live.final || live.blocked) {
                 finished += 1;
-                lines.set(session.role, `final outcome=${live.outcome ?? "-"}`);
+                lines.set(
+                  session.role,
+                  live.blocked ? "blocked" : `final outcome=${live.outcome ?? "-"}`,
+                );
               } else {
                 lines.set(session.role, live.running ? "running" : "waiting");
               }
@@ -687,8 +695,26 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             .filter((part) => part.type === "tool")
             .map((part) => `${part.name}:${part.state.status}`);
           const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n...[truncated]` : text;
+          let evidence = "";
+          if (existsSync(session.directory)) {
+            try {
+              const log = await git(session.directory, [
+                "log",
+                "--oneline",
+                `${state.base}..HEAD`,
+              ]);
+              const stat = await git(session.directory, [
+                "diff",
+                "--stat",
+                `${state.base}..HEAD`,
+              ]);
+              evidence = `\ncommits:\n${log || "(none)"}\ndiffstat:\n${stat || "(none)"}`;
+            } catch {
+              evidence = "\ncommits: (unavailable)";
+            }
+          }
           sections.push(
-            `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}\n${clipped || "(no text)"}`,
+            `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${evidence}\n${clipped || "(no text)"}`,
           );
         }
         return { content: sections.join("\n\n") };
@@ -1106,10 +1132,29 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         if (resolve(state.projectRoot) !== root) {
           issues.push(`state projectRoot ${state.projectRoot} != ${root}`);
         }
+        for (const legacy of [".opencode-team.json", ".opencode-team"]) {
+          if (existsSync(join(root, legacy))) {
+            issues.push(`legacy team state found: ${legacy}; migrate it to .oh-my-team/`);
+          }
+        }
         for (const session of state.sessions) {
           const directory = join(root, ".oh-my-team", "worktrees", session.role);
-          if (!existsSync(directory)) {
-            issues.push(`${session.role}: worktree missing: ${directory}`);
+          if (resolve(session.directory) !== root) {
+            if (!existsSync(directory)) {
+              issues.push(`${session.role}: worktree missing: ${directory}`);
+            } else {
+              try {
+                if (!(await isClean(directory))) {
+                  issues.push(`${session.role}: worktree dirty: ${directory}`);
+                }
+                const branch = await currentBranch(directory);
+                if (branch !== session.branch) {
+                  issues.push(`${session.role}: branch ${branch} != ${session.branch}`);
+                }
+              } catch (error) {
+                issues.push(`${session.role}: worktree check failed: ${String(error)}`);
+              }
+            }
           }
           if (!session.agent) {
             issues.push(`${session.role}: no agent`);
