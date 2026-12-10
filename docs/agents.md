@@ -1,0 +1,93 @@
+# Agents
+
+oh-my-team uses two agent layers.
+
+## Chief
+
+- Project-level primary agent registered by the plugin.
+- Management identity: plans, spawns, follows up, unblocks, verifies.
+- Replaces the default system prompt; keeps build permissions and request
+  settings.
+- Does not use subagents.
+
+## Worker role agents
+
+Worker agents inherit the default OpenCode build prompt. Their role text is
+appended per request by a `context` hook, so they keep build's general coding
+behavior instead of replacing it.
+
+| role | agent ID | title | responsibility |
+|---|---|---|---|
+| `arch` | `team-<hash>-arch` | 架构设计 | interfaces, data models, ADRs |
+| `backend` | `team-<hash>-backend` | 后端开发 | API, services, data layer |
+| `frontend` | `team-<hash>-frontend` | 前端开发 | UI, state, interaction |
+| `test` | `team-<hash>-test` | 功能测试 | plans, cases, automation, acceptance |
+| `docs` | `team-<hash>-docs` | 文档维护 | README, API docs, changelog |
+| `review` | `team-<hash>-review` | 代码审查 | read-only diff review |
+
+`<hash>` is a six-character hash of the canonical project root. It keeps
+agent IDs unique because `ctx.agent.transform` is server-wide.
+
+## Generated files
+
+`team_spawn` writes one project-level file per role:
+
+```text
+<project>/.opencode/agents/team-<hash>-<role>.md
+```
+
+The file normally contains frontmatter only. The Markdown body stays empty so
+OpenCode does not replace the default build prompt. If the project has a
+user-customized `build` system prompt, that text is copied into the body.
+
+```md
+---
+description: "[oh-my-team] 负责 API、服务、数据层和后端测试"
+mode: primary
+hidden: true
+permissions:
+  - action: "*"
+    resource: "*"
+    effect: allow
+  - action: "subagent"
+    resource: "*"
+    effect: deny
+  - action: "shell"
+    resource: "git push *"
+    effect: ask
+---
+```
+
+Files are added to `.git/info/exclude` as `.opencode/agents/team-*.md`.
+They are recreated on demand and are safe to delete.
+
+## Assignment
+
+`team_spawn` accepts an optional `agent` per session:
+
+```json
+{
+  "base": "main",
+  "sessions": [
+    {
+      "role": "backend",
+      "title": "后端开发",
+      "agent": "team-abc123-backend",
+      "branch": "team/backend",
+      "prompt": "Implement the API contract."
+    }
+  ]
+}
+```
+
+- Omit `agent` to use `team-<hash>-<role>`.
+- Reusing a role switches the existing session to the requested agent.
+- A user-defined agent with the same ID is detected by its description and left
+  unchanged.
+- Agent definitions are retained after cleanup; only worktrees are removed.
+
+## Role overrides
+
+`team_spawn` also accepts `title`, `instructions`, `hidden`, `color`, `model`,
+and `permissions` per session. `instructions` overrides the default role brief
+for that role while the plugin is running.

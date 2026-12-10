@@ -2,13 +2,16 @@
 
 OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-level sessions.
 
-> Status: early scaffold. The plugin registers `chief`, `team_*` tools, commands, project-local worktrees, and event-driven state injection. Merge/cleanup automation is next.
+> Status: early scaffold. The plugin registers `chief`, project-level worker
+> role agents, `team_*` tools, commands, project-local worktrees, and
+> event-driven state injection. Merge/cleanup automation is next.
 
 ## Why a plugin
 
 A skill can describe a workflow, but an OpenCode plugin can own it:
 
 - register a `chief` primary agent automatically
+- create project-level role agents on demand (`team-<hash>-backend`, `team-<hash>-frontend`, ...)
 - add `team_*` tools
 - subscribe to session events instead of relying on shell watchers
 - inject team state into sessions through instruction entries
@@ -38,12 +41,26 @@ Local development:
 
 `chief` — a primary team lead that plans, spawns, follows up, unblocks, and verifies. It is project-scoped and does not use subagents.
 
+Worker role agents are created on demand under `.opencode/agents/`:
+
+| role | default agent | title |
+|---|---|---|
+| `arch` | `team-<hash>-arch` | 架构设计 |
+| `backend` | `team-<hash>-backend` | 后端开发 |
+| `frontend` | `team-<hash>-frontend` | 前端开发 |
+| `test` | `team-<hash>-test` | 功能测试 |
+| `docs` | `team-<hash>-docs` | 文档维护 |
+| `review` | `team-<hash>-review` | 代码审查 |
+
+Worker agents inherit the default build prompt; role text is appended by a
+context hook. See [docs/agents.md](docs/agents.md).
+
 ### Tools
 
 | Tool | Purpose |
 |---|---|
 | `team_plan` | Validate goal, acceptance, workstreams, boundaries, and duplicate roles |
-| `team_spawn` | Create/reuse project-local worktrees and top-level sessions, send prompts |
+| `team_spawn` | Create/reuse project-local worktrees and role agents, create/reuse top-level sessions, send prompts |
 | `team_status` | Read state and live session status; inject state into the current session |
 | `team_send` | Send a follow-up task to one role |
 | `team_mark` | Update status/current/blocker |
@@ -79,8 +96,14 @@ pnpm test
 
 ## Packages
 
-- `@oh-my-team/core` — platform-neutral plan, state, and worktree primitives.
+- `@oh-my-team/core` — platform-neutral plan, state, role, and worktree primitives.
 - `@oh-my-team/opencode` — OpenCode plugin adapter.
+
+## Docs
+
+- [Architecture](docs/architecture.md)
+- [Agent roles](docs/agents.md)
+- [OpenCode compatibility notes](docs/compatibility.md)
 
 ## License
 

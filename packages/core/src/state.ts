@@ -91,6 +91,7 @@ export async function markSession(
     sessionID?: string;
     directory?: string;
     branch?: string;
+    agent?: string;
   },
 ): Promise<TeamState> {
   const session = findSession(state, role);
@@ -108,6 +109,7 @@ export async function markSession(
   if (patch.sessionID !== undefined) session.sessionID = patch.sessionID;
   if (patch.directory !== undefined) session.directory = patch.directory;
   if (patch.branch !== undefined) session.branch = patch.branch;
+  if (patch.agent !== undefined) session.agent = patch.agent;
   session.updatedAt = nowIso();
   return writeTeamState(projectRoot, state);
 }
@@ -124,8 +126,8 @@ export function renderSessionState(state: TeamState): string {
     `Updated: ${state.updatedAt}`,
     `Base: ${state.base}`,
     "",
-    "| role | title | sessionID | status | current | worktree | blocker | updatedAt |",
-    "|---|---|---|---|---|---|---|---|",
+    "| role | title | sessionID | status | current | worktree | blocker | updatedAt | agent |",
+    "|---|---|---|---|---|---|---|---|---|",
   ];
   for (const session of state.sessions) {
     lines.push(
@@ -133,7 +135,9 @@ export function renderSessionState(state: TeamState): string {
         session.sessionID ?? "",
       )} | ${session.status} | ${mdCell(session.current)} | ${mdCell(
         session.directory,
-      )} | ${mdCell(session.blocker)} | ${session.updatedAt} |`,
+      )} | ${mdCell(session.blocker)} | ${session.updatedAt} | ${mdCell(
+        session.agent ?? "",
+      )} |`,
     );
   }
   lines.push("");

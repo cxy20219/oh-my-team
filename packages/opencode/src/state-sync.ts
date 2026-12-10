@@ -11,7 +11,7 @@ import { Plugin } from "@opencode/plugin";
 type PluginDefinition = Parameters<typeof Plugin.define>[0];
 export type Ctx = Parameters<PluginDefinition["setup"]>[0];
 
-export const STATE_KEY = "oh-my-team/state";
+export const STATE_KEY = "oh-my-team.state";
 
 export async function loadOrCreateState(
   projectRoot: string,

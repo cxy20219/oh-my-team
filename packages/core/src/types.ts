@@ -8,15 +8,42 @@ export const TEAM_STATUSES = [
 
 export type TeamStatus = (typeof TEAM_STATUSES)[number];
 
+export type PermissionEffect = "allow" | "deny" | "ask";
+
+export interface RolePermission {
+  action: string;
+  resource: string;
+  effect: PermissionEffect;
+}
+
+export interface RoleSpec {
+  role: string;
+  title: string;
+  description?: string;
+  color?: string;
+  instructions?: string;
+  agent?: string;
+  model?: {
+    providerID: string;
+    id: string;
+    variant?: string;
+  };
+  hidden?: boolean;
+  permissions?: RolePermission[];
+}
+
 export interface TeamSession {
   role: string;
   title: string;
+  agent?: string;
+  agentManaged?: boolean;
   sessionID?: string;
   branch: string;
   directory: string;
   status: TeamStatus;
   current: string;
   blocker: string;
+  promptedAt?: string;
   updatedAt: string;
   prompted?: boolean;
   attachmentCount?: number;
@@ -34,6 +61,7 @@ export interface TeamState {
 export interface WorkstreamPlan {
   role: string;
   title: string;
+  agent?: string;
   deliverable: string;
   files: string[];
   dependencies?: string[];

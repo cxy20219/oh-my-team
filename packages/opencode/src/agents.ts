@@ -1,0 +1,260 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  ensureGitExclude,
+  getRoleTemplate,
+  renderAgentMarkdown,
+  renderRoleInstructions,
+  roleAgentID,
+  type RolePermission,
+  type RoleSpec,
+  type TeamState,
+} from "@oh-my-team/core";
+import type { Ctx } from "./state-sync.js";
+
+export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
+
+type AgentData = Awaited<ReturnType<Ctx["agent"]["get"]>>["data"];
+
+export interface RegisteredRole {
+  role: string;
+  title: string;
+  instructions: string;
+  managed: boolean;
+  file: string;
+}
+
+export interface EnsureRoleInput {
+  role: string;
+  title?: string;
+  agent?: string;
+  instructions?: string;
+  hidden?: boolean;
+  color?: string;
+  model?: RoleSpec["model"];
+  permissions?: RolePermission[];
+}
+
+export interface EnsureRoleResult {
+  agentID: string;
+  role: string;
+  title: string;
+  file: string;
+  managed: boolean;
+  created: boolean;
+  warning?: string;
+}
+
+const registry = new Map<string, RegisteredRole>();
+
+const TEAM_PERMISSIONS: RolePermission[] = [
+  { action: "subagent", resource: "*", effect: "deny" },
+  { action: "shell", resource: "opencode session delete *", effect: "ask" },
+  { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
+  { action: "shell", resource: "git push *", effect: "ask" },
+];
+
+export function roleForAgent(agentID: string | undefined): RegisteredRole | undefined {
+  if (!agentID) return undefined;
+  return registry.get(agentID);
+}
+
+export function clearRoleRegistry(): void {
+  registry.clear();
+}
+
+export function registerRolesFromState(state: TeamState): void {
+  for (const session of state.sessions) {
+    if (!session.agent) continue;
+    if (session.agentManaged === false) continue;
+    if (registry.has(session.agent)) continue;
+    registry.set(session.agent, {
+      role: session.role,
+      title: session.title,
+      instructions: renderRoleInstructions(session.role),
+      managed: true,
+      file: join(state.projectRoot, ".opencode", "agents", `${session.agent}.md`),
+    });
+  }
+}
+
+export async function registerRoleHook(ctx: Ctx): Promise<void> {
+  await ctx.session.hook("context", (event) => {
+    const registered = registry.get(event.agent);
+    if (!registered) return;
+    event.system.push({ type: "text", text: registered.instructions });
+  });
+}
+
+export function agentFile(projectRoot: string, agentID: string): string {
+  return join(projectRoot, ".opencode", "agents", `${agentID}.md`);
+}
+
+export function managedAgentDescription(description: string): string {
+  return `${MANAGED_AGENT_PREFIX} ${description}`.trim();
+}
+
+function rolePermissions(
+  build: AgentData | undefined,
+  extra: RolePermission[] = [],
+): RolePermission[] {
+  const base: RolePermission[] = build
+    ? build.permissions.map((permission) => ({
+        action: permission.action,
+        resource: permission.resource,
+        effect: permission.effect,
+      }))
+    : [{ action: "*", resource: "*", effect: "allow" }];
+  return [...base, ...TEAM_PERMISSIONS, ...extra];
+}
+
+async function getBuild(ctx: Ctx): Promise<AgentData | undefined> {
+  try {
+    return (await ctx.agent.get({ agentID: "build" })).data;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getBuildAgent(ctx: Ctx): Promise<AgentData | undefined> {
+  return getBuild(ctx);
+}
+
+async function getAgent(ctx: Ctx, agentID: string): Promise<AgentData | undefined> {
+  try {
+    return (await ctx.agent.get({ agentID })).data;
+  } catch {
+    return undefined;
+  }
+}
+
+function fileIsManaged(file: string): boolean {
+  if (!existsSync(file)) return false;
+  try {
+    return readFileSync(file, "utf8").includes(MANAGED_AGENT_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+async function writeAgentFile(input: {
+  projectRoot: string;
+  agentID: string;
+  description: string;
+  hidden: boolean;
+  color?: string;
+  model?: RoleSpec["model"];
+  permissions: RolePermission[];
+  system?: string;
+}): Promise<{ file: string; created: boolean }> {
+  const file = agentFile(input.projectRoot, input.agentID);
+  const exists = existsSync(file);
+  if (!exists) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      renderAgentMarkdown({
+        description: input.description,
+        mode: "primary",
+        hidden: input.hidden,
+        ...(input.color ? { color: input.color } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        permissions: input.permissions,
+        ...(input.system ? { system: input.system } : {}),
+      }),
+      "utf8",
+    );
+  }
+  try {
+    await ensureGitExclude(input.projectRoot, [
+      ".oh-my-team/",
+      ".opencode/agents/team-*.md",
+    ]);
+  } catch {
+    // A project without a git repository still gets the agent file.
+  }
+  return { file, created: !exists };
+}
+
+export async function ensureRoleAgent(
+  ctx: Ctx,
+  projectRoot: string,
+  input: EnsureRoleInput,
+): Promise<EnsureRoleResult> {
+  const template = getRoleTemplate(input.role);
+  const title = input.title?.trim() || template?.title || input.role;
+  const color = input.color ?? template?.color;
+  const description = managedAgentDescription(
+    template?.description ?? `团队角色：${title}`,
+  );
+  const agentID = input.agent?.trim() || roleAgentID(projectRoot, input.role);
+  const file = agentFile(projectRoot, agentID);
+  const build = await getBuild(ctx);
+  const permissions = rolePermissions(build, input.permissions);
+
+  const existing = await getAgent(ctx, agentID);
+  const existingManaged = existing?.description?.startsWith(MANAGED_AGENT_PREFIX) ?? false;
+  const fileManaged = fileIsManaged(file);
+  const customFile = existsSync(file) && !fileManaged;
+  const customAgent = existing !== undefined && !existingManaged;
+
+  if (customFile || customAgent) {
+    return {
+      agentID,
+      role: input.role,
+      title,
+      file,
+      managed: false,
+      created: false,
+      warning: `agent ${agentID} exists outside ${MANAGED_AGENT_PREFIX}; leaving it unchanged`,
+    };
+  }
+
+  const written = await writeAgentFile({
+    projectRoot,
+    agentID,
+    description,
+    hidden: input.hidden ?? true,
+    ...(color ? { color } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    permissions,
+    ...(build?.system ? { system: build.system } : {}),
+  });
+
+  await ctx.agent.transform((editor) => {
+    editor.update(agentID, (agent) => {
+      agent.name = title as typeof agent.name;
+      agent.description = description;
+      agent.mode = "primary";
+      agent.hidden = input.hidden ?? true;
+      if (color) agent.color = color;
+      if (input.model) agent.model = input.model as typeof agent.model;
+      else if (build?.model) agent.model = build.model as typeof agent.model;
+      if (build?.system) agent.system = build.system;
+      agent.permissions = permissions as typeof agent.permissions;
+      if (build?.request) agent.request = build.request;
+      if (build?.steps !== undefined) agent.steps = build.steps;
+    });
+  });
+
+  registry.set(agentID, {
+    role: input.role,
+    title,
+    instructions: renderRoleInstructions(input.role, input.instructions),
+    managed: true,
+    file: written.file,
+  });
+
+  return {
+    agentID,
+    role: input.role,
+    title,
+    file: written.file,
+    managed: true,
+    created: written.created,
+  };
+}
+
+export function listRegisteredRoles(): RegisteredRole[] {
+  return [...registry.values()];
+}

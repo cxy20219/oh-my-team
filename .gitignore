@@ -5,3 +5,4 @@ dist/
 coverage/
 .opencode-team/
 .oh-my-team/
+.opencode/agents/team-*.md

@@ -10,10 +10,12 @@ import {
   renderSessionState,
   sessionStateFile,
   worktreePath,
+  type RolePermission,
   type TeamSession,
   type TeamState,
   type TeamStatus,
 } from "@oh-my-team/core";
+import { agentFile, ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
 import {
   loadOrCreateState,
   saveAndPublish,
@@ -43,6 +45,36 @@ const spawnSchema = {
         properties: {
           role: { type: "string" },
           title: { type: "string" },
+          agent: { type: "string" },
+          instructions: { type: "string" },
+          hidden: { type: "boolean" },
+          color: { type: "string" },
+          model: {
+            type: "object",
+            properties: {
+              providerID: { type: "string" },
+              id: { type: "string" },
+              variant: { type: "string" },
+            },
+            required: ["providerID", "id"],
+            additionalProperties: false,
+          },
+          permissions: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                action: { type: "string" },
+                resource: { type: "string" },
+                effect: {
+                  type: "string",
+                  enum: ["allow", "deny", "ask"],
+                },
+              },
+              required: ["action", "resource", "effect"],
+              additionalProperties: false,
+            },
+          },
           branch: { type: "string" },
           task: { type: "string" },
           prompt: { type: "string" },
@@ -125,7 +157,7 @@ async function ensureProjectSession(
   ctx: Ctx,
   sessionID: string,
   root: string,
-): Promise<void> {
+): Promise<Awaited<ReturnType<Ctx["session"]["get"]>>> {
   const info = await ctx.session.get({ sessionID });
   if (info.projectID !== projectID(ctx)) {
     throw new Error(
@@ -134,6 +166,7 @@ async function ensureProjectSession(
   }
   const directory = info.location.directory;
   assertProjectLocal(root, directory);
+  return info;
 }
 
 async function sync(
@@ -146,7 +179,7 @@ async function sync(
   return renderSessionState(saved);
 }
 
-export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void> {
+export async function registerTools(ctx: Ctx): Promise<void> {
   await ctx.tool.transform((editor) => {
     editor.namespace({
       name: "team",
@@ -184,6 +217,16 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
           sessions: Array<{
             role: string;
             title: string;
+            agent?: string;
+            instructions?: string;
+            hidden?: boolean;
+            color?: string;
+            model?: {
+              providerID: string;
+              id: string;
+              variant?: string;
+            };
+            permissions?: RolePermission[];
             branch: string;
             task?: string;
             prompt: string;
@@ -198,11 +241,35 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
           throw new Error(`state base ${state.base} != ${value.base}`);
         }
 
+        type Prepared = {
+          role: string;
+          sessionID: string;
+          agentID: string;
+          prompt: string;
+          files: Array<{ uri: string; name?: string }>;
+          task: string;
+        };
+
         const lines: string[] = [];
+        const prepared: Prepared[] = [];
+        const warnings: string[] = [];
+
         for (const spec of value.sessions) {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
             throw new Error("each session needs role, title, branch and prompt");
           }
+          const ensured = await ensureRoleAgent(ctx, root, {
+            role: spec.role,
+            title: spec.title,
+            ...(spec.agent ? { agent: spec.agent } : {}),
+            ...(spec.instructions ? { instructions: spec.instructions } : {}),
+            ...(spec.hidden !== undefined ? { hidden: spec.hidden } : {}),
+            ...(spec.color ? { color: spec.color } : {}),
+            ...(spec.model ? { model: spec.model } : {}),
+            ...(spec.permissions ? { permissions: spec.permissions } : {}),
+          });
+          if (ensured.warning) warnings.push(ensured.warning);
+
           const existing = findSession(state, spec.role);
           const directory = worktreePath(root, spec.role);
           if (!existsSync(directory)) {
@@ -217,9 +284,12 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
           let sessionID = existing?.sessionID;
           if (sessionID) {
             try {
-              await ensureProjectSession(ctx, sessionID, root);
+              const info = await ensureProjectSession(ctx, sessionID, root);
               await ctx.session.move({ sessionID, directory });
               await ctx.session.update({ sessionID, title: spec.title });
+              if (info.agent !== ensured.agentID) {
+                await ctx.session.switchAgent({ sessionID, agent: ensured.agentID });
+              }
             } catch {
               sessionID = undefined;
             }
@@ -228,25 +298,28 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
             const created = await ctx.session.create({
               title: spec.title,
               location: { directory },
-              agent: workerAgent,
+              agent: ensured.agentID,
+              metadata: {
+                "oh-my-team": {
+                  role: spec.role,
+                  agent: ensured.agentID,
+                  projectRoot: root,
+                },
+              },
             });
             sessionID = created.id;
             await ensureProjectSession(ctx, sessionID, root);
           }
 
-          await ctx.session.prompt({
-            sessionID,
-            text: spec.prompt,
-            ...(files(spec.files).length > 0 ? { files: files(spec.files) } : {}),
-          });
-
           const entry: TeamSession = {
             role: spec.role,
             title: spec.title,
+            agent: ensured.agentID,
+            agentManaged: ensured.managed,
             branch: spec.branch,
             directory,
             sessionID,
-            status: "running",
+            status: "planned",
             current: spec.task ?? spec.prompt.split("\n")[0]?.slice(0, 120) ?? "",
             blocker: "",
             updatedAt: nowIso(),
@@ -254,13 +327,65 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
           const index = state.sessions.findIndex((item) => item.role === spec.role);
           if (index === -1) state.sessions.push(entry);
           else state.sessions[index] = { ...state.sessions[index], ...entry };
-          lines.push(`${spec.role} -> ${sessionID}`);
+          lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
+          prepared.push({
+            role: spec.role,
+            sessionID,
+            agentID: ensured.agentID,
+            prompt: spec.prompt,
+            files: files(spec.files),
+            task: entry.current,
+          });
+        }
+
+        // Publish before prompting so every worker sees the state on its first call.
+        await sync(ctx, state, root, context.sessionID);
+
+        const errors: string[] = [];
+        for (const item of prepared) {
+          try {
+            const info = await ctx.session.get({ sessionID: item.sessionID });
+            const busy =
+              info.time.busy !== undefined &&
+              (info.time.idle === undefined || info.time.idle < info.time.busy);
+            const entry = findSession(state, item.role);
+            if (entry) {
+              entry.promptedAt = nowIso();
+              entry.status = "running";
+              entry.current = item.task;
+              entry.blocker = "";
+              entry.updatedAt = nowIso();
+            }
+            await ctx.session.prompt({
+              sessionID: item.sessionID,
+              text: item.prompt,
+              delivery: busy ? "queue" : "steer",
+              ...(item.files.length > 0 ? { files: item.files } : {}),
+              metadata: {
+                "oh-my-team": {
+                  role: item.role,
+                  agent: item.agentID,
+                  projectRoot: root,
+                },
+              },
+            });
+          } catch (error) {
+            const entry = findSession(state, item.role);
+            if (entry) {
+              entry.status = "blocked";
+              entry.blocker = String(error);
+              entry.updatedAt = nowIso();
+            }
+            errors.push(`${item.role}: ${String(error)}`);
+          }
         }
 
         const markdown = await sync(ctx, state, root, context.sessionID);
+        const warningText = warnings.length > 0 ? `\nwarnings:\n${warnings.join("\n")}` : "";
+        const errorText = errors.length > 0 ? `\nerrors:\n${errors.join("\n")}` : "";
         return {
-          content: `spawned:\n${lines.join("\n")}\n\n${markdown}`,
-          metadata: { sessions: lines },
+          content: `spawned:\n${lines.join("\n")}${warningText}${errorText}\n\n${markdown}`,
+          metadata: { sessions: lines, errors, warnings },
         };
       },
     });
@@ -291,7 +416,7 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
             const running = busy !== undefined && (idle === undefined || idle < busy);
             const final = !running && Boolean(info.outcome);
             lines.push(
-              `${session.role}: state=${session.status} running=${running} final=${final} outcome=${info.outcome ?? "-"}`,
+              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${running} final=${final} outcome=${info.outcome ?? "-"}`,
             );
           } catch (error) {
             lines.push(`${session.role}: session error: ${String(error)}`);
@@ -323,11 +448,23 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
         const state = await readTeamState(root);
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
-        await ensureProjectSession(ctx, session.sessionID, root);
+        const info = await ensureProjectSession(ctx, session.sessionID, root);
+        const busy =
+          info.time.busy !== undefined &&
+          (info.time.idle === undefined || info.time.idle < info.time.busy);
+        session.promptedAt = nowIso();
         await ctx.session.prompt({
           sessionID: session.sessionID,
           text: value.text,
+          delivery: busy ? "queue" : "steer",
           ...(files(value.files).length > 0 ? { files: files(value.files) } : {}),
+          metadata: {
+            "oh-my-team": {
+              role: value.role,
+              agent: session.agent ?? null,
+              projectRoot: root,
+            },
+          },
         });
         await markSession(root, state, value.role, {
           status: "running",
@@ -395,10 +532,31 @@ export async function registerTools(ctx: Ctx, workerAgent: string): Promise<void
         } catch {
           return { content: `doctor: no state at ${root}/.oh-my-team/state.json` };
         }
+        if (resolve(state.projectRoot) !== root) {
+          issues.push(`state projectRoot ${state.projectRoot} != ${root}`);
+        }
         for (const session of state.sessions) {
           const directory = join(root, ".oh-my-team", "worktrees", session.role);
           if (!existsSync(directory)) {
             issues.push(`${session.role}: worktree missing: ${directory}`);
+          }
+          if (!session.agent) {
+            issues.push(`${session.role}: no agent`);
+          } else {
+            try {
+              const agent = (await ctx.agent.get({ agentID: session.agent })).data;
+              if (agent.mode !== "primary" && agent.mode !== "all") {
+                issues.push(`${session.role}: agent ${session.agent} mode=${agent.mode}`);
+              }
+              if (
+                agent.description?.startsWith(MANAGED_AGENT_PREFIX) &&
+                !existsSync(agentFile(root, session.agent))
+              ) {
+                issues.push(`${session.role}: agent file missing: ${agentFile(root, session.agent)}`);
+              }
+            } catch (error) {
+              issues.push(`${session.role}: agent ${session.agent} check failed: ${String(error)}`);
+            }
           }
           if (!session.sessionID) {
             issues.push(`${session.role}: no sessionID`);

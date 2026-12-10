@@ -28,17 +28,32 @@ The plugin never writes `AGENTS.md` or `harness/**`.
 
 ## OpenCode integration
 
-- `ctx.agent.transform` registers `chief`.
+- `ctx.agent.transform` registers `chief` and worker role agents.
+- Worker agents keep an empty system prompt to inherit build's default prompt;
+  role text is appended by `ctx.session.hook("context")`.
 - `ctx.tool.transform` registers `team_*`.
 - `ctx.command.transform` registers `/team-*`.
 - `ctx.session.instructions.entry.put` injects the short team state into sessions.
 - `ctx.event.subscribe` updates state on execution/idle/permission/form events.
-- `ctx.session.create/prompt/move/get` manages top-level sessions.
+- `ctx.session.create/prompt/move/switchAgent/get` manages top-level sessions and
+  assigns role agents.
 - Worktrees are created with the core Git helper under `.oh-my-team/worktrees/`.
+
+## Agent files
+
+Because agent transforms are server-wide while agent files are location-scoped,
+role agents use both:
+
+- `.opencode/agents/team-<project-hash>-<role>.md` for project-level persistence.
+- A matching transform for immediate availability.
+- Project-scoped IDs prevent collisions between open projects.
+
+See [compatibility.md](compatibility.md) for the probes behind these decisions.
 
 ## Next
 
 - Custom OpenCode worktree strategy.
+- Project-family resolver for worktree locations.
 - Merge/cleanup tools.
 - Attachment forwarding helpers.
 - Integration tests against a live OpenCode server.

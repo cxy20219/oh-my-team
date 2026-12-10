@@ -10,6 +10,7 @@ import {
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
+import { getBuildAgent, registerRoleHook, registerRolesFromState } from "./agents.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 
 function projectRoot(ctx: Ctx): string {
@@ -22,20 +23,28 @@ function option(ctx: Ctx, key: string, fallback: string): string {
 }
 
 async function registerChief(ctx: Ctx, agentID: string): Promise<void> {
+  const build = await getBuildAgent(ctx);
   await ctx.agent.transform((editor) => {
     editor.update(agentID, (agent) => {
+      agent.name = "Chief" as typeof agent.name;
       agent.description =
         "Chief 团队总管（仅当前项目）：制定阶段计划，创建并指挥顶层会话，负责分工、跟进、解阻、验收和汇报";
       agent.mode = "primary";
       agent.system = CHIEF_SYSTEM;
+      agent.hidden = false;
       agent.color = "#3b82f6";
       agent.permissions = [
+        ...(build?.permissions ?? []),
         { action: "subagent", resource: "*", effect: "deny" },
         { action: "skill", resource: "*", effect: "allow" },
         { action: "shell", resource: "*", effect: "allow" },
         { action: "shell", resource: "opencode session delete *", effect: "ask" },
         { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
+        { action: "shell", resource: "git push *", effect: "ask" },
       ];
+      if (build?.request) agent.request = build.request;
+      if (build?.model) agent.model = build.model as typeof agent.model;
+      if (build?.steps !== undefined) agent.steps = build.steps;
     });
   });
 }
@@ -80,6 +89,7 @@ async function handleEvent(
   if (!sessionID) return;
   const session = state.sessions.find((item) => item.sessionID === sessionID);
   if (!session) return;
+  if (!session.promptedAt) return;
   if (session.status === "done") return;
 
   switch (event.type) {
@@ -155,11 +165,18 @@ export default Plugin.define({
   async setup(ctx) {
     const root = projectRoot(ctx);
     const agentID = option(ctx, "agentID", "chief");
-    const workerAgent = option(ctx, "workerAgent", "build");
 
     await registerChief(ctx, agentID);
-    await registerTools(ctx, workerAgent);
+    await registerTools(ctx);
     await registerCommands(ctx);
+
+    try {
+      const state = await readTeamState(root);
+      registerRolesFromState(state);
+    } catch {
+      // No team state yet.
+    }
+    await registerRoleHook(ctx);
 
     const controller = new AbortController();
     void watchEvents(ctx, root, controller).catch((error) => {

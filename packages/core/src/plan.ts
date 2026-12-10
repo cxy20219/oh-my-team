@@ -20,6 +20,8 @@ export function validatePlan(plan: unknown): string[] {
   }
 
   const roles = new Set<string>();
+  const agents = new Set<string>();
+  const reservedRoles = new Set(["chief", "build", "plan", "general", "explore"]);
   for (const [index, workstream] of value.workstreams.entries()) {
     if (!workstream || typeof workstream !== "object") {
       errors.push(`workstreams[${index}] must be an object`);
@@ -27,10 +29,23 @@ export function validatePlan(plan: unknown): string[] {
     }
     if (typeof workstream.role !== "string" || !workstream.role.trim()) {
       errors.push(`workstreams[${index}].role is required`);
+    } else if (reservedRoles.has(workstream.role)) {
+      errors.push(`workstreams[${index}].role is reserved: ${workstream.role}`);
     } else if (roles.has(workstream.role)) {
       errors.push(`duplicate workstream role: ${workstream.role}`);
     } else {
       roles.add(workstream.role);
+    }
+    if (workstream.agent !== undefined) {
+      if (typeof workstream.agent !== "string" || !workstream.agent.trim()) {
+        errors.push(`workstreams[${index}].agent must be a non-empty string`);
+      } else if (reservedRoles.has(workstream.agent)) {
+        errors.push(`workstreams[${index}].agent is reserved: ${workstream.agent}`);
+      } else if (agents.has(workstream.agent)) {
+        errors.push(`duplicate workstream agent: ${workstream.agent}`);
+      } else {
+        agents.add(workstream.agent);
+      }
     }
     if (typeof workstream.title !== "string" || !workstream.title.trim()) {
       errors.push(`workstreams[${index}].title is required`);
