@@ -166,6 +166,15 @@ export function roleAgentID(projectRoot: string, role: string): string {
   return `team-${projectKey(projectRoot)}-${sanitizeAgentPart(role)}`;
 }
 
+/**
+ * Path-independent role agent id. This is the id used for cross-device
+ * projects where the same checkout can live at a different absolute path.
+ */
+export function roleAgentIDForProject(projectID: string, role: string): string {
+  const short = projectID.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toLowerCase() || "project";
+  return `team-${short}-${sanitizeAgentPart(role)}`;
+}
+
 export function defaultRoleSpec(role: string): RoleSpec | undefined {
   const template = getRoleTemplate(role);
   if (!template) return undefined;

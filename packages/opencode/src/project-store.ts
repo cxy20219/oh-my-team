@@ -1,0 +1,173 @@
+import { readFile, readdir, rename, writeFile, mkdir } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  DEFAULT_ROLE_TEMPLATES,
+  readTeamState,
+  roleAgentIDForProject,
+} from "@oh-my-team/core";
+import { currentBranch, git } from "./git.js";
+
+export interface ProjectRole {
+  title: string;
+  agent: string;
+  skills?: string[];
+  instructions?: string;
+}
+
+export interface ProjectInfo {
+  version: 1;
+  projectID: string;
+  base: string;
+  roles: Record<string, ProjectRole>;
+}
+
+export function projectFile(root: string): string {
+  return join(root, ".oh-my-team", "project.json");
+}
+
+async function readProject(root: string): Promise<ProjectInfo | undefined> {
+  try {
+    const value = JSON.parse(await readFile(projectFile(root), "utf8")) as ProjectInfo;
+    if (value.version !== 1 || typeof value.projectID !== "string" || !value.projectID) {
+      return undefined;
+    }
+    return {
+      version: 1,
+      projectID: value.projectID,
+      base: typeof value.base === "string" ? value.base : "main",
+      roles: value.roles && typeof value.roles === "object" ? value.roles : {},
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function remoteProjectID(root: string): Promise<string | undefined> {
+  try {
+    const remote = await git(root, ["config", "--get", "remote.origin.url"]);
+    if (!remote) return undefined;
+    return createHash("sha256").update(remote).digest("hex").slice(0, 32);
+  } catch {
+    return undefined;
+  }
+}
+
+async function directoryRoles(root: string): Promise<string[]> {
+  try {
+    const entries = await readdir(join(root, ".oh-my-team", "agents"), {
+      withFileTypes: true,
+    });
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+function templateTitle(role: string): string {
+  return DEFAULT_ROLE_TEMPLATES.find((template) => template.role === role)?.title ?? role;
+}
+
+function compact(info: ProjectInfo): ProjectInfo {
+  return {
+    version: 1,
+    projectID: info.projectID,
+    base: info.base,
+    roles: Object.fromEntries(
+      Object.entries(info.roles).map(([role, value]) => [
+        role,
+        {
+          title: value.title,
+          agent: value.agent,
+          ...(value.skills ? { skills: value.skills } : {}),
+          ...(value.instructions ? { instructions: value.instructions } : {}),
+        },
+      ]),
+    ),
+  };
+}
+
+export async function ensureProjectInfo(
+  root: string,
+  base?: string,
+): Promise<ProjectInfo> {
+  const existing = await readProject(root);
+  const projectID = existing?.projectID ?? (await remoteProjectID(root)) ?? randomUUID();
+  const roles: Record<string, ProjectRole> = { ...(existing?.roles ?? {}) };
+
+  const state = await readTeamState(root).catch(() => undefined);
+  for (const session of state?.sessions ?? []) {
+    if (!session.role || session.role === "chief") continue;
+    const current = roles[session.role];
+    roles[session.role] = {
+      title: current?.title ?? session.title ?? templateTitle(session.role),
+      agent: current?.agent ?? roleAgentIDForProject(projectID, session.role),
+      ...(current?.skills ? { skills: current.skills } : {}),
+      ...(current?.instructions ? { instructions: current.instructions } : {}),
+    };
+  }
+  for (const role of await directoryRoles(root)) {
+    if (role === "chief" || roles[role]) continue;
+    roles[role] = {
+      title: templateTitle(role),
+      agent: roleAgentIDForProject(projectID, role),
+    };
+  }
+
+  const info: ProjectInfo = {
+    version: 1,
+    projectID,
+    base: existing?.base ?? base ?? (await currentBranch(root).catch(() => "main")),
+    roles,
+  };
+  const before = existing ? JSON.stringify(compact(existing)) : "";
+  const after = JSON.stringify(compact(info));
+  if (before !== after) {
+    const path = projectFile(root);
+    await mkdir(dirname(path), { recursive: true });
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
+    await rename(tmp, path);
+  }
+  return info;
+}
+
+export async function upsertProjectRole(
+  root: string,
+  role: string,
+  title: string,
+  agent?: string,
+): Promise<ProjectInfo> {
+  const info = await ensureProjectInfo(root);
+  const current = info.roles[role];
+  info.roles[role] = {
+    title: title || current?.title || templateTitle(role),
+    agent: agent || current?.agent || roleAgentIDForProject(info.projectID, role),
+    ...(current?.skills ? { skills: current.skills } : {}),
+    ...(current?.instructions ? { instructions: current.instructions } : {}),
+  };
+  const path = projectFile(root);
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
+  await rename(tmp, path);
+  return info;
+}
+
+export async function ensureDeviceID(root: string): Promise<string> {
+  const path = join(root, ".oh-my-team", "runtime", "device.json");
+  try {
+    const value = JSON.parse(await readFile(path, "utf8")) as { deviceID?: string };
+    if (typeof value.deviceID === "string" && value.deviceID) return value.deviceID;
+  } catch {
+    // create below
+  }
+  const deviceID = randomUUID();
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    `${JSON.stringify({ deviceID, createdAt: new Date().toISOString() }, null, 2)}\n`,
+    "utf8",
+  );
+  return deviceID;
+}
