@@ -5,12 +5,12 @@ import {
   publishSessionState,
   readTeamState,
   renderSessionState,
-  updateTeamState,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
 import { getBuildAgent, registerRoleHook, registerRolesFromState } from "./agents.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
+import { updateTeamState } from "./state-queue.js";
 
 function projectRoot(ctx: Ctx): string {
   return ctx.location.project.canonical;
