@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
@@ -67,7 +68,7 @@ export async function writeTeamState(
   const next: TeamState = { ...state, updatedAt: nowIso() };
   const path = stateFile(projectRoot);
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   await rename(tmp, path);
   return next;
@@ -151,7 +152,7 @@ export async function publishSessionState(
   const path = sessionStateFile(projectRoot);
   assertProjectLocal(projectRoot, path);
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, renderSessionState(state), "utf8");
   await rename(tmp, path);
   return path;

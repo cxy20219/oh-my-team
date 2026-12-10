@@ -16,6 +16,16 @@ import {
   type TeamStatus,
 } from "@oh-my-team/core";
 import { agentFile, ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
+import { callerAttachments } from "./attachments.js";
+import {
+  commitsAhead,
+  currentBranch,
+  deleteBranch,
+  isClean,
+  mergeNoFf,
+  removeWorktree,
+  runCommand,
+} from "./git.js";
 import {
   loadOrCreateState,
   saveAndPublish,
@@ -84,6 +94,7 @@ const spawnSchema = {
         additionalProperties: false,
       },
     },
+    forwardAttachments: { type: "boolean" },
   },
   required: ["base", "sessions"],
   additionalProperties: false,
@@ -95,6 +106,7 @@ const sendSchema = {
     role: { type: "string" },
     text: { type: "string" },
     task: { type: "string" },
+    forwardAttachments: { type: "boolean" },
     files: { type: "array", items: fileSchema },
   },
   required: ["role", "text"],
@@ -130,6 +142,71 @@ const emptySchema = {
   additionalProperties: false,
 } as const;
 
+const waitSchema = {
+  type: "object",
+  properties: {
+    roles: { type: "array", items: { type: "string" } },
+    timeoutMs: { type: "number" },
+    pollMs: { type: "number" },
+  },
+  additionalProperties: false,
+} as const;
+
+const collectSchema = {
+  type: "object",
+  properties: {
+    roles: { type: "array", items: { type: "string" } },
+    maxChars: { type: "number" },
+  },
+  additionalProperties: false,
+} as const;
+
+const mergeSchema = {
+  type: "object",
+  properties: {
+    order: { type: "array", items: { type: "string" } },
+    testCommand: { type: "string" },
+    testTimeoutMs: { type: "number" },
+  },
+  additionalProperties: false,
+} as const;
+
+const cleanupSchema = {
+  type: "object",
+  properties: {
+    roles: { type: "array", items: { type: "string" } },
+    force: { type: "boolean" },
+    deleteBranches: { type: "boolean" },
+  },
+  additionalProperties: false,
+} as const;
+
+const permissionSchema = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["list", "reply"] },
+    role: { type: "string" },
+    requestID: { type: "string" },
+    decision: { type: "string", enum: ["once", "always", "reject"] },
+    message: { type: "string" },
+  },
+  required: ["action"],
+  additionalProperties: false,
+} as const;
+
+const formSchema = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["list", "reply", "cancel"] },
+    role: { type: "string" },
+    formID: { type: "string" },
+    answer: { type: "object", additionalProperties: true },
+    message: { type: "string" },
+  },
+  required: ["action"],
+  additionalProperties: false,
+} as const;
+
 function projectRoot(ctx: Ctx): string {
   return resolve(ctx.location.project.canonical);
 }
@@ -151,6 +228,79 @@ function files(value: unknown): Array<{ uri: string; name?: string }> {
       ...(typeof item.name === "string" ? { name: item.name } : {}),
     }))
     .filter((item) => item.uri.length > 0);
+}
+
+interface LiveStatus {
+  running: boolean;
+  final: boolean;
+  stale: boolean;
+  outcome?: string;
+  idle?: number;
+  busy?: number;
+}
+
+async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
+  if (!session.sessionID) {
+    return { running: false, final: false, stale: false };
+  }
+  const info = await ctx.session.get({ sessionID: session.sessionID });
+  const busy = info.time.busy;
+  const idle = info.time.idle;
+  const promptedAt = session.promptedAt ? Date.parse(session.promptedAt) : 0;
+  const busyActive = busy !== undefined && (idle === undefined || idle < busy);
+  const stale = promptedAt > 0 && (idle === undefined || idle < promptedAt);
+  if (session.status === "done") {
+    return {
+      running: false,
+      final: true,
+      stale: false,
+      ...(info.outcome ? { outcome: info.outcome } : {}),
+      ...(idle !== undefined ? { idle } : {}),
+      ...(busy !== undefined ? { busy } : {}),
+    };
+  }
+  const running = busyActive || stale;
+  const final =
+    !running &&
+    Boolean(info.outcome) &&
+    (promptedAt === 0 || (idle !== undefined && idle >= promptedAt));
+  return {
+    running,
+    final,
+    stale,
+    ...(info.outcome ? { outcome: info.outcome } : {}),
+    ...(idle !== undefined ? { idle } : {}),
+    ...(busy !== undefined ? { busy } : {}),
+  };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function dedupeFiles(items: Array<{ uri: string; name?: string }>): Array<{ uri: string; name?: string }> {
+  const seen = new Set<string>();
+  const result: Array<{ uri: string; name?: string }> = [];
+  for (const item of items) {
+    if (!item.uri || seen.has(item.uri)) continue;
+    seen.add(item.uri);
+    result.push(item);
+  }
+  return result;
 }
 
 async function ensureProjectSession(
@@ -214,6 +364,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const root = projectRoot(ctx);
         const value = input as {
           base: string;
+          forwardAttachments?: boolean;
           sessions: Array<{
             role: string;
             title: string;
@@ -253,6 +404,10 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const lines: string[] = [];
         const prepared: Prepared[] = [];
         const warnings: string[] = [];
+        const forwarded =
+          value.forwardAttachments === false
+            ? []
+            : await callerAttachments(ctx, context.sessionID, root);
 
         for (const spec of value.sessions) {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
@@ -328,12 +483,13 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           if (index === -1) state.sessions.push(entry);
           else state.sessions[index] = { ...state.sessions[index], ...entry };
           lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
+          const explicit = files(spec.files);
           prepared.push({
             role: spec.role,
             sessionID,
             agentID: ensured.agentID,
             prompt: spec.prompt,
-            files: files(spec.files),
+            files: dedupeFiles(explicit.length > 0 ? explicit : forwarded),
             task: entry.current,
           });
         }
@@ -410,13 +566,9 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             continue;
           }
           try {
-            const info = await ctx.session.get({ sessionID: session.sessionID });
-            const busy = info.time.busy;
-            const idle = info.time.idle;
-            const running = busy !== undefined && (idle === undefined || idle < busy);
-            const final = !running && Boolean(info.outcome);
+            const live = await liveStatus(ctx, session);
             lines.push(
-              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${running} final=${final} outcome=${info.outcome ?? "-"}`,
+              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${live.running} final=${live.final} stale=${live.stale} outcome=${live.outcome ?? "-"}`,
             );
           } catch (error) {
             lines.push(`${session.role}: session error: ${String(error)}`);
@@ -433,6 +585,418 @@ export async function registerTools(ctx: Ctx): Promise<void> {
     });
 
     editor.add({
+      name: "wait",
+      description:
+        "Wait for selected roles to finish their current task, with a timeout. Does not mark state done.",
+      input: waitSchema,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as {
+          roles?: string[];
+          timeoutMs?: number;
+          pollMs?: number;
+        };
+        const selected =
+          value.roles && value.roles.length > 0
+            ? state.sessions.filter((session) => value.roles!.includes(session.role))
+            : state.sessions;
+        if (selected.length === 0) throw new Error("no team sessions to wait for");
+        const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 1_800_000, 1_000), 3_600_000);
+        const pollMs = Math.min(Math.max(value.pollMs ?? 2_000, 250), 30_000);
+        const deadline = Date.now() + timeoutMs;
+        const lines = new Map<string, string>();
+
+        while (true) {
+          let finished = 0;
+          for (const session of selected) {
+            if (!session.sessionID) {
+              lines.set(session.role, "no sessionID");
+              continue;
+            }
+            try {
+              const live = await liveStatus(ctx, session);
+              if (live.final) {
+                finished += 1;
+                lines.set(session.role, `final outcome=${live.outcome ?? "-"}`);
+              } else {
+                lines.set(session.role, live.running ? "running" : "waiting");
+              }
+            } catch (error) {
+              lines.set(session.role, `error ${String(error)}`);
+            }
+          }
+          if (finished === selected.length) {
+            return {
+              content: `wait: done\n${[...lines.entries()]
+                .map(([role, value]) => `${role}: ${value}`)
+                .join("\n")}`,
+              metadata: { timedOut: false },
+            };
+          }
+          if (Date.now() >= deadline) {
+            return {
+              content: `wait: timeout after ${timeoutMs}ms\n${[...lines.entries()]
+                .map(([role, value]) => `${role}: ${value}`)
+                .join("\n")}`,
+              metadata: { timedOut: true },
+            };
+          }
+          await sleep(pollMs, context.signal);
+        }
+      },
+    });
+
+    editor.add({
+      name: "collect",
+      description:
+        "Read each role's latest assistant text and tool finishes without asking the model to summarize.",
+      input: collectSchema,
+      options: { codemode: true },
+      execute: async (input) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as { roles?: string[]; maxChars?: number };
+        const selected =
+          value.roles && value.roles.length > 0
+            ? state.sessions.filter((session) => value.roles!.includes(session.role))
+            : state.sessions;
+        if (selected.length === 0) throw new Error("no team sessions to collect");
+        const maxChars = Math.min(Math.max(value.maxChars ?? 4_000, 200), 20_000);
+        const sections: string[] = [];
+        for (const session of selected) {
+          if (!session.sessionID) {
+            sections.push(`## ${session.role}\nno sessionID`);
+            continue;
+          }
+          const messages = await ctx.session.context({ sessionID: session.sessionID });
+          const assistant = [...messages]
+            .reverse()
+            .find((message) => message.type === "assistant");
+          if (!assistant) {
+            sections.push(`## ${session.role}\nno assistant message`);
+            continue;
+          }
+          const text = assistant.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n")
+            .trim();
+          const tools = assistant.content
+            .filter((part) => part.type === "tool")
+            .map((part) => `${part.name}:${part.state.status}`);
+          const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n...[truncated]` : text;
+          sections.push(
+            `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}\n${clipped || "(no text)"}`,
+          );
+        }
+        return { content: sections.join("\n\n") };
+      },
+    });
+
+    editor.add({
+      name: "merge",
+      description:
+        "Merge role branches into the current base in order, after checking worktree cleanliness and commits.",
+      input: mergeSchema,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as {
+          order?: string[];
+          testCommand?: string;
+          testTimeoutMs?: number;
+        };
+        const roles =
+          value.order && value.order.length > 0
+            ? value.order
+            : state.sessions.map((session) => session.role);
+        if (roles.length === 0) throw new Error("no roles to merge");
+        await ctx.permission.assert({
+          sessionID: context.sessionID,
+          agent: context.agent,
+          action: "team.merge",
+          resources: roles,
+        });
+        if (!(await isClean(root))) {
+          throw new Error(`project root is dirty: ${root}`);
+        }
+
+        const notes: string[] = [];
+        const issues: string[] = [];
+        const merged: TeamSession[] = [];
+
+        for (const role of roles) {
+          const session = findSession(state, role);
+          if (!session) {
+            issues.push(`${role}: no team session`);
+            continue;
+          }
+          if (!existsSync(session.directory)) {
+            issues.push(`${role}: worktree missing: ${session.directory}`);
+            continue;
+          }
+          if (!(await isClean(session.directory))) {
+            issues.push(`${role}: worktree dirty`);
+            continue;
+          }
+          const branch = await currentBranch(session.directory);
+          if (branch !== session.branch) {
+            issues.push(`${role}: branch ${branch} != ${session.branch}`);
+            continue;
+          }
+          const ahead = await commitsAhead(session.directory, state.base);
+          if (ahead === 0) {
+            session.status = "done";
+            session.blocker = "";
+            session.updatedAt = nowIso();
+            notes.push(`${role}: no commits ahead of ${state.base}`);
+            continue;
+          }
+          try {
+            await mergeNoFf(root, branch, `merge ${role} (${branch})`);
+            session.status = "review";
+            session.blocker = "";
+            session.updatedAt = nowIso();
+            merged.push(session);
+            notes.push(`${role}: merged ${branch} (${ahead} commit(s))`);
+          } catch (error) {
+            session.status = "blocked";
+            session.blocker = String(error);
+            session.updatedAt = nowIso();
+            issues.push(`${role}: ${String(error)}`);
+            break;
+          }
+        }
+
+        if (issues.length === 0 && value.testCommand) {
+          const result = await runCommand(
+            root,
+            value.testCommand,
+            Math.min(Math.max(value.testTimeoutMs ?? 300_000, 1_000), 1_800_000),
+          );
+          if (!result.ok) {
+            for (const session of merged) {
+              session.status = "blocked";
+              session.blocker = `test command failed: ${value.testCommand}`;
+              session.updatedAt = nowIso();
+            }
+            issues.push(
+              `test command failed (timedOut=${result.timedOut}): ${result.stderr.slice(0, 2_000)}`,
+            );
+          } else {
+            notes.push(`tests: ok (${value.testCommand})`);
+          }
+        }
+
+        if (issues.length === 0) {
+          for (const session of merged) {
+            session.status = "done";
+            session.blocker = "";
+            session.updatedAt = nowIso();
+          }
+        }
+
+        const markdown = await sync(ctx, state, root, context.sessionID);
+        return {
+          content: `merge:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
+            issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
+          }\n\n${markdown}`,
+          metadata: { notes, issues },
+        };
+      },
+    });
+
+    editor.add({
+      name: "cleanup",
+      description:
+        "Move sessions back to the project root and remove worktrees. Sessions are retained.",
+      input: cleanupSchema,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as {
+          roles?: string[];
+          force?: boolean;
+          deleteBranches?: boolean;
+        };
+        const selected =
+          value.roles && value.roles.length > 0
+            ? state.sessions.filter((session) => value.roles!.includes(session.role))
+            : state.sessions;
+        if (selected.length === 0) throw new Error("no team sessions to clean up");
+        await ctx.permission.assert({
+          sessionID: context.sessionID,
+          agent: context.agent,
+          action: "team.cleanup",
+          resources: selected.map((session) => session.role),
+        });
+
+        const notes: string[] = [];
+        const issues: string[] = [];
+        for (const session of selected) {
+          const force = value.force === true;
+          if (!force && session.status !== "done" && session.status !== "review") {
+            issues.push(`${session.role}: status ${session.status}; use force`);
+            continue;
+          }
+          if (resolve(session.directory) === root) {
+            notes.push(`${session.role}: already at project root`);
+            continue;
+          }
+          if (existsSync(session.directory) && !(await isClean(session.directory)) && !force) {
+            issues.push(`${session.role}: worktree dirty; use force`);
+            continue;
+          }
+          if (session.sessionID) {
+            try {
+              await ctx.session.move({ sessionID: session.sessionID, directory: root });
+            } catch (error) {
+              issues.push(`${session.role}: session move failed: ${String(error)}`);
+              continue;
+            }
+          }
+          if (existsSync(session.directory)) {
+            try {
+              await removeWorktree(root, session.directory, force);
+            } catch (error) {
+              issues.push(`${session.role}: worktree remove failed: ${String(error)}`);
+            }
+          }
+          if (value.deleteBranches) {
+            try {
+              await deleteBranch(root, session.branch, force);
+            } catch (error) {
+              issues.push(`${session.role}: branch delete failed: ${String(error)}`);
+            }
+          }
+          session.directory = root;
+          session.status = "done";
+          session.blocker = "";
+          session.updatedAt = nowIso();
+          notes.push(`${session.role}: worktree removed, session retained`);
+        }
+
+        const markdown = await sync(ctx, state, root, context.sessionID);
+        return {
+          content: `cleanup:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
+            issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
+          }\n\n${markdown}`,
+          metadata: { notes, issues },
+        };
+      },
+    });
+
+    editor.add({
+      name: "permission",
+      description:
+        "List or answer pending permission requests for team roles, so the Chief can decide without the user.",
+      input: permissionSchema,
+      options: { codemode: true },
+      execute: async (input) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const value = input as {
+          action: "list" | "reply";
+          role?: string;
+          requestID?: string;
+          decision?: "once" | "always" | "reject";
+          message?: string;
+        };
+        if (value.action === "list") {
+          const selected = value.role
+            ? state.sessions.filter((session) => session.role === value.role)
+            : state.sessions;
+          const lines: string[] = [];
+          for (const session of selected) {
+            if (!session.sessionID) continue;
+            const requests = await ctx.permission.list({ sessionID: session.sessionID });
+            for (const request of requests) {
+              lines.push(
+                `${session.role}: request=${request.id} action=${request.action} resources=${request.resources.join(",")}${request.message ? ` message=${request.message}` : ""}`,
+              );
+            }
+          }
+          return { content: lines.length > 0 ? lines.join("\n") : "permission: none pending" };
+        }
+        if (!value.role || !value.requestID || !value.decision) {
+          throw new Error("reply needs role, requestID and decision");
+        }
+        const session = findSession(state, value.role);
+        if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
+        await ctx.permission.reply({
+          sessionID: session.sessionID,
+          requestID: value.requestID,
+          decision: value.decision,
+          ...(value.message ? { message: value.message } : {}),
+        });
+        return { content: `permission: replied ${value.role} ${value.requestID} ${value.decision}` };
+      },
+    });
+
+    editor.add({
+      name: "form",
+      description:
+        "List, answer, or cancel pending forms for team roles, so the Chief can decide without the user.",
+      input: formSchema,
+      options: { codemode: true },
+      execute: async (input) => {
+        const root = projectRoot(ctx);
+        const state = await readTeamState(root);
+        const formsApi = (ctx.session as unknown as { form?: typeof ctx.session.form }).form;
+        if (!formsApi) {
+          return { content: "form: not supported by this OpenCode server" };
+        }
+        const value = input as {
+          action: "list" | "reply" | "cancel";
+          role?: string;
+          formID?: string;
+          answer?: Record<string, string | number | boolean | string[]>;
+          message?: string;
+        };
+        if (value.action === "list") {
+          const selected = value.role
+            ? state.sessions.filter((session) => session.role === value.role)
+            : state.sessions;
+          const lines: string[] = [];
+          for (const session of selected) {
+            if (!session.sessionID) continue;
+            const forms = await formsApi.list({ sessionID: session.sessionID });
+            for (const form of forms) {
+              lines.push(
+                `${session.role}: form=${form.id} title=${form.title} fields=${form.fields.map((field) => field.key).join(",")}`,
+              );
+            }
+          }
+          return { content: lines.length > 0 ? lines.join("\n") : "form: none pending" };
+        }
+        if (!value.role || !value.formID) {
+          throw new Error("reply/cancel needs role and formID");
+        }
+        const session = findSession(state, value.role);
+        if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
+        if (value.action === "reply") {
+          if (!value.answer) throw new Error("reply needs answer");
+          await formsApi.reply({
+            sessionID: session.sessionID,
+            formID: value.formID,
+            answer: value.answer,
+          });
+          return { content: `form: replied ${value.role} ${value.formID}` };
+        }
+        await formsApi.cancel({
+          sessionID: session.sessionID,
+          formID: value.formID,
+          ...(value.message ? { message: value.message } : {}),
+        });
+        return { content: `form: cancelled ${value.role} ${value.formID}` };
+      },
+    });
+
+    editor.add({
       name: "send",
       description: "Send a follow-up task to one existing role and mark it running.",
       input: sendSchema,
@@ -443,6 +1007,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           role: string;
           text: string;
           task?: string;
+          forwardAttachments?: boolean;
           files?: unknown;
         };
         const state = await readTeamState(root);
@@ -452,12 +1017,18 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const busy =
           info.time.busy !== undefined &&
           (info.time.idle === undefined || info.time.idle < info.time.busy);
+        const explicit = files(value.files);
+        const forwarded =
+          explicit.length === 0 && value.forwardAttachments !== false
+            ? await callerAttachments(ctx, context.sessionID, root)
+            : [];
+        const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
         session.promptedAt = nowIso();
         await ctx.session.prompt({
           sessionID: session.sessionID,
           text: value.text,
           delivery: busy ? "queue" : "steer",
-          ...(files(value.files).length > 0 ? { files: files(value.files) } : {}),
+          ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
           metadata: {
             "oh-my-team": {
               role: value.role,

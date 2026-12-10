@@ -62,10 +62,16 @@ context hook. See [docs/agents.md](docs/agents.md).
 | `team_plan` | Validate goal, acceptance, workstreams, boundaries, and duplicate roles |
 | `team_spawn` | Create/reuse project-local worktrees and role agents, create/reuse top-level sessions, send prompts |
 | `team_status` | Read state and live session status; inject state into the current session |
+| `team_wait` | Wait for selected roles with timeout; no shell watcher |
+| `team_collect` | Read the latest assistant text and tool finishes per role |
 | `team_send` | Send a follow-up task to one role |
 | `team_mark` | Update status/current/blocker |
 | `team_publish` | Write `.oh-my-team/SESSION_STATE.md` |
-| `team_doctor` | Check project scope, state, worktrees, and session project IDs |
+| `team_merge` | Merge role branches in order with clean/commit/test checks |
+| `team_cleanup` | Move sessions to the project root and remove worktrees; sessions are retained |
+| `team_permission` | List or answer pending worker permission requests |
+| `team_form` | List, answer, or cancel pending worker forms (when supported) |
+| `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
 ### Commands
 

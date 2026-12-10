@@ -54,7 +54,5 @@ See [compatibility.md](compatibility.md) for the probes behind these decisions.
 
 - Custom OpenCode worktree strategy.
 - Project-family resolver for worktree locations.
-- Merge/cleanup tools.
-- Attachment forwarding helpers.
 - Integration tests against a live OpenCode server.
 - Codex/DSH adapters.

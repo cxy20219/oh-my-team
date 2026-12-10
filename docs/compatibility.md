@@ -40,6 +40,10 @@ the same shared server.
 | 11 | Are instructions-entry keys constrained? | **Yes.** The pattern is `^[a-z0-9][a-z0-9._-]*$`; a slash is rejected. | `STATE_KEY` was changed from `oh-my-team/state` to `oh-my-team.state`. |
 | 12 | Does a project-local worktree session run? | **Yes.** `.oh-my-team/worktrees/backend` was created, the session received `WORKER_OK`, and it reused the same session on a second spawn. | Project-local worktrees are usable; the shared server keeps workers alive. |
 
+| 13 | Do file attachments preserve their source in session context? | **Yes.** `session.prompt({ files })` stores `data`, `mime`, `source`, and `name`; `session.context` returns them. | Auto-forward reads the latest user message with files. |
+| 14 | Are `/var` and `/private/var` file URIs interchangeable? | **Not as strings.** macOS temp paths may appear with either prefix. | Compare `realpath` for the project root and attachment path. |
+| 15 | Can state and markdown writes race? | **Yes.** Fixed temp names caused an `ENOENT` during spawn. | Use a unique temp name per atomic write. |
+
 ## Design decisions
 
 1. **Hybrid agent registration**

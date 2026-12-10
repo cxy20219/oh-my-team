@@ -64,6 +64,18 @@ describe("team state", () => {
     expect(() => assertProjectLocal("/repo", "/repo/.oh-my-team/state.json")).not.toThrow();
   });
 
+  it("survives concurrent state and markdown writes", async () => {
+    const root = await tempRoot();
+    const state = createTeamState(root, "master");
+    await Promise.all([
+      writeTeamState(root, state),
+      publishSessionState(root, state),
+      writeTeamState(root, state),
+      publishSessionState(root, state),
+    ]);
+    await expect(readTeamState(root)).resolves.toBeTruthy();
+  });
+
   it("does not keep a temp file after atomic writes", async () => {
     const root = await tempRoot();
     await writeTeamState(root, createTeamState(root, "master"));
