@@ -45,6 +45,18 @@ provider prefix cache stays warm.
 └── worktrees/<role>/
 ```
 
+## Portability
+
+Portable across devices: `project.json`, `plan.json`, `memory/team.md`,
+`agents/<role>/memory.md`, `agents/<role>/skills.json`, and
+`agents/<role>/skills/**` (including `chief`). Device-local: `state.json`,
+`memory/meta/**`, `memory/archive/**`, agent `archive/` directories,
+`worktrees/**`, and `runtime/device.json`.
+
+Session IDs belong to each device's OpenCode database. A new device bootstraps
+missing role sessions and gets a full memory snapshot because the snapshot cache
+is not synced. See [cross-device.md](../cross-device.md).
+
 ## Entry format
 
 ```md
@@ -54,7 +66,8 @@ provider prefix cache stays warm.
 ## Context injection
 
 - First team session request: append instruction entries for the team snapshot
-  and the agent snapshot.
+  and the agent snapshot. On a device with no snapshot cache, this is always a
+  full snapshot.
 - Later changes: append a new instruction entry containing only a delta. Never
   rewrite an earlier memory entry.
 - Entry keys are ordered and unique per session:
