@@ -20,6 +20,7 @@ import {
   memoryUsage,
   newEntryId,
   nowIso,
+  hasConflictMarkers,
   parseMemory,
   planOverflow,
   readTeamState,
@@ -329,8 +330,13 @@ export async function readEntries(
   const path = memoryFile(root, scope);
   checkRoot(root, path);
   try {
-    return parseMemory(await readFile(path, "utf8"));
-  } catch {
+    const text = await readFile(path, "utf8");
+    if (hasConflictMarkers(text)) {
+      throw new Error(`memory ${path} contains git conflict markers; resolve before continuing`);
+    }
+    return parseMemory(text);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("conflict markers")) throw error;
     return [];
   }
 }

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   assertProjectLocal,
@@ -537,7 +537,10 @@ export async function registerTools(ctx: Ctx): Promise<void> {
 
           const existing = findSession(state, spec.role);
           const directory = worktreePath(root, spec.role);
-          if (!existsSync(directory)) {
+          if (!existsSync(directory) || !existsSync(join(directory, ".git"))) {
+            if (existsSync(directory)) {
+              rmSync(directory, { recursive: true, force: true });
+            }
             await createProjectWorktree({
               projectRoot: root,
               base: value.base,
@@ -1141,12 +1144,20 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               continue;
             }
           }
-          if (existsSync(session.directory)) {
+          const oldDirectory = session.directory;
+          if (existsSync(oldDirectory)) {
             try {
-              await removeWorktree(root, session.directory, force);
+              await removeWorktree(root, oldDirectory, force);
             } catch (error) {
               issues.push(`${session.role}: worktree remove failed: ${String(error)}`);
             }
+          }
+          // Keep an empty placeholder for OpenCode reload: old session events may
+          // still point here. team_spawn removes it before creating a real worktree.
+          try {
+            mkdirSync(oldDirectory, { recursive: true });
+          } catch {
+            // best effort
           }
           if (value.deleteBranches) {
             try {

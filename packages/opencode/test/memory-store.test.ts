@@ -84,6 +84,16 @@ describe("memory store", () => {
     expect(queue.some((item) => item.reason === "overflow")).toBe(true);
   });
 
+  it("refuses memory containing git conflict markers", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await writeFile(
+      join(project, ".oh-my-team", "memory", "team.md"),
+      "# Team Memory\n\n<<<<<<< HEAD\n- ours\n=======\n- theirs\n>>>>>>> other\n",
+    );
+    await expect(readEntries(project, { kind: "team" })).rejects.toThrow("conflict markers");
+  });
+
   it("recovers an interrupted memory write", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

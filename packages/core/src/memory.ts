@@ -100,6 +100,10 @@ function hashId(text: string): string {
   return createHash("sha1").update(text).digest("hex").slice(0, 6);
 }
 
+export function hasConflictMarkers(text: string): boolean {
+  return /^(?:<<<<<<<|=======|>>>>>>>)(?:\s|$)/m.test(text);
+}
+
 export function parseMemory(text: string): MemoryEntry[] {
   const entries: MemoryEntry[] = [];
   const seen = new Set<string>();

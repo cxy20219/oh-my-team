@@ -228,7 +228,11 @@ export async function registerMemoryHooks(
     } else {
       await ensureAgentWorkspace(root, role.role);
     }
-    await injectMemory(ctx, root, event.sessionID, role, event.system);
+    try {
+      await injectMemory(ctx, root, event.sessionID, role, event.system);
+    } catch (error) {
+      console.error(`[oh-my-team] memory injection skipped for ${event.sessionID}`, error);
+    }
   });
 
   await ctx.session.hook("experimental.idle", async (event) => {
