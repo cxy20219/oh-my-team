@@ -1220,6 +1220,15 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         }
         const raw = JSON.parse(readFileSync(source, "utf8")) as unknown;
         const state = migrateLegacyState(root, raw);
+        for (const session of state.sessions) {
+          const ensured = await ensureRoleAgent(ctx, root, {
+            role: session.role,
+            title: session.title,
+            ...(session.agent ? { agent: session.agent } : {}),
+          });
+          session.agent = ensured.agentID;
+          session.agentManaged = ensured.managed;
+        }
         const markdown = await sync(ctx, state, root, context.sessionID);
         return {
           content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n\n${markdown}`,
