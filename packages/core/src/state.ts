@@ -95,7 +95,7 @@ export async function updateTeamState(
       return undefined;
     }
     const changed = await mutate(state);
-    if (changed === false) return state;
+    if (changed === false) return undefined;
     return await writeTeamState(root, state);
   });
   const tail = run.then(

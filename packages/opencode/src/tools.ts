@@ -48,6 +48,50 @@ const fileSchema = {
   additionalProperties: false,
 } as const;
 
+const planSchema = {
+  type: "object",
+  properties: {
+    goal: { type: "string" },
+    acceptance: { type: "array", items: { type: "string" } },
+    nonGoals: { type: "array", items: { type: "string" } },
+    milestones: { type: "array", items: { type: "string" } },
+    communication: { type: "string" },
+    risks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          risk: { type: "string" },
+          signal: { type: "string" },
+          response: { type: "string" },
+          owner: { type: "string" },
+        },
+        required: ["risk", "response"],
+        additionalProperties: false,
+      },
+    },
+    workstreams: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          role: { type: "string" },
+          title: { type: "string" },
+          agent: { type: "string" },
+          deliverable: { type: "string" },
+          files: { type: "array", items: { type: "string" } },
+          dependencies: { type: "array", items: { type: "string" } },
+          acceptance: { type: "array", items: { type: "string" } },
+        },
+        required: ["role", "title", "deliverable", "files", "acceptance"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["goal", "acceptance", "workstreams"],
+  additionalProperties: false,
+} as const;
+
 const spawnSchema = {
   type: "object",
   properties: {
@@ -356,8 +400,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
     editor.add({
       name: "plan",
       description:
-        "Validate an oh-my-team plan before spawning sessions. Checks goal, acceptance, workstreams, boundaries and duplicate roles.",
-      input: { type: "object", additionalProperties: true } as const,
+        "Validate an oh-my-team plan before spawning sessions. Checks goal, acceptance, workstreams, agent mappings, boundaries and duplicate roles.",
+      input: planSchema,
       options: { codemode: true },
       execute: async (input) => {
         const { validatePlan } = await import("@oh-my-team/core");

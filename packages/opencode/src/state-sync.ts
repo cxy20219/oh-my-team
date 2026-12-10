@@ -40,11 +40,15 @@ export async function saveAndPublish(
     if (session.sessionID) ids.add(session.sessionID);
   }
   for (const sessionID of ids) {
-    await ctx.session.instructions.entry.put({
-      sessionID,
-      key: STATE_KEY,
-      value: markdown,
-    });
+    try {
+      await ctx.session.instructions.entry.put({
+        sessionID,
+        key: STATE_KEY,
+        value: markdown,
+      });
+    } catch (error) {
+      console.error(`[oh-my-team] failed to inject state into ${sessionID}`, error);
+    }
   }
   return saved;
 }
