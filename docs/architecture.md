@@ -19,6 +19,7 @@ Future hosts implement the same core operations:
 
 | Path | Owner |
 |---|---|
+| `.oh-my-team/plan.json` | oh-my-team |
 | `.oh-my-team/state.json` | oh-my-team |
 | `.oh-my-team/SESSION_STATE.md` | oh-my-team |
 | `.oh-my-team/worktrees/` | oh-my-team |

@@ -59,7 +59,7 @@ context hook. See [docs/agents.md](docs/agents.md).
 
 | Tool | Purpose |
 |---|---|
-| `team_plan` | Validate goal, acceptance, workstreams, boundaries, and duplicate roles |
+| `team_plan` | Validate and save goal, acceptance, workstreams, agent mappings, boundaries, and duplicate roles |
 | `team_spawn` | Create/reuse project-local worktrees and role agents, create/reuse top-level sessions, send prompts |
 | `team_status` | Read state and live session status; inject state into the current session |
 | `team_wait` | Wait for selected roles with timeout; no shell watcher |
@@ -86,6 +86,7 @@ context hook. See [docs/agents.md](docs/agents.md).
 
 ```text
 <project>/.oh-my-team/
+├── plan.json
 ├── state.json
 ├── SESSION_STATE.md
 └── worktrees/<role>
