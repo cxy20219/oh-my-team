@@ -30,6 +30,7 @@ import {
   writeTeamState,
 } from "@oh-my-team/core";
 import { currentBranch } from "./git.js";
+import { ensureProjectInfo } from "./project-store.js";
 
 export const TEAM_MEMORY_FILE = "memory/team.md";
 const META = "memory/meta";
@@ -290,6 +291,7 @@ export async function ensureProjectWorkspace(
     } catch {
       // A project without git still gets its memory workspace.
     }
+    await ensureProjectInfo(projectRoot, base);
     try {
       await ensureGitExclude(projectRoot, [".oh-my-team/"]);
     } catch {

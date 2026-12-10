@@ -6,13 +6,13 @@ import {
   getRoleTemplate,
   renderAgentMarkdown,
   renderRoleInstructions,
-  roleAgentID,
   type RolePermission,
   type RoleSpec,
   type TeamState,
 } from "@oh-my-team/core";
 import type { Ctx } from "./state-sync.js";
 import { ensureAgentWorkspace } from "./memory-store.js";
+import { ensureProjectInfo, projectRoleAgent, upsertProjectRole } from "./project-store.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
 
@@ -204,7 +204,9 @@ export async function ensureRoleAgent(
   const description = managedAgentDescription(
     template?.description ?? `团队角色：${title}`,
   );
-  const agentID = input.agent?.trim() || roleAgentID(projectRoot, input.role);
+  const project = await ensureProjectInfo(projectRoot);
+  const explicitAgent = input.agent?.trim();
+  const agentID = explicitAgent || projectRoleAgent(project, projectRoot, input.role);
   const file = agentFile(projectRoot, agentID);
   const build = await getBuild(ctx);
   const permissions = rolePermissions(build, input.permissions);
@@ -216,6 +218,7 @@ export async function ensureRoleAgent(
   const customAgent = existing !== undefined && !existingManaged;
 
   if (customFile || customAgent) {
+    await upsertProjectRole(projectRoot, input.role, title, agentID);
     return {
       agentID,
       role: input.role,
@@ -263,6 +266,8 @@ export async function ensureRoleAgent(
     managed: true,
     file: written.file,
   });
+
+  await upsertProjectRole(projectRoot, input.role, title, agentID);
 
   return {
     agentID,
