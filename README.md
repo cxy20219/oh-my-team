@@ -89,8 +89,8 @@ Each project team agent has a project-local directory:
 ```
 
 The team shares `.oh-my-team/memory/team.md` (8000 characters). Agent memory is
-1000 characters. The Chief directory is created lazily on the first Chief chat
-in a project.
+1000 characters; Chief memory is 3000 characters. The Chief directory is created
+lazily on the first Chief chat in a project.
 
 Memory tools:
 

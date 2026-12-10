@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 export const MEMORY_LIMITS = {
   team: 8_000,
-  chief: 1_000,
+  chief: 3_000,
   agent: 1_000,
 } as const;
 

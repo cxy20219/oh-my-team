@@ -14,7 +14,7 @@ provider prefix cache stays warm.
   `.oh-my-team/agents/chief/{memory.md,skills.json,skills/,archive/}`.
 - Chief directory is created lazily on the first Chief chat in a project, never
   on plugin load and never from a build conversation.
-- Limits: team 8000, Chief 1000, role agent 1000. Body text only; pinned counts.
+- Limits: team 8000, Chief 3000, role agent 1000. Body text only; pinned counts.
 - Tidy target: 85% of the limit.
 - Maintenance: L1 mechanical archive, L2 idle review, L3 tidy.
 - Maintenance runs through `experimental.generate.text` when available, with a

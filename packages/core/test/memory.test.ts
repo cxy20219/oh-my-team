@@ -69,7 +69,7 @@ describe("memory entries", () => {
 
   it("uses per-scope limits", () => {
     expect(memoryLimit({ kind: "team" })).toBe(MEMORY_LIMITS.team);
-    expect(memoryLimit({ kind: "agent", role: "chief" })).toBe(MEMORY_LIMITS.chief);
+    expect(memoryLimit({ kind: "agent", role: "chief" })).toBe(3_000);
     expect(memoryLimit({ kind: "agent", role: "backend" })).toBe(MEMORY_LIMITS.agent);
   });
 

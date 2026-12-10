@@ -1,5 +1,6 @@
 import {
   applyMemoryOps,
+  memoryLimit,
   parseOps,
   type MemoryEntry,
   type MemoryOp,
@@ -233,7 +234,7 @@ export async function runMaintenance(
       mode: item.reason === "review" ? "review" : "tidy",
       entries,
       newText: batch.text,
-      limit: scope.kind === "team" ? 8_000 : 1_000,
+      limit: memoryLimit(scope),
     });
     const answer = await generate(ctx, sessionID, maintenanceText);
     const raw = extractJson(answer);
