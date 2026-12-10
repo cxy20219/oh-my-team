@@ -35,6 +35,14 @@ if (!existsSync(pluginDep)) {
 }
 symlinkSync(pluginDep, join(dest, "node_modules", "@opencode", "plugin"), "dir");
 
+const legacy = join(homedir(), ".config", "opencode", "plugins", "oh-my-team");
+if (existsSync(legacy)) {
+  console.warn(
+    `warning: remove ${legacy}; OpenCode auto-loads it as a second plugin and a ` +
+      "rebuilding checkout makes every request fail to activate plugins.",
+  );
+}
+
 console.log(`installed: ${dest}`);
 console.log("global config entry:");
 console.log(`  "plugins": ["file://${dest}"]`);
