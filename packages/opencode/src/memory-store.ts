@@ -54,6 +54,9 @@ export interface MemorySnapshot {
   updatedAt: string;
   teamEntries?: MemoryEntry[];
   agentEntries?: MemoryEntry[];
+  teamHash?: string;
+  agentHash?: string;
+  skillsHash?: string;
 }
 
 export interface MemoryQueueItem {

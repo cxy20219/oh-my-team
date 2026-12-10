@@ -212,6 +212,7 @@ export async function runMaintenance(
     return { changed: false, message: "scope is not owned by this session" };
   }
 
+  let maintenanceText = "";
   try {
     const entries = await readEntries(root, scope);
     const reviewed = await readReviewed(root);
@@ -225,7 +226,7 @@ export async function runMaintenance(
       await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
       return { changed: false, message: "no new conversation" };
     }
-    const prompt = maintenancePrompt({
+    maintenanceText = maintenancePrompt({
       scope: scope.kind,
       role: scope.role ?? "team",
       mode: item.reason === "review" ? "review" : "tidy",
@@ -233,7 +234,7 @@ export async function runMaintenance(
       newText: batch.text,
       limit: scope.kind === "team" ? 8_000 : 1_000,
     });
-    const answer = await generate(ctx, sessionID, prompt);
+    const answer = await generate(ctx, sessionID, maintenanceText);
     const raw = extractJson(answer);
     if (!raw) throw new Error("memory maintenance returned no JSON");
     const parsed = parseOps(raw);
@@ -273,6 +274,23 @@ export async function runMaintenance(
     item.updatedAt = new Date().toISOString();
     item.nextRunAt = new Date(Date.now() + backoff(item.attempts)).toISOString();
     await writeQueue(root, queue);
+    // Fallback for hosts where the stateless generator is unavailable: let the
+    // owning session perform the maintenance with the memory_apply tool.
+    try {
+      const fallbackPrompt = [
+        maintenanceText.slice(0, 12_000),
+        `Use the memory apply tool with scope ${scope.kind === "team" ? "team" : "own"} to submit the ops.`,
+        "Do not do task work while handling this maintenance request.",
+      ].join("\n\n");
+      await ctx.session.prompt({
+        sessionID,
+        text: fallbackPrompt,
+        delivery: "queue",
+        metadata: { "oh-my-team": { maintenance: true, scope: scopeKey(scope) } },
+      });
+    } catch {
+      // The queue remains; the next idle retry will try again.
+    }
     return { changed: false, message: `maintenance failed: ${String(error)}` };
   }
 }

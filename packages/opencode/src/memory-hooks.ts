@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   readTeamState,
   renderMemory,
@@ -82,7 +83,10 @@ export async function injectMemory(
     await recoverPending(root);
     const team = await readEntriesWithRevision(root, { kind: "team" });
     const agent = await readEntriesWithRevision(root, role.scope);
+    const teamHash = createHash("sha1").update(JSON.stringify(team.entries)).digest("hex");
+    const agentHash = createHash("sha1").update(JSON.stringify(agent.entries)).digest("hex");
     const skills = await listSkills(root, role.role);
+    const skillsHash = createHash("sha1").update(JSON.stringify(skills)).digest("hex");
     const snapshot = await readSnapshot(root, sessionID);
     const texts: string[] = [];
     let seq = snapshot?.nextSeq ?? 0;
@@ -118,7 +122,11 @@ export async function injectMemory(
     } else {
       const teamEntries = snapshot.teamEntries ?? [];
       const agentEntries = snapshot.agentEntries ?? [];
-      if (snapshot.teamRevision !== team.revision || !snapshot.teamEntries) {
+      if (
+        snapshot.teamRevision !== team.revision ||
+        !snapshot.teamEntries ||
+        snapshot.teamHash !== teamHash
+      ) {
         texts.push(
           wrap(
             "team",
@@ -128,7 +136,11 @@ export async function injectMemory(
           ),
         );
       }
-      if (snapshot.agentRevision !== agent.revision || !snapshot.agentEntries) {
+      if (
+        snapshot.agentRevision !== agent.revision ||
+        !snapshot.agentEntries ||
+        snapshot.agentHash !== agentHash
+      ) {
         texts.push(
           wrap(
             `agent:${role.role}`,
@@ -167,6 +179,9 @@ export async function injectMemory(
       updatedAt: new Date().toISOString(),
       teamEntries: team.entries,
       agentEntries: agent.entries,
+      teamHash,
+      agentHash,
+      skillsHash,
     };
     await writeSnapshot(root, sessionID, next);
   });
