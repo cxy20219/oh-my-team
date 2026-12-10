@@ -3,11 +3,13 @@ import { join, resolve } from "node:path";
 import {
   assertProjectLocal,
   createProjectWorktree,
+  DEFAULT_ROLE_TEMPLATES,
   findSession,
   markSession,
   nowIso,
   readTeamState,
   renderSessionState,
+  roleAgentID,
   sessionStateFile,
   worktreePath,
   type RolePermission,
@@ -1111,6 +1113,32 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const state = await readTeamState(root);
         const markdown = await sync(ctx, state, root, context.sessionID);
         return { content: `published: ${sessionStateFile(root)}\n\n${markdown}` };
+      },
+    });
+
+    editor.add({
+      name: "agents",
+      description:
+        "List built-in role agent templates, generated project files, and current role assignments.",
+      input: emptySchema,
+      options: { codemode: true },
+      execute: async () => {
+        const root = projectRoot(ctx);
+        let sessions: TeamSession[] = [];
+        try {
+          sessions = (await readTeamState(root)).sessions;
+        } catch {
+          sessions = [];
+        }
+        const lines = ["| role | agent | file | status |", "|---|---|---|---|"];
+        for (const template of DEFAULT_ROLE_TEMPLATES) {
+          const session = sessions.find((item) => item.role === template.role);
+          const agentID = session?.agent ?? roleAgentID(root, template.role);
+          lines.push(
+            `| ${template.role} | ${agentID} | ${existsSync(agentFile(root, agentID)) ? "yes" : "no"} | ${session?.status ?? "-"} |`,
+          );
+        }
+        return { content: lines.join("\n") };
       },
     });
 
