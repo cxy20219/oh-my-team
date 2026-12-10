@@ -221,6 +221,7 @@ export async function registerMemoryHooks(
         await ensureRoleSessions(ctx, root, {
           agent: event.agent,
           chiefAgentID,
+          sessionID: event.sessionID,
         });
       } catch (error) {
         console.error("[oh-my-team] role session bootstrap failed", error);

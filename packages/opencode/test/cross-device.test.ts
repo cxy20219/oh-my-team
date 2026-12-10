@@ -26,12 +26,14 @@ interface FakeSession {
   agent?: string;
   parentID?: string;
   location: { directory: string };
+  model?: { id: string; providerID: string };
 }
 
 interface CreateInput {
   title?: string;
   agent?: string;
   location?: { directory: string };
+  model?: { id: string; providerID: string };
   metadata?: Record<string, unknown>;
 }
 
@@ -62,6 +64,7 @@ function fakeCtx(projectRoot: string, projectID = "proj_current") {
           projectID,
           agent: input.agent,
           location: input.location ?? { directory: projectRoot },
+          model: input.model,
         };
         sessions.set(info.id, info);
         return info;
@@ -234,6 +237,39 @@ describe("cross-device role bootstrap", () => {
     expect(calls.switchAgent).toHaveLength(0);
     expect(calls.prompt).toHaveLength(0);
     expect((await readTeamState(project)).sessions).toHaveLength(0);
+  });
+
+  it("inherits the triggering session model for created role sessions", async () => {
+    const { project } = await projectWithRoles(["backend"]);
+    const { ctx, calls, sessions } = fakeCtx(project);
+    const chiefID = "ses_chief";
+    const model = { id: "deepseek-v4.1-flash", providerID: "opencode-go" };
+    sessions.set(chiefID, {
+      id: chiefID,
+      projectID: "proj_current",
+      agent: "chief",
+      location: { directory: resolve(project) },
+      model,
+    });
+
+    await ensureRoleSessions(ctx, project, {
+      agent: "chief",
+      chiefAgentID: "chief",
+      sessionID: chiefID,
+    });
+
+    expect(calls.create).toHaveLength(1);
+    expect(calls.create[0]?.model).toEqual(model);
+  });
+
+  it("does not pass a model when the triggering session is unknown", async () => {
+    const { project } = await projectWithRoles(["backend"]);
+    const { ctx, calls } = fakeCtx(project);
+
+    await ensureRoleSessions(ctx, project, "chief");
+
+    expect(calls.create).toHaveLength(1);
+    expect(calls.create[0]).not.toHaveProperty("model");
   });
 
   it("serializes concurrent Chief bootstraps per project", async () => {

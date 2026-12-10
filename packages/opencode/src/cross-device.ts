@@ -23,6 +23,8 @@ export interface EnsureRoleSessionsOptions {
   role?: string;
   /** Configured Chief agent id, when it is not the default `chief`. */
   chiefAgentID?: string;
+  /** Chief session that triggered bootstrap, used to inherit its model. */
+  sessionID?: string;
 }
 
 type SessionInfo = Awaited<ReturnType<Ctx["session"]["get"]>>;
@@ -132,9 +134,17 @@ function upsertSession(state: TeamState, entry: TeamSession): void {
   else state.sessions[index] = entry;
 }
 
-async function bootstrap(ctx: Ctx, root: string): Promise<void> {
+async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<void> {
   const projectRoot = resolve(root);
   const project = await ensureProjectInfo(projectRoot);
+  let inheritedModel: SessionInfo["model"] | undefined;
+  if (sessionID) {
+    try {
+      inheritedModel = (await ctx.session.get({ sessionID })).model;
+    } catch {
+      inheritedModel = undefined;
+    }
+  }
   const roles = Object.entries(project.roles).filter(
     ([role]) => role && role !== "chief" && !BOOTSTRAP_EXCLUDED.has(role),
   );
@@ -173,6 +183,7 @@ async function bootstrap(ctx: Ctx, root: string): Promise<void> {
         title,
         location: { directory: projectRoot },
         agent,
+        ...(inheritedModel ? { model: inheritedModel } : {}),
         metadata: {
           "oh-my-team": {
             projectID: project.projectID,
@@ -236,5 +247,7 @@ export async function ensureRoleSessions(
 ): Promise<void> {
   if (!shouldBootstrap(ctx, input)) return;
   const projectRoot = resolve(root);
-  await withProjectLock(projectRoot, () => bootstrap(ctx, projectRoot));
+  const sessionID =
+    input && typeof input === "object" ? input.sessionID : undefined;
+  await withProjectLock(projectRoot, () => bootstrap(ctx, projectRoot, sessionID));
 }

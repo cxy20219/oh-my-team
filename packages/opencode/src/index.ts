@@ -142,16 +142,27 @@ async function watchEvents(ctx: Ctx, root: string, controller: AbortController):
   }
 }
 
+async function bestEffort(label: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    console.error(`[oh-my-team] ${label} failed`, error);
+  }
+}
+
 export default Plugin.define({
   id: "oh-my-team",
   async setup(ctx) {
     const root = projectRoot(ctx);
     const agentID = option(ctx, "agentID", "chief");
 
-    await registerChief(ctx, agentID);
-    await registerTools(ctx);
-    await registerMemoryTools(ctx, agentID);
-    await registerMemoryHooks(ctx, agentID);
+    // One broken registration must not fail plugin activation: a failed setup
+    // makes every request in the location return "plugins did not finish
+    // activating", which the client shows as repeated request failures.
+    await bestEffort("chief registration", () => registerChief(ctx, agentID));
+    await bestEffort("tool registration", () => registerTools(ctx));
+    await bestEffort("memory tool registration", () => registerMemoryTools(ctx, agentID));
+    await bestEffort("memory hook registration", () => registerMemoryHooks(ctx, agentID));
 
     let state;
     try {
@@ -162,13 +173,15 @@ export default Plugin.define({
     }
     for (const session of state?.sessions ?? []) {
       if (!session.role || session.role === "chief") continue;
-      await ensureRoleAgent(ctx, root, {
-        role: session.role,
-        title: session.title,
-        ...(session.agent ? { agent: session.agent } : {}),
+      await bestEffort(`role agent ${session.role}`, async () => {
+        await ensureRoleAgent(ctx, root, {
+          role: session.role,
+          title: session.title,
+          ...(session.agent ? { agent: session.agent } : {}),
+        });
       });
     }
-    await registerRoleHook(ctx);
+    await bestEffort("role hook registration", () => registerRoleHook(ctx));
 
     const controller = new AbortController();
     void watchEvents(ctx, root, controller).catch((error) => {

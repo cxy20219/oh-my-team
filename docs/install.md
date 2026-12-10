@@ -42,6 +42,12 @@ directory gives the server fresh module URLs.
 
 Re-run the installer after changing the plugin, then `opencode reload`.
 
+Never register the repository checkout itself, or a symlink to it, in
+`plugins`. While the checkout is being rebuilt the server can import a
+half-written `dist` and every request fails with a plugin activation error.
+If an earlier setup created `~/.config/opencode/plugins/oh-my-team`, remove it
+before reloading.
+
 For an already-running service, install into a **new** directory so the server
 sees fresh module URLs, then update the `plugins` entry:
 
