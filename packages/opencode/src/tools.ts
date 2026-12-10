@@ -442,7 +442,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           acceptance: string[];
           workstreams: Array<Record<string, unknown>>;
         } & Record<string, unknown>;
-        const base = value.base ?? "main";
+        const base = value.base ?? (await currentBranch(root));
         const { base: _base, ...plan } = value;
         await writePlan(root, plan as unknown as TeamPlan, base);
         return {
