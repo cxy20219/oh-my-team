@@ -22,6 +22,7 @@ Future hosts implement the same core operations:
 | `.oh-my-team/state.json` | oh-my-team |
 | `.oh-my-team/SESSION_STATE.md` | oh-my-team |
 | `.oh-my-team/worktrees/` | oh-my-team |
+| `.opencode/agents/team-*.md` | oh-my-team (generated role agents) |
 | `AGENTS.md` / `harness/**` | harness-evolver or user |
 
 The plugin never writes `AGENTS.md` or `harness/**`.

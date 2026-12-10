@@ -2,9 +2,9 @@
 
 OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-level sessions.
 
-> Status: early scaffold. The plugin registers `chief`, project-level worker
-> role agents, `team_*` tools, commands, project-local worktrees, and
-> event-driven state injection. Merge/cleanup automation is next.
+> Status: alpha. The plugin registers `chief`, project-level worker role
+> agents, `team_*` tools, commands, project-local worktrees, event-driven state
+> injection, and a plan → spawn → wait → collect → merge → cleanup loop.
 
 ## Why a plugin
 
