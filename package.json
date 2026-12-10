@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:live": "pnpm build && node scripts/live-test.mjs",
-    "test:live:model": "pnpm build && node scripts/live-test.mjs --with-model"
+    "test:live:model": "pnpm build && node scripts/live-test.mjs --with-model",
+    "install:opencode": "node scripts/install-opencode.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

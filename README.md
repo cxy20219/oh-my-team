@@ -122,6 +122,7 @@ pnpm test
 - [OpenCode compatibility notes](docs/compatibility.md)
 - [Migration from opencode-team](docs/migration.md)
 - [Release](docs/release.md)
+- [Install in OpenCode](docs/install.md)
 - [Live server test](docs/live-test.md)
 
 ## License
