@@ -46,6 +46,14 @@ function fakeCtx(projectRoot: string, projectID = "proj_current") {
   let next = 0;
   const ctx = {
     location: { project: { canonical: projectRoot, id: projectID } },
+    agent: {
+      get: async () => {
+        throw new Error("agent not found");
+      },
+      transform: async (callback: (editor: any) => void) => {
+        callback({ update: () => undefined });
+      },
+    },
     session: {
       create: async (input: CreateInput) => {
         calls.create.push(input);

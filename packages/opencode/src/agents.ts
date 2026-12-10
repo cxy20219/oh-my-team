@@ -233,7 +233,7 @@ export async function ensureRoleAgent(
   await ensureAgentWorkspace(projectRoot, input.role);
   const written = await writeAgentFile({
     projectRoot,
-    location: ctx.location.directory,
+    location: ctx.location?.directory,
     agentID,
     description,
     hidden: input.hidden ?? false,

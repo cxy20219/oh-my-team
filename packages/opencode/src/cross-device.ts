@@ -9,6 +9,7 @@ import {
 } from "@oh-my-team/core";
 import { ensureDeviceID, ensureProjectInfo, projectRoleAgent, type ProjectInfo } from "./project-store.js";
 import { loadOrCreateState, type Ctx } from "./state-sync.js";
+import { ensureRoleAgent } from "./agents.js";
 
 const BOOTSTRAP_EXCLUDED = new Set(["build", "plan", "general"]);
 const locks = new Map<string, Promise<void>>();
@@ -146,7 +147,12 @@ async function bootstrap(ctx: Ctx, root: string): Promise<void> {
 
   for (const [role, settings] of roles) {
     const title = roleTitle(role, settings.title);
-    const agent = projectRoleAgent(project, projectRoot, role);
+    const ensured = await ensureRoleAgent(ctx, projectRoot, {
+      role,
+      title,
+      agent: projectRoleAgent(project, projectRoot, role),
+    });
+    const agent = ensured.agentID;
     const bound = state.sessions.find((session) => session.role === role);
     let sessionID = bound?.sessionID;
     let info = sessionID
