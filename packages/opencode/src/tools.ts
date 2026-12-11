@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertProjectLocal,
   createProjectWorktree,
@@ -13,6 +13,7 @@ import {
   renderSessionState,
   sessionStateFile,
   worktreePath,
+  worktreesDir,
   writePlan,
   type RolePermission,
   type TeamPlan,
@@ -388,6 +389,31 @@ function dedupeFiles(items: Array<{ uri: string; name?: string }>): Array<{ uri:
   return result;
 }
 
+/**
+ * Deletion is limited to a direct child of .oh-my-team/worktrees/, and the leaf
+ * itself must not be a symlink. Lexical project-local checks alone would still
+ * allow removing .oh-my-team or another directory inside the project.
+ */
+function assertRemovableWorktree(root: string, directory: string): void {
+  const worktrees = resolve(worktreesDir(root));
+  const target = resolve(directory);
+  const rel = relative(worktrees, target);
+  if (
+    !rel ||
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    isAbsolute(rel) ||
+    rel.includes("/") ||
+    rel.includes("\\")
+  ) {
+    throw new Error(`refusing to remove ${target}: not a direct child of ${worktrees}`);
+  }
+  const info = lstatSync(target);
+  if (info.isSymbolicLink()) {
+    throw new Error(`refusing to remove symlink worktree ${target}`);
+  }
+}
+
 async function ensureProjectSession(
   ctx: Ctx,
   sessionID: string,
@@ -521,6 +547,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
             throw new Error("each session needs role, title, branch and prompt");
           }
+          // Validate the role before ensureRoleAgent writes prompt/memory files.
+          const directory = worktreePath(root, spec.role);
           const ensured = await ensureRoleAgent(ctx, root, {
             role: spec.role,
             title: spec.title,
@@ -537,9 +565,9 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           }
 
           const existing = findSession(state, spec.role);
-          const directory = worktreePath(root, spec.role);
           if (!existsSync(directory) || !existsSync(join(directory, ".git"))) {
             if (existsSync(directory)) {
+              assertRemovableWorktree(root, directory);
               rmSync(directory, { recursive: true, force: true });
             }
             await createProjectWorktree({
