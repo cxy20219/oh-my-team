@@ -36,9 +36,16 @@
    ```sh
    opencode reload
    opencode plugin list
+   ```
+
+   然后在项目 TUI 执行 `/team-init`，再验证：
+
+   ```sh
    opencode api get /api/agent/chief
    opencode run --auto --agent team-<hash>-backend --model <provider>/<model> "Reply OK"
    ```
+
+   Chief 只应出现在已初始化的项目；未初始化项目不应出现 `chief`。
 
 5. 检查日志没有新的 `failed to load plugin` 或 503：
 

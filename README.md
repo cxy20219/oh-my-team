@@ -35,7 +35,22 @@ Local development:
 }
 ```
 
+Then initialize a project from its TUI:
+
+```text
+/team-init
+```
+
+This creates `.oh-my-team/`, writes the project-local Chief agent, and makes
+Chief available in that project. Uninitialized projects do not get a Chief.
+
 ## What it registers
+
+### Command
+
+`/team-init` — initialize the current project: create `.oh-my-team/`, write the
+project-local Chief agent, and make Chief available in the agent selector.
+Projects that were not initialized do not get a Chief.
 
 ### Agent
 

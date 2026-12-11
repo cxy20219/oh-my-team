@@ -12,6 +12,7 @@ import {
 } from "@oh-my-team/core";
 import {
   clearRoleRegistry,
+  ensureChiefAgentFile,
   ensureRoleAgent,
   normalizeAgentMarkdown,
   roleForAgent,
@@ -19,6 +20,7 @@ import {
 import { ensureAgentWorkspace, ensureProjectWorkspace } from "../src/memory-store.js";
 import {
   ensureProjectInfo,
+  isProjectInitialized,
   projectFile,
   upsertProjectRole,
 } from "../src/project-store.js";
@@ -219,6 +221,24 @@ describe("project identity", () => {
     });
     expect(ensured.agentID).toBe(agentID);
     expect(roleForAgent(agentID)?.instructions).toBe("# custom role prompt");
+  });
+
+  it("initializes the project and writes a project-local Chief agent", async () => {
+    const project = await root();
+    expect(isProjectInitialized(project)).toBe(false);
+
+    await ensureProjectWorkspace(project, "main");
+    expect(isProjectInitialized(project)).toBe(true);
+
+    const file = await ensureChiefAgentFile(agentCtx(), project);
+    const content = await readFile(file, "utf8");
+    expect(content).toContain("你是 Chief");
+    expect(content).toContain("mode: primary");
+    expect(content).toContain('hidden: false');
+
+    await writeFile(file, "# keep me\n", "utf8");
+    await ensureChiefAgentFile(agentCtx(), project);
+    expect(await readFile(file, "utf8")).toBe("# keep me\n");
   });
 
   it("normalizes permission order when comparing generated agent files", () => {

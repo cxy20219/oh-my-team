@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { Plugin } from "@opencode/plugin";
 import {
   findSession,
@@ -10,16 +9,26 @@ import {
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
 import {
+  CHIEF_COLOR,
+  CHIEF_DESCRIPTION,
+  chiefAgentPermissions,
+  ensureChiefAgentFile,
   ensureRoleAgent,
   getBuildAgent,
   registerRoleHook,
   registerRolesFromState,
+  removeChiefAgent,
 } from "./agents.js";
-import { ensureProjectInfo, projectFile, type ProjectInfo } from "./project-store.js";
+import {
+  ensureProjectInfo,
+  isProjectInitialized,
+  type ProjectInfo,
+} from "./project-store.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
+import { ensureProjectWorkspace } from "./memory-store.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 
@@ -32,27 +41,68 @@ function option(ctx: Ctx, key: string, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 
+async function registerCommands(
+  ctx: Ctx,
+  root: string,
+  agentID: string,
+): Promise<void> {
+  await ctx.command.transform((editor) => {
+    editor.add({
+      name: "team-init",
+      description:
+        "Initialize oh-my-team in this project and register the project-local Chief agent.",
+      execute: async (input) => {
+        const message = await initializeProject(ctx, root, agentID);
+        try {
+          await ctx.session.synthetic({
+            sessionID: input.sessionID,
+            text: message,
+            description: "oh-my-team init",
+          });
+        } catch {
+          // The command still succeeded if the synthetic notice cannot be shown.
+        }
+      },
+    });
+  });
+}
+
+async function initializeProject(
+  ctx: Ctx,
+  root: string,
+  agentID: string,
+): Promise<string> {
+  if (isProjectInitialized(root)) {
+    return "oh-my-team is already initialized in this project. Chief is available in the agent selector.";
+  }
+  await ensureProjectWorkspace(root);
+  const state = await readTeamState(root).catch(() => undefined);
+  if (state) await publishSessionState(root, state);
+  await registerTools(ctx);
+  await registerMemoryTools(ctx, agentID);
+  await registerMemoryHooks(ctx, agentID);
+  await registerChief(ctx, root, agentID);
+  log(root, "INFO", "project initialized", { root, agentID });
+  return [
+    "oh-my-team initialized.",
+    "Created .oh-my-team/ and the project-local Chief agent.",
+    "Open a new session and select Chief to start planning.",
+  ].join("\n");
+}
+
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
   const build = await getBuildAgent(ctx);
   const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
+  await ensureChiefAgentFile(ctx, root);
   await ctx.agent.transform((editor) => {
     editor.update(agentID, (agent) => {
       agent.name = "Chief" as typeof agent.name;
-      agent.description =
-        "Chief 团队总管（仅当前项目）：制定阶段计划，创建并指挥顶层会话，负责分工、跟进、解阻、验收和汇报";
+      agent.description = CHIEF_DESCRIPTION;
       agent.mode = "primary";
       agent.system = system;
       agent.hidden = false;
-      agent.color = "#3b82f6";
-      agent.permissions = [
-        ...(build?.permissions ?? []),
-        { action: "subagent", resource: "*", effect: "deny" },
-        { action: "skill", resource: "*", effect: "allow" },
-        { action: "shell", resource: "*", effect: "allow" },
-        { action: "shell", resource: "opencode session delete *", effect: "ask" },
-        { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
-        { action: "shell", resource: "git push *", effect: "ask" },
-      ];
+      agent.color = CHIEF_COLOR;
+      agent.permissions = chiefAgentPermissions(build) as typeof agent.permissions;
       if (build?.request) agent.request = build.request;
       if (build?.model) agent.model = build.model as typeof agent.model;
       if (build?.steps !== undefined) agent.steps = build.steps;
@@ -152,11 +202,12 @@ async function bestEffort(
   root: string,
   label: string,
   work: () => Promise<void>,
+  logEnabled = true,
 ): Promise<void> {
   try {
     await work();
   } catch (error) {
-    log(root, "ERROR", `${label} failed`, undefined, error);
+    if (logEnabled) log(root, "ERROR", `${label} failed`, undefined, error);
     console.error(`[oh-my-team] ${label} failed`, error);
   }
 }
@@ -166,15 +217,24 @@ export default Plugin.define({
   async setup(ctx) {
     const root = projectRoot(ctx);
     const agentID = option(ctx, "agentID", "chief");
-    log(root, "INFO", "plugin setup", { root, agentID });
+    const initialized = isProjectInitialized(root);
+    if (initialized) log(root, "INFO", "plugin setup", { root, agentID });
 
     // One broken registration must not fail plugin activation: a failed setup
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
-    await bestEffort(root, "chief registration", () => registerChief(ctx, root, agentID));
+    await bestEffort(root, "command registration", () => registerCommands(ctx, root, agentID), initialized);
+    await bestEffort(root, "role hook registration", () => registerRoleHook(ctx), initialized);
+
+    if (!initialized) {
+      await bestEffort(root, "chief removal", () => removeChiefAgent(ctx), false);
+      return () => {};
+    }
+
     await bestEffort(root, "tool registration", () => registerTools(ctx));
     await bestEffort(root, "memory tool registration", () => registerMemoryTools(ctx, agentID));
     await bestEffort(root, "memory hook registration", () => registerMemoryHooks(ctx, agentID));
+    await bestEffort(root, "chief registration", () => registerChief(ctx, root, agentID));
 
     let state;
     try {
@@ -188,7 +248,7 @@ export default Plugin.define({
     // load so an agent added to project.json exists before any session uses it.
     let project: ProjectInfo | undefined;
     try {
-      if (state || existsSync(projectFile(root))) {
+      if (state || isProjectInitialized(root)) {
         project = await ensureProjectInfo(root, state?.base);
       }
     } catch (error) {
@@ -217,8 +277,6 @@ export default Plugin.define({
         });
       });
     }
-    await bestEffort(root, "role hook registration", () => registerRoleHook(ctx));
-
     const controller = new AbortController();
     void watchEvents(ctx, root, controller).catch((error) => {
       log(root, "ERROR", "event watcher failed", undefined, error);

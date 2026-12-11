@@ -5,6 +5,8 @@ oh-my-team uses two agent layers.
 ## Chief
 
 - Project-level primary agent registered by the plugin.
+- Only registered after `team-init` writes `.oh-my-team/project.json`; it is not
+  a global agent and does not appear in uninitialized projects.
 - Management identity: plans, spawns, follows up, unblocks, verifies.
 - Replaces the default system prompt; keeps build permissions and request
   settings.
@@ -30,15 +32,23 @@ agent IDs unique because `ctx.agent.transform` is server-wide.
 
 ## Generated files
 
+`team-init` writes the project-local Chief definition:
+
+```text
+<project>/.opencode/agents/chief.md
+```
+
 `team_spawn` writes one project-level file per role:
 
 ```text
 <project>/.opencode/agents/team-<hash>-<role>.md
 ```
 
-The file normally contains frontmatter only. The Markdown body stays empty so
-OpenCode does not replace the default build prompt. If the project has a
-user-customized `build` system prompt, that text is copied into the body.
+Worker files contain frontmatter only. The Markdown body stays empty so
+OpenCode does not replace the default build prompt. The Chief file embeds the
+Chief system prompt so it remains project-local even before the plugin
+transform runs. If the project has a user-customized `build` system prompt,
+that text is copied into worker files.
 
 ```md
 ---

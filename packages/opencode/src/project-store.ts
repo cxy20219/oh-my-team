@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile, readdir, rename, writeFile, mkdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -26,6 +27,11 @@ export interface ProjectInfo {
 
 export function projectFile(root: string): string {
   return join(root, ".oh-my-team", "project.json");
+}
+
+/** A project is initialized once team-init has written project.json. */
+export function isProjectInitialized(root: string): boolean {
+  return existsSync(projectFile(root));
 }
 
 async function readProject(root: string): Promise<ProjectInfo | undefined> {

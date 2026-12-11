@@ -187,6 +187,9 @@ also stay behind.
 - [ ] Copy the portable files before starting OpenCode, or at least before the
       first Chief chat.
 - [ ] Start OpenCode at the project root.
+- [ ] If this checkout has no `.oh-my-team/project.json` or Chief is not in the
+      agent selector, run `/team-init` once to initialize the project and the
+      project-local Chief agent.
 - [ ] Open a Chief chat and send the first message. Wait for bootstrap to
       finish.
 - [ ] Run `team_status` or `team_doctor` to confirm the roles and bindings.

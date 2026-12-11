@@ -60,8 +60,18 @@ OH_MY_TEAM_PLUGIN_DIR=~/.config/opencode/oh-my-team-plugin-2 pnpm install:openco
 
 ```sh
 opencode plugin list
-opencode api get /api/agent/chief
 ```
 
-The plugin list should show `oh-my-team`, and the agent response should include
-the Chief registered by the plugin.
+The plugin list should show `oh-my-team`. Then run this in the project TUI:
+
+```text
+/team-init
+```
+
+`team-init` creates `.oh-my-team/`, writes the project-local Chief agent, and
+registers Chief in the agent selector. Chief is not registered in projects that
+have not been initialized.
+
+```sh
+opencode api get /api/agent/chief
+```

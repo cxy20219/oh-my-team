@@ -15,10 +15,36 @@ import { ensureAgentWorkspace } from "./memory-store.js";
 import { ensureProjectInfo, projectRoleAgent, upsertProjectRole } from "./project-store.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
+import { CHIEF_SYSTEM } from "./chief-prompt.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
+export const CHIEF_DESCRIPTION =
+  "Chief 团队总管（仅当前项目）：制定阶段计划，创建并指挥顶层会话，负责分工、跟进、解阻、验收和汇报";
+export const CHIEF_COLOR = "#3b82f6";
 
 type AgentData = Awaited<ReturnType<Ctx["agent"]["get"]>>["data"];
+
+function agentPermissions(build: AgentData | undefined): RolePermission[] {
+  return build
+    ? build.permissions.map((permission) => ({
+        action: permission.action,
+        resource: permission.resource,
+        effect: permission.effect,
+      }))
+    : [{ action: "*", resource: "*", effect: "allow" }];
+}
+
+export function chiefAgentPermissions(build: AgentData | undefined): RolePermission[] {
+  return [
+    ...agentPermissions(build),
+    { action: "subagent", resource: "*", effect: "deny" },
+    { action: "skill", resource: "*", effect: "allow" },
+    { action: "shell", resource: "*", effect: "allow" },
+    { action: "shell", resource: "opencode session delete *", effect: "ask" },
+    { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
+    { action: "shell", resource: "git push *", effect: "ask" },
+  ];
+}
 
 export interface RegisteredRole {
   role: string;
@@ -94,6 +120,44 @@ export async function registerRoleHook(ctx: Ctx): Promise<void> {
 
 export function agentFile(projectRoot: string, agentID: string): string {
   return join(projectRoot, ".opencode", "agents", `${agentID}.md`);
+}
+
+export async function ensureChiefAgentFile(ctx: Ctx, projectRoot: string): Promise<string> {
+  const file = agentFile(projectRoot, "chief");
+  if (existsSync(file)) return file;
+  await ensureAgentWorkspace(projectRoot, "chief");
+  const build = await getBuild(ctx);
+  const markdown = renderAgentMarkdown({
+    description: CHIEF_DESCRIPTION,
+    mode: "primary",
+    hidden: false,
+    color: CHIEF_COLOR,
+    permissions: chiefAgentPermissions(build),
+    system: readRolePrompt(projectRoot, "chief") ?? CHIEF_SYSTEM,
+  });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, markdown, "utf8");
+  try {
+    await ensureGitExclude(projectRoot, [
+      ".oh-my-team/",
+      ".opencode/agents/chief.md",
+      ".opencode/agents/team-*.md",
+    ]);
+  } catch {
+    // A project without a git repository still gets the agent file.
+  }
+  log(projectRoot, "INFO", "chief agent file written", { file });
+  return file;
+}
+
+/** Remove the plugin-managed Chief from a location that is not initialized. */
+export async function removeChiefAgent(ctx: Ctx): Promise<void> {
+  await ctx.agent.transform((editor) => {
+    const chief = editor.get("chief");
+    if (chief && String(chief.description).startsWith("Chief 团队总管")) {
+      editor.remove("chief");
+    }
+  });
 }
 
 export function managedAgentDescription(description: string): string {
