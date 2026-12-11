@@ -13,6 +13,7 @@ import { registerMemoryTools } from "../src/memory-tools.js";
 import {
   ensureAgentWorkspace,
   ensureProjectWorkspace,
+  enqueue,
   readQueue,
   writeQueue,
 } from "../src/memory-store.js";
@@ -114,13 +115,12 @@ describe("P1-3 verification: maintenance retry loop", () => {
 
     const run = harness(project);
     await registerMemoryHooks(run.ctx, "chief");
-    const idle = run.hooks["experimental.idle"];
-    expect(idle).toBeTypeOf("function");
-
     const owner = { role: "backend", scope: { kind: "agent" as const, role: "backend" } };
 
-    // First idle enqueues review, generate fails, one fallback prompt is sent.
-    await idle({ sessionID: "ses_backend", background: [] });
+    // P1 no longer reviews conversations on idle; retry behavior is exercised
+    // through the remaining tidy maintenance path.
+    await enqueue(project, owner.scope, "tidy", 50);
+    await runMaintenance(run.ctx, project, owner, "ses_backend");
     expect(run.generateCalls()).toBe(1);
     expect(run.prompts()).toHaveLength(1);
     const afterFirst = (await readQueue(project))[0]!;
@@ -129,8 +129,8 @@ describe("P1-3 verification: maintenance retry loop", () => {
     const firstBackoff = afterFirst.nextRunAt;
     expect(Date.parse(firstBackoff)).toBeGreaterThan(Date.now());
 
-    // The second idle must not reset nextRunAt or generate again immediately.
-    await idle({ sessionID: "ses_backend", background: [] });
+    // A non-due retry must not reset nextRunAt or generate again immediately.
+    await runMaintenance(run.ctx, project, owner, "ses_backend");
     expect(run.generateCalls()).toBe(1);
     expect(run.prompts()).toHaveLength(1);
     const afterSecondIdle = (await readQueue(project))[0]!;
@@ -153,8 +153,8 @@ describe("P1-3 verification: maintenance retry loop", () => {
       MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS,
     );
 
-    // A failed item is not revived by more idle churn.
-    await idle({ sessionID: "ses_backend", background: [] });
+    // A failed item is not revived by more maintenance churn.
+    await runMaintenance(run.ctx, project, owner, "ses_backend");
     expect((await readQueue(project))[0]?.status).toBe("failed");
     expect(run.generateCalls()).toBe(MEMORY_MAINTENANCE_MAX_ATTEMPTS);
 

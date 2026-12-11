@@ -12,7 +12,6 @@ import {
   ensureProjectWorkspace,
   readEntries,
   readQueue,
-  readReviewed,
   writeQueue,
 } from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
@@ -44,10 +43,10 @@ function ctxWith(): Ctx {
 }
 
 describe("memory maintenance", () => {
-  it("reviews new conversation and advances the cursor", async () => {
+  it("runs tidy maintenance and clears the queue", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
-    await enqueue(project, { kind: "agent", role: "backend" }, "review", 50);
+    await enqueue(project, { kind: "agent", role: "backend" }, "tidy", 50);
     const result = await runMaintenance(
       ctxWith(),
       project,
@@ -58,24 +57,32 @@ describe("memory maintenance", () => {
     const entries = await readEntries(project, { kind: "agent", role: "backend" });
     expect(entries.some((entry) => entry.text.includes("v2"))).toBe(true);
     expect(await readQueue(project)).toHaveLength(0);
-    expect((await readReviewed(project)).backend).toBe("msg_2");
   });
 
-  it("reviews Chief conversation into team memory", async () => {
+  it("drops legacy review queue items without calling the model", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     await enqueue(project, { kind: "team" }, "review", 45);
+    let generates = 0;
+    const ctx = {
+      session: {
+        context: async () => [],
+        generate: async () => {
+          generates += 1;
+          return { text: "{}" };
+        },
+      },
+    } as unknown as Ctx;
     const result = await runMaintenance(
-      ctxWith(),
+      ctx,
       project,
       { role: "chief", scope: { kind: "agent", role: "chief" } },
       "ses_chief",
     );
-    expect(result.changed).toBe(true);
-    expect(result.scope).toEqual({ kind: "team" });
-    const entries = await readEntries(project, { kind: "team" });
-    expect(entries.some((entry) => entry.text.includes("v2"))).toBe(true);
-    expect((await readReviewed(project)).team).toBe("msg_2");
+    expect(result.changed).toBe(false);
+    expect(generates).toBe(0);
+    expect(await readQueue(project)).toHaveLength(0);
+    expect(await readEntries(project, { kind: "team" })).toHaveLength(0);
   });
 
   it("does not remove pinned entries during tidy", async () => {
@@ -120,7 +127,7 @@ describe("memory maintenance", () => {
     await ensureProjectWorkspace(project, "main");
     const scope = { kind: "agent" as const, role: "backend" };
     const owner = { role: "backend", scope };
-    await enqueue(project, scope, "review", 50);
+    await enqueue(project, scope, "tidy", 50);
 
     let generateCalls = 0;
     const prompts: unknown[] = [];
@@ -151,7 +158,7 @@ describe("memory maintenance", () => {
 
     // The idle hook enqueues again on every idle. That must not reset the
     // backoff or trigger a second immediate generation.
-    await enqueue(project, scope, "review", 50);
+    await enqueue(project, scope, "tidy", 50);
     expect((await readQueue(project))[0]?.nextRunAt).toBe(backoffAt);
     await runMaintenance(ctx, project, owner, "ses_backend");
     expect(generateCalls).toBe(1);

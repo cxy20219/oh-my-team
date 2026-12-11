@@ -8,7 +8,6 @@ import {
   ensureProjectWorkspace,
   readEntries,
   readQueue,
-  readReviewed,
 } from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -26,32 +25,26 @@ afterEach(async () => {
 
 function gatedCtx() {
   let generateCalls = 0;
-  let releaseContext: () => void = () => undefined;
-  const contextGate = new Promise<void>((resolve) => {
-    releaseContext = resolve;
+  let releaseGate: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
   });
   let markStarted: () => void = () => undefined;
   const started = new Promise<void>((resolve) => {
     markStarted = resolve;
   });
-  let first = true;
 
   const ctx = {
     session: {
-      context: async () => {
-        if (first) {
-          first = false;
-          markStarted();
-          await contextGate;
-        }
-        return [
-          { id: "msg_1", type: "user", text: "The API uses v2." },
-          { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
-        ];
-      },
+      context: async () => [
+        { id: "msg_1", type: "user", text: "The API uses v2." },
+        { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
+      ],
       get: async () => ({ model: undefined }),
       generate: async () => {
         generateCalls += 1;
+        markStarted();
+        await gate;
         return { text: '{"ops":[{"op":"add","text":"The API uses v2."}]}' };
       },
       prompt: async () => undefined,
@@ -61,7 +54,7 @@ function gatedCtx() {
   return {
     ctx,
     started,
-    release: () => releaseContext(),
+    release: () => releaseGate(),
     generateCalls: () => generateCalls,
   };
 }
@@ -71,7 +64,7 @@ describe("batch C verification: P2-2 maintenance concurrency", () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const scope = { kind: "agent" as const, role: "backend" };
-    await enqueue(project, scope, "review", 50);
+    await enqueue(project, scope, "tidy", 50);
     const owner = { role: "backend", scope };
     const run = gatedCtx();
 
@@ -92,7 +85,6 @@ describe("batch C verification: P2-2 maintenance concurrency", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]?.text).toBe("The API uses v2.");
     expect(await readQueue(project)).toHaveLength(0);
-    expect(await readReviewed(project)).toEqual({ backend: "msg_2" });
   });
 
   it("keeps a single reviewed cursor and revision when a second run loses the race", async () => {
@@ -100,7 +92,7 @@ describe("batch C verification: P2-2 maintenance concurrency", () => {
     await ensureProjectWorkspace(project, "main");
     const scope = { kind: "agent" as const, role: "backend" };
     const owner = { role: "backend", scope };
-    await enqueue(project, scope, "review", 50);
+    await enqueue(project, scope, "tidy", 50);
     const run = gatedCtx();
 
     const first = runMaintenance(run.ctx, project, owner, "ses_backend");
@@ -122,6 +114,5 @@ describe("batch C verification: P2-2 maintenance concurrency", () => {
 
     // Queue/reviewed metadata is consistent after the interleaving.
     expect(await readQueue(project)).toEqual([]);
-    expect((await readReviewed(project)).backend).toBe("msg_2");
   });
 });
