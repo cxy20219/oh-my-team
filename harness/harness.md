@@ -26,5 +26,8 @@ OpenCode 团队编排插件：注册 `chief`、项目级角色 Agent、`team_*` 
 
 - 安装与验证：`harness/flow/install-plugin-and-verify.md`
 - 请求失败弹窗排查：`harness/exp/plugin-activation-request-failures.md`
+- team_* 信任边界与已知风险：`harness/exp/team-tool-trust-boundaries.md`
+- 稳定性审查（2026-12）：`harness/res/audit-stability-2026-12.md`
+- 安全与性能审查（2026-12）：`harness/res/audit-security-performance-2026-12.md`
 - OpenCode build/general 原始提示词：`harness/res/opencode-build-general-prompts.md`
 - 安装脚本：`scripts/install-opencode.mjs`
