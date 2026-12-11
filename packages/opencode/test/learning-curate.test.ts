@@ -56,6 +56,37 @@ describe("weekly curator (P2)", () => {
     expect(index.skills.map((skill) => skill.id)).toEqual(["good"]);
   });
 
+  it("keeps skills without usage evidence and still archives failing ones", async () => {
+    const project = await root();
+    await fixture(project, ["fresh", "bad"]);
+    const now = new Date().toISOString();
+    const events = Array.from({ length: 3 }, () => ({
+      version: 1,
+      at: now,
+      role: "backend",
+      kind: "skill",
+      id: "bad",
+      event: "failure",
+    }));
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "learning", "usage.jsonl"),
+      events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+      "utf8",
+    );
+
+    const result = await curateLearning(project, Date.now());
+    expect(result.archived.map((item) => item.id)).toEqual(["bad"]);
+    const index = JSON.parse(
+      await readFile(join(project, ".oh-my-team", "agents", "backend", "skills.json"), "utf8"),
+    ) as { skills: Array<{ id: string }> };
+    expect(index.skills.map((skill) => skill.id)).toEqual(["fresh"]);
+    const archived = await readFile(
+      join(project, ".oh-my-team", "agents", "backend", "archive", "skills", "bad", "SKILL.md"),
+      "utf8",
+    );
+    expect(archived).toContain("# bad");
+  });
+
   it("waits a week after the first scheduler baseline", async () => {
     const project = await root();
     await fixture(project, ["good"]);

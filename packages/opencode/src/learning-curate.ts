@@ -296,7 +296,9 @@ export async function curateLearning(
         last: null,
       };
       const lastAt = item.last ? Date.parse(item.last) : Number.NaN;
-      const stale = !item.last || now - lastAt > STALE;
+      // No usage record means "no last-used evidence", not "30 days idle".
+      // A newly promoted/imported skill must survive its first curation pass.
+      const stale = Number.isFinite(lastAt) && now - lastAt > STALE;
       const failing = item.failure >= 3 && (item.success === 0 || item.failure > item.success);
       const harmful = item.harmful >= 2;
       if (item.failure >= 2 || item.harmful >= 1) {
