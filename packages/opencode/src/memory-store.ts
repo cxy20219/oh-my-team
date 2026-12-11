@@ -40,6 +40,7 @@ import {
 } from "@oh-my-team/core";
 import { currentBranch } from "./git.js";
 import { ensureProjectInfo } from "./project-store.js";
+import { log } from "./logger.js";
 
 export const TEAM_MEMORY_FILE = "memory/team.md";
 const META = "memory/meta";
@@ -354,15 +355,28 @@ export async function readEntries(
 ): Promise<MemoryEntry[]> {
   const path = memoryFile(root, scope);
   checkRoot(root, path);
+  let text: string;
   try {
-    const text = await readFile(path, "utf8");
-    if (hasConflictMarkers(text)) {
-      throw new Error(`memory ${path} contains git conflict markers; resolve before continuing`);
-    }
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    // Permission/IO errors must never look like an empty memory: the next write
+    // would otherwise replace the unreadable file with only the new entries.
+    log(root, "ERROR", "memory read failed", { path, scope: scopeKey(scope) }, error);
+    throw error;
+  }
+  if (hasConflictMarkers(text)) {
+    const error = new Error(
+      `memory ${path} contains git conflict markers; resolve before continuing`,
+    );
+    log(root, "ERROR", "memory has conflict markers", { path }, error);
+    throw error;
+  }
+  try {
     return parseMemory(text);
   } catch (error) {
-    if (error instanceof Error && error.message.includes("conflict markers")) throw error;
-    return [];
+    log(root, "ERROR", "memory parse failed", { path, scope: scopeKey(scope) }, error);
+    throw error;
   }
 }
 
