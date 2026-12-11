@@ -27,9 +27,7 @@ import { recordSkillOutcome } from "./learning-usage.js";
 import { log } from "./logger.js";
 import {
   clipText,
-  countCommits,
-  diffstat,
-  recentCommits,
+  gitEvidence,
   TOOL_OUTPUT_MAX_CHARS,
 } from "./bounded-output.js";
 import {
@@ -1014,40 +1012,45 @@ export async function registerTools(
           "|---|---|---|---|---|---|",
         );
         const details: string[] = [];
-        for (const session of selected) {
-          let live = "-";
-          try {
-            if (session.sessionID) {
-              await ensureProjectSession(ctx, session.sessionID, root);
+        const results = await Promise.all(
+          selected.map(async (session) => {
+            let live = "-";
+            try {
+              if (session.sessionID) {
+                await ensureProjectSession(ctx, session.sessionID, root);
+              }
+              const status = await liveStatus(ctx, session);
+              live = status.blocked
+                ? "blocked"
+                : status.final
+                  ? `final:${status.outcome ?? "-"}`
+                  : status.running
+                    ? "running"
+                    : "waiting";
+            } catch (error) {
+              live = `error:${String(error).slice(0, 80)}`;
             }
-            const status = await liveStatus(ctx, session);
-            live = status.blocked
-              ? "blocked"
-              : status.final
-                ? `final:${status.outcome ?? "-"}`
-                : status.running
-                  ? "running"
-                  : "waiting";
-          } catch (error) {
-            live = `error:${String(error).slice(0, 80)}`;
-          }
-          let commits = "-";
-          let stat = "";
-          try {
-            const range = `${state.base}..${session.branch}`;
-            commits = String(await countCommits(root, range));
-            stat = await diffstat(root, range);
-          } catch {
-            commits = "?";
-          }
-          lines.push(
-            `| ${session.role} | ${session.status} | ${session.agent ?? "-"} | ${live} | ${commits} | ${session.blocker.replaceAll("|", "\\|") || "-"} |`,
-          );
-          details.push(
-            `## ${session.role}\nstatus=${session.status} live=${live} branch=${session.branch}\n\n${
-              stat ? `\`\`\`\n${stat}\n\`\`\`` : "(no diffstat)"
-            }`,
-          );
+            let commits = "-";
+            let stat = "";
+            try {
+              const range = `${state.base}..${session.branch}`;
+              const evidence = await gitEvidence(root, range, { includeLog: false });
+              commits = String(evidence.commits);
+              stat = evidence.stat;
+            } catch {
+              commits = "?";
+            }
+            return {
+              line: `| ${session.role} | ${session.status} | ${session.agent ?? "-"} | ${live} | ${commits} | ${session.blocker.replaceAll("|", "\\|") || "-"} |`,
+              detail: `## ${session.role}\nstatus=${session.status} live=${live} branch=${session.branch}\n\n${
+                stat ? `\`\`\`\n${stat}\n\`\`\`` : "(no diffstat)"
+              }`,
+            };
+          }),
+        );
+        for (const result of results) {
+          lines.push(result.line);
+          details.push(result.detail);
         }
         return {
           content: clipText(
@@ -1075,46 +1078,41 @@ export async function registerTools(
             : state.sessions;
         if (selected.length === 0) throw new Error("no team sessions to collect");
         const maxChars = Math.min(Math.max(value.maxChars ?? 4_000, 200), 20_000);
-        const sections: string[] = [];
-        for (const session of selected) {
-          if (!session.sessionID) {
-            sections.push(`## ${session.role}\nno sessionID`);
-            continue;
-          }
-          const info = await ensureProjectSession(ctx, session.sessionID, root);
-          const directory = info.location.directory;
-          // The context hook records the latest assistant message for each
-          // team session, so the normal collect path avoids re-requesting the
-          // full history. Fall back to context only on a cold cache.
-          let assistant = readAssistantSnapshot(session.sessionID);
-          if (!assistant) {
-            const messages = await ctx.session.context({ sessionID: session.sessionID });
-            recordAssistantSnapshot(session.sessionID, messages);
-            assistant = readAssistantSnapshot(session.sessionID);
-          }
-          if (!assistant) {
-            sections.push(`## ${session.role}\nno assistant message`);
-            continue;
-          }
-          const text = assistant.text;
-          const tools = assistant.tools;
-          const clipped = clipText(text, maxChars, "assistant truncated");
-          let evidence = "";
-          if (existsSync(directory)) {
-            try {
-              const range = `${state.base}..HEAD`;
-              const count = await countCommits(directory, range);
-              const log = await recentCommits(directory, range);
-              const stat = await diffstat(directory, range);
-              evidence = `\ncommits: ${count} total\nrecent:\n${log || "(none)"}\ndiffstat:\n${stat || "(none)"}`;
-            } catch {
-              evidence = "\ncommits: (unavailable)";
+        const sections = await Promise.all(
+          selected.map(async (session) => {
+            if (!session.sessionID) {
+              return `## ${session.role}\nno sessionID`;
             }
-          }
-          sections.push(
-            `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${evidence}\n${clipped || "(no text)"}`,
-          );
-        }
+            const info = await ensureProjectSession(ctx, session.sessionID, root);
+            const directory = info.location.directory;
+            // The context hook records the latest assistant message for each
+            // team session, so the normal collect path avoids re-requesting the
+            // full history. Fall back to context only on a cold cache.
+            let assistant = readAssistantSnapshot(session.sessionID);
+            if (!assistant) {
+              const messages = await ctx.session.context({ sessionID: session.sessionID });
+              recordAssistantSnapshot(session.sessionID, messages);
+              assistant = readAssistantSnapshot(session.sessionID);
+            }
+            if (!assistant) {
+              return `## ${session.role}\nno assistant message`;
+            }
+            const text = assistant.text;
+            const tools = assistant.tools;
+            const clipped = clipText(text, maxChars, "assistant truncated");
+            let evidence = "";
+            if (existsSync(directory)) {
+              try {
+                const range = `${state.base}..HEAD`;
+                const value = await gitEvidence(directory, range, { includeLog: true });
+                evidence = `\ncommits: ${value.commits} total\nrecent:\n${value.log || "(none)"}\ndiffstat:\n${value.stat || "(none)"}`;
+              } catch {
+                evidence = "\ncommits: (unavailable)";
+              }
+            }
+            return `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${evidence}\n${clipped || "(no text)"}`;
+          }),
+        );
         return {
           content: clipText(
             sections.join("\n\n"),

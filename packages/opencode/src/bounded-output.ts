@@ -1,9 +1,96 @@
+import { realpath } from "node:fs/promises";
 import { git } from "./git.js";
 
 export const TOOL_OUTPUT_MAX_CHARS = 24_000;
 export const GIT_LOG_MAX_LINES = 20;
 export const GIT_STAT_MAX_LINES = 100;
 export const GIT_STAT_MAX_BYTES = 8_000;
+export const GIT_EVIDENCE_TTL_MS = 5_000;
+
+export interface GitEvidence {
+  commits: number;
+  log: string;
+  stat: string;
+}
+
+const headCache = new Map<string, { expires: number; value: string }>();
+const evidenceCache = new Map<
+  string,
+  { expires: number; value: GitEvidence }
+>();
+const MAX_GIT_CACHE_ENTRIES = 256;
+
+function cacheSet<T>(map: Map<string, { expires: number; value: T }>, key: string, value: T, now: number): void {
+  if (map.size >= MAX_GIT_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, { expires: now + GIT_EVIDENCE_TTL_MS, value });
+}
+
+/** Test/diagnostic helper: drop git evidence and HEAD caches. */
+export function clearGitEvidenceCache(): void {
+  headCache.clear();
+  evidenceCache.clear();
+}
+
+async function headOf(directory: string, real: string, now: number): Promise<string | undefined> {
+  try {
+    const cached = headCache.get(real);
+    if (cached && cached.expires > now) return cached.value;
+    const head = await git(directory, ["rev-parse", "HEAD"]);
+    cacheSet(headCache, real, head, now);
+    return head;
+  } catch {
+    return undefined;
+  }
+}
+
+async function computeEvidence(
+  directory: string,
+  range: string,
+  includeLog: boolean,
+): Promise<GitEvidence> {
+  const [commits, log, stat] = await Promise.all([
+    countCommits(directory, range),
+    includeLog ? recentCommits(directory, range) : Promise.resolve(""),
+    diffstat(directory, range),
+  ]);
+  return { commits, log, stat };
+}
+
+/**
+ * Git evidence for a role with a short TTL. The key is
+ * realpath + range + HEAD sha, so a new commit or checkout invalidates it even
+ * inside the TTL. Cache/HEAD failures fall back to uncached commands and never
+ * change the result shape.
+ */
+export async function gitEvidence(
+  directory: string,
+  range: string,
+  options: { includeLog?: boolean } = {},
+): Promise<GitEvidence> {
+  const includeLog = options.includeLog !== false;
+  const now = Date.now();
+  let real: string | undefined;
+  let head: string | undefined;
+  try {
+    real = await realpath(directory);
+    head = await headOf(directory, real, now);
+  } catch {
+    real = undefined;
+    head = undefined;
+  }
+  if (real && head) {
+    const key = `${real}|${range}|${head}|${includeLog ? "log" : "short"}`;
+    const hit = evidenceCache.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const value = await computeEvidence(directory, range, includeLog);
+    cacheSet(evidenceCache, key, value, now);
+    return value;
+  }
+  return computeEvidence(directory, range, includeLog);
+}
 
 export function clipText(
   text: string,
