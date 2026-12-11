@@ -3,6 +3,7 @@ import { readFile, readdir, rename, writeFile, mkdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  assertProjectLocal,
   DEFAULT_ROLE_TEMPLATES,
   readTeamState,
   roleAgentID,
@@ -193,6 +194,7 @@ export async function ensureProjectInfo(
   const after = JSON.stringify(compact(info));
   if (before !== after) {
     const path = projectFile(root);
+    assertProjectLocal(root, path);
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${randomUUID()}.tmp`;
     await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
@@ -216,6 +218,7 @@ export async function upsertProjectRole(
     ...(current?.instructions ? { instructions: current.instructions } : {}),
   };
   const path = projectFile(root);
+  assertProjectLocal(root, path);
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
@@ -232,6 +235,7 @@ export async function ensureDeviceID(root: string): Promise<string> {
     // create below
   }
   const deviceID = randomUUID();
+  assertProjectLocal(root, path);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
