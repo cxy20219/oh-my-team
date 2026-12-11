@@ -19,6 +19,7 @@ import {
   reconcileAudits,
   undoBatch,
 } from "./learning-audit.js";
+import { recordSkillOutcome } from "./learning-usage.js";
 import {
   claimDailyLearning,
   ensureLearningWorkspace,
@@ -643,6 +644,41 @@ export async function registerLearningTools(
         return {
           content: `learning_reject: ${candidate.id} -> ${candidate.status}`,
           metadata: { id: candidate.id, role, status: candidate.status },
+        };
+      },
+    });
+
+    editor.add({
+      name: "feedback",
+      description: "Record whether one active skill helped or harmed a task (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+          helpful: { type: "boolean" },
+        },
+        required: ["id", "helpful"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role", "helpful"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string; helpful: boolean };
+        const role = targetRole(caller, value.role);
+        const ids = await recordSkillOutcome(
+          root,
+          role,
+          value.helpful ? "helpful" : "harmful",
+          { skillID: value.id },
+        );
+        if (ids.length === 0) throw new Error(`active skill ${value.id} not found for ${role}`);
+        return {
+          content: `learning_feedback: ${value.id} -> ${value.helpful ? "helpful" : "harmful"}`,
+          metadata: { role, id: value.id, helpful: value.helpful },
         };
       },
     });

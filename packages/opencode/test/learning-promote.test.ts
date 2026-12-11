@@ -11,6 +11,7 @@ import {
   type LearningCandidate,
 } from "../src/learning-store.js";
 import { ensureAgentWorkspace, ensureProjectWorkspace, listSkills } from "../src/memory-store.js";
+import { readUsage } from "../src/learning-usage.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -119,6 +120,14 @@ describe("learning promote/reject (P1)", () => {
     const updated = await readCandidate(project, "backend", draft.id);
     expect(updated?.status).toBe("promoted");
     expect(updated?.promotedSkillID).toBe("promote-test");
+
+    const feedback = await tools.get("feedback").execute(
+      { id: "promote-test", role: "backend", helpful: true },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(feedback.content).toContain("helpful");
+    const usage = await readUsage(project, "backend");
+    expect(usage.some((event) => event.event === "helpful")).toBe(true);
   });
 
   it("rejects worker callers and records rejected candidates", async () => {

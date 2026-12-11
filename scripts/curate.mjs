@@ -85,6 +85,7 @@ if (activity > 0 && Date.now() - activity > STALE) {
 }
 
 const archived = [];
+const regressions = [];
 for (const role of await roles()) {
   const skillsPath = join(root, ".oh-my-team", "agents", role, "skills.json");
   let index;
@@ -95,11 +96,25 @@ for (const role of await roles()) {
   }
   if (!Array.isArray(index.skills)) continue;
 
-  const lastUse = new Map();
+  const stats = new Map();
   for (const event of await readEvents(role)) {
     if (typeof event.id !== "string" || typeof event.at !== "string") continue;
-    const current = lastUse.get(event.id);
-    if (!current || event.at > current) lastUse.set(event.id, event.at);
+    const item = stats.get(event.id) ?? {
+      success: 0,
+      failure: 0,
+      helpful: 0,
+      harmful: 0,
+      last: null,
+    };
+    if (event.event === "success") item.success += 1;
+    if (event.event === "failure") item.failure += 1;
+    if (event.event === "read" || event.event === "promote") {
+      // reads/promotions still count as recent use
+    }
+    if (event.event === "helpful") item.helpful += 1;
+    if (event.event === "harmful") item.harmful += 1;
+    if (!item.last || event.at > item.last) item.last = event.at;
+    stats.set(event.id, item);
   }
 
   const keep = [];
@@ -109,13 +124,48 @@ for (const role of await roles()) {
       keep.push(skill);
       continue;
     }
-    const last = lastUse.get(skill.id) ?? null;
+    const item = stats.get(skill.id) ?? {
+      success: 0,
+      failure: 0,
+      helpful: 0,
+      harmful: 0,
+      last: null,
+    };
+    const last = item.last;
     const stale = !last || Date.now() - Date.parse(last) > STALE;
-    if (!stale) {
+    const failing =
+      item.failure >= 3 && (item.success === 0 || item.failure > item.success);
+    const harmful = item.harmful >= 2;
+    const regression = item.failure >= 2 || item.harmful >= 1;
+    if (regression) {
+      regressions.push({
+        role,
+        id: skill.id,
+        failure: item.failure,
+        harmful: item.harmful,
+        reason: "repeated failures/harmful feedback: add a regression test or lint rule",
+      });
+      if (!dryRun) {
+        await appendFile(
+          join(root, ".oh-my-team", "agents", role, "learning", "regression.jsonl"),
+          JSON.stringify({
+            version: 1,
+            at: new Date().toISOString(),
+            role,
+            id: skill.id,
+            failure: item.failure,
+            harmful: item.harmful,
+            action: "needs-regression",
+          }) + "\n",
+        );
+      }
+    }
+    if (!stale && !failing && !harmful) {
       keep.push(skill);
       continue;
     }
-    archived.push({ role, id: skill.id, last });
+    const reason = harmful ? "harmful" : failing ? "failure-rate" : "stale";
+    archived.push({ role, id: skill.id, last, reason });
     if (dryRun) {
       keep.push(skill);
       continue;
@@ -136,7 +186,7 @@ for (const role of await roles()) {
     }
     await appendFile(
       join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl"),
-      JSON.stringify({ version: 1, at: new Date().toISOString(), role, id: skill.id, action: "archive" }) + "\n",
+      JSON.stringify({ version: 1, at: new Date().toISOString(), role, id: skill.id, action: "archive", reason }) + "\n",
     );
   }
 
@@ -146,11 +196,18 @@ for (const role of await roles()) {
   }
 }
 
-const result = { root, frozen: false, dryRun, archived };
+const result = { root, frozen: false, dryRun, archived, regressions };
 if (asJson) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 else {
-  process.stdout.write("curator: " + (dryRun ? "dry-run" : "applied") + "; archived=" + archived.length + "\n");
+  process.stdout.write(
+    "curator: " + (dryRun ? "dry-run" : "applied") +
+      "; archived=" + archived.length +
+      "; regressions=" + regressions.length + "\n",
+  );
   for (const item of archived) {
-    process.stdout.write("- " + item.role + "/" + item.id + " last=" + (item.last ?? "never") + "\n");
+    process.stdout.write("- archive " + item.role + "/" + item.id + " reason=" + item.reason + "\n");
+  }
+  for (const item of regressions) {
+    process.stdout.write("- regression " + item.role + "/" + item.id + " failure=" + item.failure + " harmful=" + item.harmful + "\n");
   }
 }

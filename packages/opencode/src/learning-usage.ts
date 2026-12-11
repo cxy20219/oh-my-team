@@ -1,6 +1,7 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ensurePrivateDir, nowIso } from "@oh-my-team/core";
+import { listSkills } from "./memory-store.js";
 
 export interface LearningUsageEvent {
   version: 1;
@@ -8,7 +9,7 @@ export interface LearningUsageEvent {
   role: string;
   kind: "skill";
   id: string;
-  event: "read" | "promote" | "success" | "failure";
+  event: "read" | "promote" | "success" | "failure" | "helpful" | "harmful";
   sessionID?: string;
 }
 
@@ -30,6 +31,38 @@ export async function appendUsage(
     ...event,
   };
   await appendFile(path, `${JSON.stringify(line)}\n`, "utf8");
+}
+
+/**
+ * Record a task/verification/feedback outcome for active skills.
+ * With a sessionID, only skills already read in that session are updated;
+ * otherwise every active skill of the role receives the event.
+ */
+export async function recordSkillOutcome(
+  root: string,
+  role: string,
+  event: "success" | "failure" | "helpful" | "harmful",
+  options: { skillID?: string; sessionID?: string } = {},
+): Promise<string[]> {
+  let skills = await listSkills(root, role);
+  if (options.skillID) skills = skills.filter((skill) => skill.id === options.skillID);
+  else if (options.sessionID) {
+    const used = new Set(
+      (await readUsage(root, role))
+        .filter((item) => item.event === "read" && item.sessionID === options.sessionID)
+        .map((item) => item.id),
+    );
+    if (used.size > 0) skills = skills.filter((skill) => used.has(skill.id));
+  }
+  for (const skill of skills) {
+    await appendUsage(root, role, {
+      kind: "skill",
+      id: skill.id,
+      event,
+      ...(options.sessionID ? { sessionID: options.sessionID } : {}),
+    });
+  }
+  return skills.map((skill) => skill.id);
 }
 
 export async function readUsage(root: string, role: string): Promise<LearningUsageEvent[]> {

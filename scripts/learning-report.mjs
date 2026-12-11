@@ -42,7 +42,16 @@ for (const role of await roles()) {
   const bySkill = new Map();
   for (const event of list) {
     if (typeof event.id !== "string") continue;
-    const item = bySkill.get(event.id) ?? { id: event.id, read: 0, promote: 0, success: 0, failure: 0, lastAt: null };
+    const item = bySkill.get(event.id) ?? {
+      id: event.id,
+      read: 0,
+      promote: 0,
+      success: 0,
+      failure: 0,
+      helpful: 0,
+      harmful: 0,
+      lastAt: null,
+    };
     item[event.event] = (item[event.event] ?? 0) + 1;
     if (!item.lastAt || event.at > item.lastAt) item.lastAt = event.at;
     bySkill.set(event.id, item);
@@ -62,7 +71,7 @@ if (asJson) {
     }
     for (const skill of item.skills) {
       console.log(
-        `- ${skill.id}: read=${skill.read} promote=${skill.promote} success=${skill.success} failure=${skill.failure} last=${skill.lastAt ?? "-"}`,
+        `- ${skill.id}: read=${skill.read} promote=${skill.promote} success=${skill.success} failure=${skill.failure} helpful=${skill.helpful} harmful=${skill.harmful} last=${skill.lastAt ?? "-"}`,
       );
     }
   }

@@ -43,6 +43,7 @@ import {
   invalidateRoleSessionCache,
   type EnsureRoleSessionsResult,
 } from "./cross-device.js";
+import { recordSkillOutcome } from "./learning-usage.js";
 import { forgetAssistantSnapshot } from "./session-latest.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
@@ -463,6 +464,21 @@ async function handleEvent(
     return true;
   });
   if (!saved) return;
+  const outcome =
+    event.type === "session.execution.succeeded"
+      ? ("success" as const)
+      : event.type === "session.execution.failed" ||
+          event.type === "session.execution.interrupted"
+        ? ("failure" as const)
+        : undefined;
+  if (outcome) {
+    const session = saved.sessions.find((item) => item.sessionID === sessionID);
+    if (session) {
+      await recordSkillOutcome(root, session.role, outcome, { sessionID }).catch((error) => {
+        log(root, "WARN", "skill outcome record failed", { sessionID, outcome }, error);
+      });
+    }
+  }
   await publishSessionState(root, saved);
   await ctx.session.instructions.entry.put({
     sessionID,

@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { appendUsage, readUsage } from "../src/learning-usage.js";
+import { appendUsage, readUsage, recordSkillOutcome } from "../src/learning-usage.js";
 
 const roots: string[] = [];
 
@@ -31,5 +31,21 @@ describe("learning usage ledger (P2)", () => {
   it("ignores malformed lines and missing files", async () => {
     const project = await root();
     expect(await readUsage(project, "backend")).toEqual([]);
+  });
+
+  it("records success/failure for active skills", async () => {
+    const project = await root();
+    const dir = join(project, ".oh-my-team", "agents", "backend", "skills", "skill-a");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), "# skill\n", "utf8");
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      JSON.stringify({ skills: [{ id: "skill-a", title: "A", path: "skills/skill-a/SKILL.md" }] }) + "\n",
+      "utf8",
+    );
+    const ids = await recordSkillOutcome(project, "backend", "success", { skillID: "skill-a" });
+    expect(ids).toEqual(["skill-a"]);
+    const events = await readUsage(project, "backend");
+    expect(events.map((event) => event.event)).toContain("success");
   });
 });

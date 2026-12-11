@@ -23,6 +23,8 @@ import {
   type TeamStatus,
 } from "@oh-my-team/core";
 import { ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
+import { recordSkillOutcome } from "./learning-usage.js";
+import { log } from "./logger.js";
 import {
   clipText,
   countCommits,
@@ -1180,6 +1182,14 @@ export async function registerTools(
             });
             issues.push(`${session.role}: ${failures.join("; ")}`);
           }
+          await recordSkillOutcome(
+            root,
+            session.role,
+            failures.length === 0 ? "success" : "failure",
+            { ...(session.sessionID ? { sessionID: session.sessionID } : {}) },
+          ).catch((error) => {
+            log(root, "WARN", "skill outcome record failed", { role: session.role }, error);
+          });
         }
         const markdown = await sync(
           ctx,
