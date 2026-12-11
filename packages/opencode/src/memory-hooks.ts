@@ -15,7 +15,6 @@ import {
   readEntries,
   readEntriesWithRevision,
   readTidyState,
-  readReviewed,
   readSnapshot,
   recoverPending,
   writeReviewed,
@@ -33,6 +32,36 @@ import { isProjectInitialized } from "./project-store.js";
 export type { TeamRole } from "./team-role.js";
 
 const injectionLocks = new Map<string, Promise<void>>();
+const IDLE_DEBOUNCE_MS = 60_000;
+const MAX_IDLE_ENTRIES = 500;
+const idleRuns = new Map<string, number>();
+const pendingDailyReview = new Map<string, { messageID: string; at: number }>();
+
+/** Test/diagnostic helper: latest user message waiting for daily L2 review. */
+export function pendingDailyReviewFor(
+  root: string,
+  role: string,
+): { messageID: string; at: number } | undefined {
+  return pendingDailyReview.get(`${root}:${role}`);
+}
+
+export function resetIdleHookState(): void {
+  idleRuns.clear();
+  pendingDailyReview.clear();
+}
+
+function idleDebounced(root: string, sessionID: string, now = Date.now()): boolean {
+  const key = `${root}:${sessionID}`;
+  const previous = idleRuns.get(key);
+  if (previous !== undefined && now - previous < IDLE_DEBOUNCE_MS) return true;
+  idleRuns.delete(key);
+  idleRuns.set(key, now);
+  if (idleRuns.size > MAX_IDLE_ENTRIES) {
+    const oldest = idleRuns.keys().next().value;
+    if (oldest !== undefined) idleRuns.delete(oldest);
+  }
+  return false;
+}
 
 function safePart(value: string): string {
   return value.replace(/[^a-z0-9_-]+/gi, "-").toLowerCase();
@@ -240,17 +269,19 @@ export async function registerMemoryHooks(
     if (event.background.length > 0) return;
     const root = ctx.location.project.canonical;
     if (!isProjectInitialized(root)) return;
+    if (idleDebounced(root, event.sessionID)) return;
     const info = await ctx.session.get({ sessionID: event.sessionID });
     const role = await roleFor(root, event.sessionID, info.agent ?? "", chiefAgentID);
     if (!role) return;
-    const reviewed = await readReviewed(root);
+    // P1: no idle LLM review. Keep a marker for the daily L2 pass and let
+    // memory maintenance handle only tidy/overflow.
     const messages = await ctx.session.context({ sessionID: event.sessionID });
     const latest = messages.at(-1);
-    if (latest && reviewed[role.role] !== latest.id) {
-      await enqueue(root, role.scope, "review", 50);
-    }
-    if (role.role === "chief" && latest && reviewed.team !== latest.id) {
-      await enqueue(root, { kind: "team" }, "review", 45);
+    if (latest?.id) {
+      pendingDailyReview.set(`${root}:${role.role}`, {
+        messageID: String(latest.id),
+        at: Date.now(),
+      });
     }
     const today = new Date().toISOString().slice(0, 10);
     const tidied = await readTidyState(root);

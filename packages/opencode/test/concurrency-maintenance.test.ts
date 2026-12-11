@@ -8,7 +8,6 @@ import {
   ensureProjectWorkspace,
   readEntries,
   readQueue,
-  readReviewed,
 } from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -63,7 +62,7 @@ describe("maintenance queue concurrency (P2-2)", () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const scope = { kind: "agent" as const, role: "backend" };
-    await enqueue(project, scope, "review", 50);
+    await enqueue(project, scope, "tidy", 50);
     const owner = { role: "backend", scope };
     const run = gatedCtx();
 
@@ -84,6 +83,5 @@ describe("maintenance queue concurrency (P2-2)", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]?.text).toBe("The API uses v2.");
     expect(await readQueue(project)).toHaveLength(0);
-    expect((await readReviewed(project)).backend).toBe("msg_2");
   });
 });
