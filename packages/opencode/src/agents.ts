@@ -241,6 +241,35 @@ export async function ensureRoleAgent(
     };
   }
 
+  // During location activation the build agent may not be readable yet. Keep
+  // the existing managed file instead of rewriting it with fallback
+  // permissions and triggering another watcher cycle.
+  if (!build && fileManaged) {
+    await ensureAgentWorkspace(projectRoot, input.role);
+    registry.set(agentID, {
+      role: input.role,
+      title,
+      instructions: renderRoleInstructions(input.role, input.instructions),
+      managed: true,
+      file,
+    });
+    await upsertProjectRole(projectRoot, input.role, title, agentID);
+    log(projectRoot, "WARN", "agent kept while build is unavailable", {
+      role: input.role,
+      agentID,
+      file,
+    });
+    return {
+      agentID,
+      role: input.role,
+      title,
+      file,
+      managed: true,
+      created: false,
+      warning: "build agent unavailable; kept existing managed agent file",
+    };
+  }
+
   await ensureAgentWorkspace(projectRoot, input.role);
   const written = await writeAgentFile({
     projectRoot,
