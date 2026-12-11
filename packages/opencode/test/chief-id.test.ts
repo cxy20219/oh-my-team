@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { roleAgentIDForProject } from "@oh-my-team/core";
+import {
+  chooseChiefAgentID,
+  derivedChiefAgentID,
+  isValidChiefAgentID,
+} from "../src/chief-id.js";
 import plugin from "../src/index.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -273,6 +278,66 @@ describe("P2-4 project-scoped Chief id", () => {
     expect(explicitRegistry.has("pinned-chief")).toBe(false);
     // The resolved id is portable, so the next device sees the same Chief.
     expect((await readProjectFile(explicit)).chiefAgent).toBe("explicit-chief");
+  });
+
+  it("rejects reserved and malformed ids in favor of the derived id", () => {
+    const project = { projectID: "reserved-project-id" };
+    const derived = derivedChiefAgentID(project.projectID);
+    for (const explicit of ["build", "Build", "plan", "general", "bad id", ".."]) {
+      expect(chooseChiefAgentID(project, explicit)).toBe(derived);
+      expect(isValidChiefAgentID(explicit)).toBe(false);
+    }
+    expect(chooseChiefAgentID(project, "pinned-chief")).toBe("pinned-chief");
+    expect(isValidChiefAgentID("pinned-chief")).toBe(true);
+  });
+
+  it("repairs a reserved chiefAgent from project.json without touching built-ins", async () => {
+    const project = await root();
+    await writeProject(project, "reserved-project-id", { chiefAgent: "Build" });
+    const registry = new Map<string, any>([
+      [
+        "build",
+        {
+          name: "build",
+          description: "built-in build agent",
+          mode: "primary",
+          hidden: false,
+          permissions: [],
+          system: "built-in build prompt",
+        },
+      ],
+    ]);
+
+    await start(project, registry);
+    const derived = roleAgentIDForProject("reserved-project-id", "chief");
+    expect(registry.has(derived)).toBe(true);
+    expect((await readProjectFile(project)).chiefAgent).toBe(derived);
+    expect(registry.get("build")?.system).toBe("built-in build prompt");
+    expect(registry.get("Build")).toBeUndefined();
+  });
+
+  it("ignores an explicit reserved agentID and keeps the built-in untouched", async () => {
+    const project = await root();
+    await writeProject(project, "explicit-reserved-project-id");
+    const registry = new Map<string, any>([
+      [
+        "plan",
+        {
+          name: "plan",
+          description: "built-in plan agent",
+          mode: "primary",
+          hidden: false,
+          permissions: [],
+          system: "built-in plan prompt",
+        },
+      ],
+    ]);
+
+    await start(project, registry, { agentID: "plan" });
+    const derived = roleAgentIDForProject("explicit-reserved-project-id", "chief");
+    expect(registry.has(derived)).toBe(true);
+    expect((await readProjectFile(project)).chiefAgent).toBe(derived);
+    expect(registry.get("plan")?.system).toBe("built-in plan prompt");
   });
 
   it("resolves the same Chief id on another device from project.json", async () => {

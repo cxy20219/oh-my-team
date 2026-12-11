@@ -4,6 +4,8 @@ import {
   upsertProjectChiefAgent,
   type ProjectInfo,
 } from "./project-store.js";
+import { assertTeamAgentID, isReservedAgentID } from "./team-role.js";
+import { log } from "./logger.js";
 
 /**
  * Global Chief agent id used by releases before P2-4.
@@ -32,19 +34,33 @@ export function derivedChiefAgentID(projectID: string): string {
   return roleAgentIDForProject(projectID, "chief");
 }
 
+/** Reserved built-in ids and malformed ids can never own a project Chief. */
+export function isValidChiefAgentID(agentID: string | undefined): boolean {
+  if (!agentID || isReservedAgentID(agentID)) return false;
+  try {
+    assertTeamAgentID(agentID);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Priority: explicit `agentID` option > project.json `chiefAgent` > derived id.
+ * An invalid value at either priority level falls back to the derived id rather
+ * than letting project.json or plugin options overwrite a built-in agent.
  * Pure so callers can decide whether a project is initialized before writing.
  */
 export function chooseChiefAgentID(
   project: Pick<ProjectInfo, "projectID" | "chiefAgent">,
   explicit?: string,
 ): string {
+  const derived = derivedChiefAgentID(project.projectID);
   const explicitID = explicit?.trim();
-  if (explicitID) return explicitID;
+  if (explicitID) return isValidChiefAgentID(explicitID) ? explicitID : derived;
   const stored = project.chiefAgent?.trim();
-  if (stored) return stored;
-  return derivedChiefAgentID(project.projectID);
+  if (stored) return isValidChiefAgentID(stored) ? stored : derived;
+  return derived;
 }
 
 /**
@@ -59,14 +75,28 @@ export async function resolveChiefAgentID(
 ): Promise<ChiefResolution> {
   const project = await ensureProjectInfo(root);
   const stored = project.chiefAgent?.trim();
-  const agentID = chooseChiefAgentID(project, explicit);
+  const explicitID = explicit?.trim();
+  const derived = derivedChiefAgentID(project.projectID);
+  if (explicitID && !isValidChiefAgentID(explicitID)) {
+    log(root, "WARN", "ignored invalid chief agent option", {
+      agentID: explicitID,
+      fallback: derived,
+    });
+  } else if (!explicitID && stored && !isValidChiefAgentID(stored)) {
+    log(root, "WARN", "repaired invalid chiefAgent in project.json", {
+      agentID: stored,
+      fallback: derived,
+    });
+  }
+
+  const agentID = chooseChiefAgentID(project, explicitID);
   if (stored !== agentID) {
     await upsertProjectChiefAgent(root, agentID);
   }
   return {
     agentID,
     project: { ...project, chiefAgent: agentID },
-    explicit: Boolean(explicit?.trim()),
-    migrated: !stored,
+    explicit: Boolean(explicitID && isValidChiefAgentID(explicitID)),
+    migrated: !stored || !isValidChiefAgentID(stored),
   };
 }
