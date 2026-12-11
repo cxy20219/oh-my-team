@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -211,6 +212,29 @@ describe("plugin init lifecycle", () => {
     // existing watcher rather than subscribing a second time.
     await command.execute({ sessionID: "ses_chief" });
     expect(run.bus.subscribeCount).toBe(1);
+  });
+
+  it("cleans snapshots when a session is deleted (P3-2)", async () => {
+    const project = await root();
+    const run = harness(project);
+    await plugin.setup(run.ctx);
+    const command = run.commands.get("team-init");
+    await command.execute({ sessionID: "ses_chief" });
+
+    const snapshot = join(
+      project,
+      ".oh-my-team",
+      "memory",
+      "meta",
+      "snapshots",
+      "ses_worker.json",
+    );
+    await mkdir(join(project, ".oh-my-team", "memory", "meta", "snapshots"), {
+      recursive: true,
+    });
+    await writeFile(snapshot, "{}", "utf8");
+    run.bus.push({ type: "session.deleted", data: { sessionID: "ses_worker" } });
+    await waitFor(() => !existsSync(snapshot));
   });
 
   it("retries a partially completed initialization instead of returning early (P1-1)", async () => {

@@ -24,6 +24,7 @@ import {
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
 import { ensureRoleSessions } from "./cross-device.js";
+import { recordAssistantSnapshot } from "./session-latest.js";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
 import { isProjectInitialized } from "./project-store.js";
@@ -205,14 +206,21 @@ export async function injectMemory(
     };
     await writeSnapshot(root, sessionID, next);
   });
-  injectionLocks.set(
-    key,
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
   );
-  await run;
+  injectionLocks.set(key, tail);
+  try {
+    await run;
+  } finally {
+    if (injectionLocks.get(key) === tail) injectionLocks.delete(key);
+  }
+}
+
+/** Test/diagnostic helper for the per-session injection queue map. */
+export function injectionLockCount(): number {
+  return injectionLocks.size;
 }
 
 export async function registerMemoryHooks(
@@ -224,6 +232,7 @@ export async function registerMemoryHooks(
     if (!isProjectInitialized(root)) return;
     const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
     if (!role) return;
+    recordAssistantSnapshot(event.sessionID, event.messages);
     await ensureProjectWorkspace(root);
     if (role.role === "chief") {
       try {

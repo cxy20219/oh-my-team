@@ -6,6 +6,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -149,6 +150,56 @@ export interface SkillInfo {
 const ensureLocks = new Map<string, Promise<void>>();
 const writeLocks = new Map<string, Promise<void>>();
 const projectLocks = new Map<string, Promise<void>>();
+/** projectRoot -> last observed state.json mtime. */
+const ensuredWorkspaces = new Map<string, number>();
+const ensuredAgents = new Set<string>();
+
+/** Invalidate caches after team-init, reload, or a detected missing file. */
+export function invalidateProjectWorkspaceCache(root?: string): void {
+  if (root === undefined) {
+    ensuredWorkspaces.clear();
+    ensuredAgents.clear();
+    return;
+  }
+  const projectRoot = resolve(root);
+  ensuredWorkspaces.delete(projectRoot);
+  const prefix = `${projectRoot}:`;
+  for (const key of ensuredAgents) {
+    if (key.startsWith(prefix)) ensuredAgents.delete(key);
+  }
+}
+
+/** Test/diagnostic helper for per-project lock-map retention. */
+export function memoryLockCount(): number {
+  return ensureLocks.size + writeLocks.size + projectLocks.size;
+}
+
+function projectWorkspaceReady(root: string): boolean {
+  const paths = memoryPaths(root);
+  return [
+    paths.root,
+    paths.team,
+    paths.queue,
+    paths.meta,
+    join(paths.root, "project.json"),
+    join(paths.root, "agents", "chief", "memory.md"),
+    join(paths.root, "state.json"),
+  ].every((path) => existsSync(path));
+}
+
+function agentWorkspaceReady(root: string, role: string): boolean {
+  const dir = roleDir(root, role);
+  return [
+    dir,
+    join(dir, "skills"),
+    join(dir, "archive"),
+    join(dir, "memory.md"),
+    join(dir, "skills.json"),
+    join(dir, "prompt.md"),
+    roleBaseFile(root),
+    teamRulesFile(root),
+  ].every((path) => existsSync(path));
+}
 
 /**
  * Project-wide serialization for maintenance metadata (queue/reviewed/tidy).
@@ -179,15 +230,13 @@ function lock<T>(
 ): Promise<T> {
   const previous = map.get(key) ?? Promise.resolve();
   const run = previous.then(work);
-  map.set(
-    key,
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
   );
+  map.set(key, tail);
   return run.finally(() => {
-    if (map.get(key) === undefined) return;
+    if (map.get(key) === tail) map.delete(key);
   });
 }
 
@@ -300,6 +349,25 @@ export async function ensureProjectWorkspace(
   base?: string,
 ): Promise<boolean> {
   const projectRoot = resolve(root);
+  const cachedStamp = ensuredWorkspaces.get(projectRoot);
+  if (cachedStamp !== undefined && projectWorkspaceReady(projectRoot)) {
+    try {
+      const current = (await stat(join(projectRoot, ".oh-my-team", "state.json"))).mtimeMs;
+      if (current === cachedStamp) return false;
+      // State changed (often on every event); one read catches corruption
+      // without redoing mkdir/git work on the request hot path.
+      await readTeamState(projectRoot);
+      ensuredWorkspaces.set(projectRoot, current);
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        ensuredWorkspaces.delete(projectRoot);
+      } else {
+        log(projectRoot, "ERROR", "team state read failed", undefined, error);
+        throw error;
+      }
+    }
+  }
   return lock(ensureLocks, projectRoot, async () => {
     const paths = memoryPaths(projectRoot);
     checkRoot(projectRoot, paths.root);
@@ -348,6 +416,10 @@ export async function ensureProjectWorkspace(
     } catch {
       // project may not be a git repository
     }
+    ensuredWorkspaces.set(
+      projectRoot,
+      (await stat(join(projectRoot, ".oh-my-team", "state.json"))).mtimeMs,
+    );
     return created;
   });
 }
@@ -358,7 +430,11 @@ export async function ensureAgentWorkspace(
   prompt?: string,
 ): Promise<void> {
   const projectRoot = resolve(root);
-  return lock(ensureLocks, `${projectRoot}:${role}`, async () => {
+  const key = `${projectRoot}:${role}`;
+  if (!prompt?.trim() && ensuredAgents.has(key) && agentWorkspaceReady(projectRoot, role)) {
+    return;
+  }
+  return lock(ensureLocks, key, async () => {
     const dir = roleDir(projectRoot, role);
     checkRoot(projectRoot, dir);
     await ensurePrivateDir(dirname(dir));
@@ -392,6 +468,7 @@ export async function ensureAgentWorkspace(
         await writePrivateFile(promptFile, content);
       }
     }
+    ensuredAgents.add(key);
   });
 }
 
@@ -436,6 +513,8 @@ export async function readEntriesWithRevision(
   };
 }
 
+export const MAX_SNAPSHOTS = 200;
+
 export async function readSnapshot(
   root: string,
   sessionID: string,
@@ -443,6 +522,41 @@ export async function readSnapshot(
   const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
   checkRoot(root, path);
   return readJson<MemorySnapshot | undefined>(path, undefined);
+}
+
+export async function deleteSnapshot(root: string, sessionID: string): Promise<void> {
+  const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
+  checkRoot(root, path);
+  await rm(path, { force: true });
+}
+
+/** Keep the snapshot directory bounded by file count, oldest first. */
+export async function pruneSnapshots(
+  root: string,
+  keep = MAX_SNAPSHOTS,
+): Promise<number> {
+  const dir = memoryPaths(root).snapshots;
+  checkRoot(root, dir);
+  let files: string[];
+  try {
+    files = (await readdir(dir)).filter((file) => file.endsWith(".json"));
+  } catch {
+    return 0;
+  }
+  if (files.length <= keep) return 0;
+  const stats = await Promise.all(
+    files.map(async (file) => {
+      try {
+        return { file, mtime: (await stat(join(dir, file))).mtimeMs };
+      } catch {
+        return { file, mtime: 0 };
+      }
+    }),
+  );
+  stats.sort((a, b) => a.mtime - b.mtime);
+  const remove = stats.slice(0, Math.max(0, stats.length - keep));
+  await Promise.all(remove.map((item) => rm(join(dir, item.file), { force: true })));
+  return remove.length;
 }
 
 export async function writeSnapshot(
@@ -453,6 +567,7 @@ export async function writeSnapshot(
   const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
   checkRoot(root, path);
   await writeJson(root, path, snapshot);
+  await pruneSnapshots(root);
 }
 
 async function writeMemoryUnlocked(

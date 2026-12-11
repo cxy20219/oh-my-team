@@ -23,6 +23,17 @@ import {
   type TeamStatus,
 } from "@oh-my-team/core";
 import { ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
+import {
+  clipText,
+  countCommits,
+  diffstat,
+  recentCommits,
+  TOOL_OUTPUT_MAX_CHARS,
+} from "./bounded-output.js";
+import {
+  readAssistantSnapshot,
+  recordAssistantSnapshot,
+} from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
 import { callerAttachments } from "./attachments.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
@@ -994,22 +1005,11 @@ export async function registerTools(
             live = `error:${String(error).slice(0, 80)}`;
           }
           let commits = "-";
-          let diffstat = "";
+          let stat = "";
           try {
-            const log = await git(root, [
-              "log",
-              "--oneline",
-              `${state.base}..${session.branch}`,
-            ]);
-            commits = log
-              ? `${log.split("\n").length}`
-              : "0";
-            const stat = await git(root, [
-              "diff",
-              "--stat",
-              `${state.base}..${session.branch}`,
-            ]);
-            diffstat = stat;
+            const range = `${state.base}..${session.branch}`;
+            commits = String(await countCommits(root, range));
+            stat = await diffstat(root, range);
           } catch {
             commits = "?";
           }
@@ -1018,11 +1018,17 @@ export async function registerTools(
           );
           details.push(
             `## ${session.role}\nstatus=${session.status} live=${live} branch=${session.branch}\n\n${
-              diffstat ? `\`\`\`\n${diffstat}\n\`\`\`` : "(no diffstat)"
+              stat ? `\`\`\`\n${stat}\n\`\`\`` : "(no diffstat)"
             }`,
           );
         }
-        return { content: `${lines.join("\n")}\n\n${details.join("\n\n")}` };
+        return {
+          content: clipText(
+            `${lines.join("\n")}\n\n${details.join("\n\n")}`,
+            TOOL_OUTPUT_MAX_CHARS,
+            "report truncated",
+          ),
+        };
       },
     });
 
@@ -1050,37 +1056,30 @@ export async function registerTools(
           }
           const info = await ensureProjectSession(ctx, session.sessionID, root);
           const directory = info.location.directory;
-          const messages = await ctx.session.context({ sessionID: session.sessionID });
-          const assistant = [...messages]
-            .reverse()
-            .find((message) => message.type === "assistant");
+          // The context hook records the latest assistant message for each
+          // team session, so the normal collect path avoids re-requesting the
+          // full history. Fall back to context only on a cold cache.
+          let assistant = readAssistantSnapshot(session.sessionID);
+          if (!assistant) {
+            const messages = await ctx.session.context({ sessionID: session.sessionID });
+            recordAssistantSnapshot(session.sessionID, messages);
+            assistant = readAssistantSnapshot(session.sessionID);
+          }
           if (!assistant) {
             sections.push(`## ${session.role}\nno assistant message`);
             continue;
           }
-          const text = assistant.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-          const tools = assistant.content
-            .filter((part) => part.type === "tool")
-            .map((part) => `${part.name}:${part.state.status}`);
-          const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n...[truncated]` : text;
+          const text = assistant.text;
+          const tools = assistant.tools;
+          const clipped = clipText(text, maxChars, "assistant truncated");
           let evidence = "";
           if (existsSync(directory)) {
             try {
-              const log = await git(directory, [
-                "log",
-                "--oneline",
-                `${state.base}..HEAD`,
-              ]);
-              const stat = await git(directory, [
-                "diff",
-                "--stat",
-                `${state.base}..HEAD`,
-              ]);
-              evidence = `\ncommits:\n${log || "(none)"}\ndiffstat:\n${stat || "(none)"}`;
+              const range = `${state.base}..HEAD`;
+              const count = await countCommits(directory, range);
+              const log = await recentCommits(directory, range);
+              const stat = await diffstat(directory, range);
+              evidence = `\ncommits: ${count} total\nrecent:\n${log || "(none)"}\ndiffstat:\n${stat || "(none)"}`;
             } catch {
               evidence = "\ncommits: (unavailable)";
             }
@@ -1089,7 +1088,13 @@ export async function registerTools(
             `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${evidence}\n${clipped || "(no text)"}`,
           );
         }
-        return { content: sections.join("\n\n") };
+        return {
+          content: clipText(
+            sections.join("\n\n"),
+            TOOL_OUTPUT_MAX_CHARS,
+            "collect truncated",
+          ),
+        };
       },
     });
 

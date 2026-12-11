@@ -1,14 +1,17 @@
 import { resolve } from "node:path";
+import { stat } from "node:fs/promises";
 import {
   assertProjectLocal,
   getRoleTemplate,
   nowIso,
+  readTeamState,
   type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
 import {
   ensureDeviceID,
   ensureProjectInfo,
+  projectFile,
   projectRoleAgent,
   upsertProjectRoles,
   type ProjectInfo,
@@ -21,6 +24,38 @@ import { updateTeamState } from "./state-queue.js";
 
 const BOOTSTRAP_EXCLUDED = new Set(["build", "plan", "general"]);
 const locks = new Map<string, Promise<void>>();
+const bootstrapped = new Map<string, string>();
+const MAX_BOOTSTRAP_CACHE = 100;
+
+/** Clear the role-session bootstrap cache after team-init or reload. */
+export function invalidateRoleSessionCache(root?: string): void {
+  if (root === undefined) {
+    bootstrapped.clear();
+    return;
+  }
+  bootstrapped.delete(resolve(root));
+}
+
+async function bootstrapSignature(root: string): Promise<string> {
+  let projectStamp = "missing";
+  try {
+    const info = await stat(projectFile(root));
+    projectStamp = `${info.mtimeMs}:${info.size}`;
+  } catch {
+    // A missing project file invalidates any cached bootstrap.
+  }
+  let bindings = "";
+  try {
+    const state = await readTeamState(root);
+    bindings = state.sessions
+      .map((session) => `${session.role}:${session.sessionID ?? ""}:${session.agent ?? ""}`)
+      .sort()
+      .join("|");
+  } catch {
+    bindings = "no-state";
+  }
+  return `${projectStamp}:${bindings}`;
+}
 
 export interface EnsureRoleSessionsOptions {
   /** Agent of the session that triggered bootstrap. */
@@ -142,7 +177,12 @@ function upsertSession(state: TeamState, entry: TeamSession): void {
   else state.sessions[index] = entry;
 }
 
-async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<void> {
+async function bootstrap(
+  ctx: Ctx,
+  root: string,
+  sessionID?: string,
+  skipAgentSetup = false,
+): Promise<void> {
   const projectRoot = resolve(root);
   const project = await ensureProjectInfo(projectRoot);
   let inheritedModel: SessionInfo["model"] | undefined;
@@ -170,14 +210,21 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
 
   for (const [role, settings] of roles) {
     const title = roleTitle(role, settings.title);
-    const ensured = await ensureRoleAgent(ctx, projectRoot, {
-      role,
-      title,
-      agent: projectRoleAgent(project, projectRoot, role),
-      updateProjectRole: false,
-    });
-    const agent = ensured.agentID;
-    roleUpdates.push({ role, title, agent });
+    let agent: string;
+    if (skipAgentSetup) {
+      // Cached hot path: keep validating sessions, but skip agent RPC,
+      // prompt reads and agent transforms.
+      agent = projectRoleAgent(project, projectRoot, role);
+    } else {
+      const ensured = await ensureRoleAgent(ctx, projectRoot, {
+        role,
+        title,
+        agent: projectRoleAgent(project, projectRoot, role),
+        updateProjectRole: false,
+      });
+      agent = ensured.agentID;
+      roleUpdates.push({ role, title, agent });
+    }
     const bound = state.sessions.find((session) => session.role === role);
     const boundSessionID = bound?.sessionID;
     const info = boundSessionID
@@ -249,7 +296,9 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
   }
 
   // One lock and one write for all role metadata the bootstrap touched.
-  await upsertProjectRoles(projectRoot, roleUpdates);
+  if (roleUpdates.length > 0) {
+    await upsertProjectRoles(projectRoot, roleUpdates);
+  }
 
   if (createdEntries.length === 0 && patches.size === 0 && state.base === project.base && resolve(state.projectRoot) === projectRoot) {
     return;
@@ -304,5 +353,15 @@ export async function ensureRoleSessions(
   const projectRoot = resolve(root);
   const sessionID =
     input && typeof input === "object" ? input.sessionID : undefined;
-  await withProjectLock(projectRoot, () => bootstrap(ctx, projectRoot, sessionID));
+  await withProjectLock(projectRoot, async () => {
+    const signature = await bootstrapSignature(projectRoot);
+    const cached = bootstrapped.get(projectRoot) === signature;
+    await bootstrap(ctx, projectRoot, sessionID, cached);
+    bootstrapped.delete(projectRoot);
+    bootstrapped.set(projectRoot, await bootstrapSignature(projectRoot));
+    if (bootstrapped.size > MAX_BOOTSTRAP_CACHE) {
+      const oldest = bootstrapped.keys().next().value;
+      if (oldest !== undefined) bootstrapped.delete(oldest);
+    }
+  });
 }
