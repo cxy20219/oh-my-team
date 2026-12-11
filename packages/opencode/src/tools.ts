@@ -1347,7 +1347,7 @@ export async function registerTools(
           // Keep an empty placeholder for OpenCode reload: old session events may
           // still point here. team_spawn removes it before creating a real worktree.
           try {
-            mkdirSync(oldDirectory, { recursive: true });
+            mkdirSync(oldDirectory, { recursive: true, mode: 0o700 });
           } catch {
             // best effort
           }

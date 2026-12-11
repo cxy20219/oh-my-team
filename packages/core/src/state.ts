@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   TEAM_STATUSES,
@@ -29,6 +29,21 @@ export function sessionStateFile(projectRoot: string): string {
 
 export function worktreesDir(projectRoot: string): string {
   return join(teamRoot(projectRoot), "worktrees");
+}
+
+/**
+ * Runtime data can contain user facts, paths and session IDs. Create owned
+ * directories as 0700 and correct the mode explicitly instead of trusting the
+ * process umask.
+ */
+export async function ensurePrivateDir(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  await chmod(path, 0o700).catch(() => undefined);
+}
+
+export async function writePrivateFile(path: string, text: string): Promise<void> {
+  await writeFile(path, text, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600).catch(() => undefined);
 }
 
 function isOutside(rel: string): boolean {
@@ -117,9 +132,9 @@ export async function writeTeamState(
   assertProjectLocal(projectRoot, stateFile(projectRoot));
   const next: TeamState = { ...state, updatedAt: nowIso() };
   const path = stateFile(projectRoot);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  await writePrivateFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
   await rename(tmp, path);
   return next;
 }
@@ -250,9 +265,9 @@ export async function publishSessionState(
 ): Promise<string> {
   const path = sessionStateFile(projectRoot);
   assertProjectLocal(projectRoot, path);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, renderSessionState(state), "utf8");
+  await writePrivateFile(tmp, renderSessionState(state));
   await rename(tmp, path);
   return path;
 }

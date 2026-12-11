@@ -1,12 +1,11 @@
 import { existsSync } from "node:fs";
 import {
   appendFile,
-  mkdir,
+  chmod,
   readdir,
   readFile,
   rename,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -23,6 +22,7 @@ import {
   assertProjectLocal,
   createTeamState,
   ensureGitExclude,
+  ensurePrivateDir,
   formatEntry,
   memoryLimit,
   memoryUsage,
@@ -36,6 +36,7 @@ import {
   type MemoryEntry,
   type MemoryOp,
   type MemoryScope,
+  writePrivateFile,
   writeTeamState,
 } from "@oh-my-team/core";
 import { currentBranch } from "./git.js";
@@ -209,9 +210,9 @@ function journalScope(scope: MemoryScope): string {
 
 async function atomicWrite(root: string, path: string, text: string): Promise<void> {
   assertProjectLocal(root, path);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, text, "utf8");
+  await writePrivateFile(tmp, text);
   await rename(tmp, path);
 }
 
@@ -237,8 +238,12 @@ async function appendJournal(
 ): Promise<void> {
   const path = memoryPaths(root).journal;
   checkRoot(root, path);
-  await mkdir(dirname(path), { recursive: true });
-  await appendFile(path, `${JSON.stringify(row)}\n`, "utf8");
+  await ensurePrivateDir(dirname(path));
+  await appendFile(path, `${JSON.stringify(row)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  await chmod(path, 0o600).catch(() => undefined);
 }
 
 export async function readRevisions(
@@ -277,13 +282,16 @@ export async function ensureProjectWorkspace(
     checkRoot(projectRoot, paths.meta);
     checkRoot(projectRoot, paths.archive);
     const created = !existsSync(paths.root);
-    await mkdir(join(paths.root, "memory", "meta", "snapshots"), { recursive: true });
-    await mkdir(paths.archive, { recursive: true });
-    await mkdir(join(paths.meta, "tidy"), { recursive: true });
+    await ensurePrivateDir(paths.root);
+    await ensurePrivateDir(join(paths.root, "memory"));
+    await ensurePrivateDir(paths.meta);
+    await ensurePrivateDir(join(paths.meta, "snapshots"));
+    await ensurePrivateDir(join(paths.meta, "tidy"));
+    await ensurePrivateDir(paths.archive);
     for (const file of [paths.team, paths.journal, paths.queue, paths.reviewed, paths.revisions, paths.tidy]) {
       checkRoot(projectRoot, file);
       if (!existsSync(file)) {
-        await writeFile(
+        await writePrivateFile(
           file,
           file === paths.team
             ? "# Team Memory\n"
@@ -292,7 +300,6 @@ export async function ensureProjectWorkspace(
               : file === paths.queue
                 ? "[]\n"
                 : "{}\n",
-          "utf8",
         );
       }
     }
@@ -329,24 +336,26 @@ export async function ensureAgentWorkspace(
   return lock(ensureLocks, `${projectRoot}:${role}`, async () => {
     const dir = roleDir(projectRoot, role);
     checkRoot(projectRoot, dir);
-    await mkdir(join(dir, "skills"), { recursive: true });
-    await mkdir(join(dir, "archive"), { recursive: true });
+    await ensurePrivateDir(dirname(dir));
+    await ensurePrivateDir(dir);
+    await ensurePrivateDir(join(dir, "skills"));
+    await ensurePrivateDir(join(dir, "archive"));
     for (const [file, content] of [
       [roleBaseFile(projectRoot), defaultBasePrompt()],
       [teamRulesFile(projectRoot), defaultTeamRules()],
     ] as const) {
       checkRoot(projectRoot, file);
-      if (!existsSync(file)) await writeFile(file, content, "utf8");
+      if (!existsSync(file)) await writePrivateFile(file, content);
     }
     const memory = join(dir, "memory.md");
     checkRoot(projectRoot, memory);
     if (!existsSync(memory)) {
-      await writeFile(memory, `# Agent Memory: ${role}\n`, "utf8");
+      await writePrivateFile(memory, `# Agent Memory: ${role}\n`);
     }
     const skills = join(dir, "skills.json");
     checkRoot(projectRoot, skills);
     if (!existsSync(skills)) {
-      await writeFile(skills, `${JSON.stringify({ skills: [] }, null, 2)}\n`, "utf8");
+      await writePrivateFile(skills, `${JSON.stringify({ skills: [] }, null, 2)}\n`);
     }
     const promptFile = rolePromptFile(projectRoot, role);
     const content = prompt?.trim() ? `${prompt.trim()}\n` : defaultRolePrompt(role);
@@ -355,7 +364,7 @@ export async function ensureAgentWorkspace(
         ? await readFile(promptFile, "utf8")
         : undefined;
       if (current !== content) {
-        await writeFile(promptFile, content, "utf8");
+        await writePrivateFile(promptFile, content);
       }
     }
   });
@@ -464,11 +473,11 @@ async function writeMemoryUnlocked(
     };
     const dir = batchDir(projectRoot, scope);
     checkRoot(projectRoot, dir);
-    await mkdir(dir, { recursive: true });
+    await ensurePrivateDir(dir);
     await writeJson(projectRoot, join(dir, `${batchID}.json`), batch);
     const dirArchive = archiveDir(projectRoot, scope);
     checkRoot(projectRoot, dirArchive);
-    await mkdir(dirArchive, { recursive: true });
+    await ensurePrivateDir(dirArchive);
     await appendFile(
       join(dirArchive, `${new Date().toISOString().slice(0, 10)}.jsonl`),
       `${removed

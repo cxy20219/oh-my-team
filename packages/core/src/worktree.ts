@@ -2,7 +2,12 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, appendFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { assertProjectLocal, worktreesDir } from "./state.js";
+import {
+  assertProjectLocal,
+  ensurePrivateDir,
+  teamRoot,
+  worktreesDir,
+} from "./state.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,7 +99,8 @@ export async function createProjectWorktree(input: {
   ) {
     throw new Error(`refusing worktree outside ${worktrees}: ${directory}`);
   }
-  await mkdir(dirname(directory), { recursive: true });
+  await ensurePrivateDir(teamRoot(projectRoot));
+  await ensurePrivateDir(dirname(directory));
   await ensureGitExclude(projectRoot);
 
   const branchExists = await git(projectRoot, [

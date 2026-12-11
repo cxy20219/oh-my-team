@@ -1,5 +1,6 @@
-import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { appendFile, chmod, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { ensurePrivateDir } from "@oh-my-team/core";
 
 /** Rotate the active plugin log once it reaches 1 MiB. */
 export const LOG_MAX_BYTES = 1024 * 1024;
@@ -77,7 +78,7 @@ async function append(
   maxBytes: number,
   maxBackups: number,
 ): Promise<void> {
-  await mkdir(dirname(file), { recursive: true });
+  await ensurePrivateDir(dirname(file));
   let size = 0;
   try {
     size = (await stat(file)).size;
@@ -87,7 +88,8 @@ async function append(
   if (size > 0 && size + Buffer.byteLength(line) > maxBytes) {
     await rotate(file, maxBackups);
   }
-  await appendFile(file, line, "utf8");
+  await appendFile(file, line, { encoding: "utf8", mode: 0o600 });
+  await chmod(file, 0o600).catch(() => undefined);
 }
 
 /**
