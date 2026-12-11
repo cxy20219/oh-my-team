@@ -1,0 +1,267 @@
+import { readFile, rename, rm } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
+import {
+  assertProjectLocal,
+  ensurePrivateDir,
+  nowIso,
+  writePrivateFile,
+} from "@oh-my-team/core";
+import {
+  SKILL_ACTIVE_CHARS,
+  SKILL_ACTIVE_MAX,
+  SKILL_BODY_MAX,
+  SKILLS_FILE_MAX_BYTES,
+  SKILLS_MAX_ENTRIES,
+  ensureAgentWorkspace,
+  roleDir,
+} from "./memory-store.js";
+import {
+  candidateFilePath,
+  learningDeviceID,
+  newBatchID,
+  readCandidate,
+  readSchedule,
+  writeAudit,
+  writeCandidate,
+  type LearningAudit,
+  type LearningCandidate,
+} from "./learning-store.js";
+import { scheduleSnapshot, sha256 } from "./learning-audit.js";
+
+const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export interface PromoteResult {
+  candidate: string;
+  skillID: string;
+  audit: string;
+}
+
+interface SkillIndexEntry {
+  id: string;
+  title?: string;
+  description?: string;
+  path: string;
+  [key: string]: unknown;
+}
+
+async function readText(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeAtomic(root: string, path: string, text: string): Promise<void> {
+  assertProjectLocal(root, path);
+  await ensurePrivateDir(dirname(path));
+  const tmp = `${path}.${nowIso().replace(/[^0-9]/g, "")}.tmp`;
+  try {
+    await writePrivateFile(tmp, text);
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => undefined);
+  }
+}
+
+function relativePath(root: string, path: string): string {
+  return relative(root, path).split(sep).join("/");
+}
+
+function slugify(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+function skillsFilePath(root: string, role: string): string {
+  return join(roleDir(root, role), "skills.json");
+}
+
+function skillBody(candidate: LearningCandidate): string {
+  const body = typeof candidate.body === "string" ? candidate.body.trim() : "";
+  if (!body || Array.from(body).length > SKILL_BODY_MAX) {
+    throw new Error(`candidate ${candidate.id} has no valid skill body`);
+  }
+  return body;
+}
+
+function skillMarkdown(candidate: LearningCandidate, body: string): string {
+  const title = candidate.title?.trim() || candidate.proposedSkillID || candidate.id;
+  const description = candidate.description?.trim() || "";
+  const parts = [`# ${title}`, "", description];
+  if (candidate.trigger?.length) parts.push("", `Trigger: ${candidate.trigger.join(", ")}`);
+  if (candidate.keywords?.length) parts.push(`Keywords: ${candidate.keywords.join(", ")}`);
+  parts.push("", body, "");
+  return parts.join("\n");
+}
+
+function sha(text: string | null): string {
+  return sha256(text ?? "");
+}
+
+async function readSkills(
+  root: string,
+  role: string,
+): Promise<{ path: string; before: string | null; skills: SkillIndexEntry[] }> {
+  const path = skillsFilePath(root, role);
+  assertProjectLocal(root, path);
+  const before = await readText(path);
+  if (!before) return { path, before: null, skills: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(before);
+  } catch {
+    throw new Error(`invalid skills.json for ${role}`);
+  }
+  const values = (parsed as { skills?: unknown })?.skills;
+  const skills = Array.isArray(values)
+    ? values.filter(
+        (item): item is SkillIndexEntry =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as SkillIndexEntry).id === "string" &&
+          typeof (item as SkillIndexEntry).path === "string",
+      )
+    : [];
+  return { path, before, skills };
+}
+
+export async function promoteSkillCandidate(
+  root: string,
+  role: string,
+  id: string,
+): Promise<PromoteResult> {
+  const candidate = await readCandidate(root, role, id);
+  if (!candidate) throw new Error(`learning candidate ${id} not found`);
+  if (candidate.kind !== "skill") {
+    throw new Error(`candidate ${id} is not a skill candidate`);
+  }
+  if (candidate.status !== "draft") {
+    throw new Error(`candidate ${id} is already ${candidate.status}`);
+  }
+  await ensureAgentWorkspace(root, role);
+  const body = skillBody(candidate);
+  const proposed = candidate.proposedSkillID?.trim() || slugify(candidate.title ?? "");
+  if (!SKILL_ID_PATTERN.test(proposed)) {
+    throw new Error(`invalid skill id: ${proposed || "(empty)"}`);
+  }
+  const index = await readSkills(root, role);
+  if (index.skills.length >= SKILLS_MAX_ENTRIES) {
+    throw new Error(`skills.json already has ${index.skills.length} entries`);
+  }
+  if (index.skills.some((skill) => skill.id === proposed)) {
+    throw new Error(`skill ${proposed} is already active`);
+  }
+  if (index.skills.length + 1 > SKILL_ACTIVE_MAX.agent) {
+    throw new Error(`active skill limit reached (${SKILL_ACTIVE_MAX.agent})`);
+  }
+  const title = candidate.title?.trim() || proposed;
+  const description = candidate.description?.trim() || "";
+  const chars =
+    index.skills.reduce(
+      (total, skill) =>
+        total +
+        Array.from(skill.title ?? "").length +
+        Array.from(skill.description ?? "").length,
+      0,
+    ) +
+    Array.from(title).length +
+    Array.from(description).length +
+    Array.from(body).length;
+  if (chars > SKILL_ACTIVE_CHARS.agent) {
+    throw new Error(`active skill character limit reached (${SKILL_ACTIVE_CHARS.agent})`);
+  }
+
+  const skillFile = join(roleDir(root, role), "skills", proposed, "SKILL.md");
+  assertProjectLocal(root, skillFile);
+  const beforeSkill = await readText(skillFile);
+  const afterSkill = skillMarkdown(candidate, body);
+  const nextSkills: SkillIndexEntry[] = [
+    ...index.skills,
+    {
+      id: proposed,
+      title,
+      ...(description ? { description } : {}),
+      path: `skills/${proposed}/SKILL.md`,
+    },
+  ];
+  const afterSkills = `${JSON.stringify({ skills: nextSkills }, null, 2)}\n`;
+  if (Buffer.byteLength(afterSkills) > SKILLS_FILE_MAX_BYTES) {
+    throw new Error(`skills.json would exceed ${SKILLS_FILE_MAX_BYTES} bytes`);
+  }
+
+  await writeAtomic(root, skillFile, afterSkill);
+  await writeAtomic(root, index.path, afterSkills);
+
+  const deviceID = await learningDeviceID(root);
+  const batch = newBatchID(deviceID);
+  const updatedCandidate: LearningCandidate = {
+    ...candidate,
+    status: "promoted",
+    promotedSkillID: proposed,
+    auditBatch: batch,
+    updatedAt: nowIso(),
+  };
+  await writeCandidate(root, role, updatedCandidate);
+
+  const schedule = await readSchedule(root, role);
+  const snapshot = scheduleSnapshot(schedule, deviceID);
+  const audit: LearningAudit = {
+    version: 1,
+    batch,
+    kind: "promote",
+    agent: role,
+    scope: `agent:${role}`,
+    deviceID,
+    trigger: "promote",
+    status: "committed",
+    startedAt: nowIso(),
+    finishedAt: nowIso(),
+    changes: [
+      {
+        path: relativePath(root, skillFile),
+        before: beforeSkill,
+        after: afterSkill,
+        beforeHash: beforeSkill === null ? null : sha(beforeSkill),
+        afterHash: sha(afterSkill),
+      },
+      {
+        path: relativePath(root, index.path),
+        before: index.before,
+        after: afterSkills,
+        beforeHash: index.before === null ? null : sha(index.before),
+        afterHash: sha(afterSkills),
+      },
+    ],
+    schedule: { before: snapshot, after: snapshot },
+    rejected: [],
+    of: candidate.id,
+  };
+  await writeAudit(root, role, audit);
+  return { candidate: candidate.id, skillID: proposed, audit: batch };
+}
+
+export async function rejectLearningCandidate(
+  root: string,
+  role: string,
+  id: string,
+): Promise<LearningCandidate> {
+  const candidate = await readCandidate(root, role, id);
+  if (!candidate) throw new Error(`learning candidate ${id} not found`);
+  if (candidate.status !== "draft") {
+    throw new Error(`candidate ${id} is already ${candidate.status}`);
+  }
+  return writeCandidate(root, role, {
+    ...candidate,
+    status: "rejected",
+    updatedAt: nowIso(),
+  });
+}
+
+export function candidateSkillFile(root: string, role: string, id: string): string {
+  return candidateFilePath(root, role, id);
+}
