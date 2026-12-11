@@ -2,7 +2,7 @@ import type { TeamSession } from "@oh-my-team/core";
 import { log } from "./logger.js";
 
 /** Completion events inside this window are merged into one Chief prompt. */
-export const WAKE_WINDOW_MS = 2_000;
+export const WAKE_WINDOW_MS = 15_000;
 
 /** Keep the notification short; the full state is already injected. */
 export const WAKE_BLOCKER_MAX = 240;

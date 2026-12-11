@@ -165,7 +165,7 @@ afterEach(async () => {
 
 describe("batch D verification: wake-on-done", () => {
   it("sends one queued wake to the manager for execution.succeeded and dedupes repeats", async () => {
-    expect(WAKE_WINDOW_MS).toBe(2_000);
+    expect(WAKE_WINDOW_MS).toBe(15_000);
     const project = await root();
     await stateWith(project, [session("backend", "ses_backend")], "ses_chief");
     const run = harness(project);
