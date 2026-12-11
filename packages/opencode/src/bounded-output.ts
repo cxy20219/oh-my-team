@@ -6,6 +6,34 @@ export const GIT_LOG_MAX_LINES = 20;
 export const GIT_STAT_MAX_LINES = 100;
 export const GIT_STAT_MAX_BYTES = 8_000;
 export const GIT_EVIDENCE_TTL_MS = 5_000;
+/** Maximum concurrent git subprocesses for evidence gathering. */
+export const GIT_EVIDENCE_CONCURRENCY = 4;
+
+let activeGit = 0;
+const gitWaiters: Array<() => void> = [];
+
+async function acquireGitSlot(): Promise<void> {
+  if (activeGit < GIT_EVIDENCE_CONCURRENCY) {
+    activeGit += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => gitWaiters.push(resolve));
+}
+
+function releaseGitSlot(): void {
+  const next = gitWaiters.shift();
+  if (next) next();
+  else activeGit = Math.max(0, activeGit - 1);
+}
+
+async function gitLimited(directory: string, args: string[]): Promise<string> {
+  await acquireGitSlot();
+  try {
+    return await git(directory, args);
+  } finally {
+    releaseGitSlot();
+  }
+}
 
 export interface GitEvidence {
   commits: number;
@@ -34,7 +62,7 @@ export function clearGitEvidenceCache(): void {
 
 async function headOf(directory: string): Promise<string | undefined> {
   try {
-    return await git(directory, ["rev-parse", "HEAD"]);
+    return await gitLimited(directory, ["rev-parse", "HEAD"]);
   } catch {
     return undefined;
   }
@@ -120,7 +148,7 @@ export async function recentCommits(
   directory: string,
   range: string,
 ): Promise<string> {
-  const text = await git(directory, [
+  const text = await gitLimited(directory, [
     "log",
     "--oneline",
     "-n",
@@ -134,7 +162,7 @@ export async function diffstat(
   directory: string,
   range: string,
 ): Promise<string> {
-  const text = await git(directory, [
+  const text = await gitLimited(directory, [
     "diff",
     "--stat",
     "--stat-count",
@@ -148,7 +176,7 @@ export async function countCommits(
   directory: string,
   range: string,
 ): Promise<number> {
-  const value = await git(directory, ["rev-list", "--count", range]);
+  const value = await gitLimited(directory, ["rev-list", "--count", range]);
   const count = Number.parseInt(value, 10);
   if (!Number.isFinite(count)) throw new Error(`invalid commit count: ${value}`);
   return count;

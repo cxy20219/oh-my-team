@@ -2,7 +2,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clearGitEvidenceCache, gitEvidence } from "../src/bounded-output.js";
+import {
+  clearGitEvidenceCache,
+  gitEvidence,
+  GIT_EVIDENCE_CONCURRENCY,
+} from "../src/bounded-output.js";
 
 const roots: string[] = [];
 const originalPath = process.env.PATH;
@@ -94,6 +98,53 @@ esac
     await writeFile(join(project, "head.txt"), "bbbb\n");
     await writeFile(join(project, "count.txt"), "4\n");
     expect((await gitEvidence(project, "main..HEAD", { includeLog: true })).commits).toBe(4);
+  });
+
+  it("limits concurrent git subprocesses while keeping results ordered", async () => {
+    const project = await root();
+    const bin = join(project, "fake-bin");
+    const running = join(project, "fake-running");
+    const maxima = join(project, "max.txt");
+    await mkdir(bin, { recursive: true });
+    await mkdir(running, { recursive: true });
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
+touch "${running}/$$"
+count=$(ls "${running}" | wc -l | tr -d ' ')
+echo "$count" >> "${maxima}"
+sleep 0.02
+case "$*" in
+  *"rev-parse HEAD"*) echo "0123456789abcdef";;
+  *"rev-list --count"*) echo 3;;
+  *"log --oneline"*) echo "abc1234 test commit";;
+  *"diff --stat"*) echo "file.txt | 1 +";;
+  *) exit 0;;
+esac
+rm -f "${running}/$$"
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}:${originalPath}`;
+    const dirs = await Promise.all(
+      Array.from({ length: 10 }, async (_, index) => {
+        const dir = join(project, `dir-${index}`);
+        await mkdir(dir, { recursive: true });
+        return dir;
+      }),
+    );
+
+    const results = await Promise.all(
+      dirs.map((dir) => gitEvidence(dir, "main..HEAD", { includeLog: true })),
+    );
+    expect(results.every((result) => result.commits === 3)).toBe(true);
+    const observed = (await readFile(maxima, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => Number.parseInt(line, 10))
+      .filter(Number.isFinite);
+    expect(Math.max(...observed)).toBeLessThanOrEqual(GIT_EVIDENCE_CONCURRENCY);
+    expect(Math.max(...observed)).toBeGreaterThan(1);
   });
 
   it("falls back to uncached evidence when the HEAD lookup fails", async () => {
