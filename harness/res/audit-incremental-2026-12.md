@@ -4,7 +4,7 @@
 - 审查基线：master `5c4681c`（`fix: keep legacy chief alias working for derived chief ids`）
 - 审查分支：`team/audit-incremental`
 - 审查日期：2026-12-11
-- 范围：`packages/core/src/**`、`packages/opencode/src/**`、`docs/plans/self-improve-v1.md`、`harness/res/audit-*.md`、`harness/exp/team-tool-trust-boundaries.md`、测试与安装脚本
+- 范围：`packages/core/src/**`、`packages/opencode/src/**`、`docs/plans/self-improve-v1.md`、`harness/res/audit-stability-2026-12.md`、`harness/res/audit-security-performance-2026-12.md`、`harness/exp/team-tool-trust-boundaries.md`、测试与安装脚本
 - 方式：只读审查 + 临时项目 POC + 组件基准；未修改产品代码/测试，仅新增本报告
 
 ## 结论摘要
