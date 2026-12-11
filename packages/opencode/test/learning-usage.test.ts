@@ -1,8 +1,17 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { appendUsage, readUsage, recordSkillOutcome } from "../src/learning-usage.js";
+import {
+  appendUsage,
+  clearUsageRotationCache,
+  readUsage,
+  recordSkillOutcome,
+  usageArchiveDir,
+  usagePath,
+  USAGE_MAX_BYTES,
+  USAGE_MAX_LINES,
+} from "../src/learning-usage.js";
 
 const roots: string[] = [];
 
@@ -13,6 +22,7 @@ async function root(): Promise<string> {
 }
 
 afterEach(async () => {
+  clearUsageRotationCache();
   await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
 });
 
@@ -94,5 +104,73 @@ describe("learning usage ledger (P2)", () => {
     expect((await readUsage(project, "backend")).map((event) => event.event)).toContain(
       "helpful",
     );
+  });
+
+  it("rotates usage at the line limit, keeps the archive and reads only the current file", async () => {
+    const project = await root();
+    const path = usagePath(project, "backend");
+    await mkdir(dirname(path), { recursive: true });
+    const old = Array.from({ length: USAGE_MAX_LINES }, (_, index) =>
+      JSON.stringify({
+        version: 1,
+        at: "2026-12-11T00:00:00.000Z",
+        role: "backend",
+        kind: "skill",
+        id: `old-${index}`,
+        event: "read",
+      }),
+    ).join("\n");
+    await writeFile(path, `${old}\n`);
+
+    await appendUsage(project, "backend", {
+      kind: "skill",
+      id: "new-skill",
+      event: "success",
+    });
+
+    const archive = await readdir(usageArchiveDir(project, "backend"));
+    expect(archive).toHaveLength(1);
+    expect(archive[0]).toMatch(/^usage-.*\.jsonl$/);
+    const archived = await readFile(
+      join(usageArchiveDir(project, "backend"), archive[0]!),
+      "utf8",
+    );
+    expect(archived.trim().split("\n")).toHaveLength(USAGE_MAX_LINES);
+    expect(await readUsage(project, "backend")).toMatchObject([
+      { id: "new-skill", event: "success" },
+    ]);
+  });
+
+  it("rotates usage when the current file would exceed the byte limit", async () => {
+    const project = await root();
+    const path = usagePath(project, "backend");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "x".repeat(USAGE_MAX_BYTES - 10));
+    await appendUsage(project, "backend", {
+      kind: "skill",
+      id: "after-rotation",
+      event: "read",
+    });
+    expect(await readdir(usageArchiveDir(project, "backend"))).toHaveLength(1);
+    expect(await readUsage(project, "backend")).toMatchObject([
+      { id: "after-rotation" },
+    ]);
+  });
+
+  it("serializes concurrent appends without losing lines", async () => {
+    const project = await root();
+    await Promise.all(
+      Array.from({ length: 25 }, (_, index) =>
+        appendUsage(project, "backend", {
+          kind: "skill",
+          id: `skill-${index}`,
+          event: "read",
+          sessionID: "ses_concurrent",
+        }),
+      ),
+    );
+    const events = await readUsage(project, "backend");
+    expect(events).toHaveLength(25);
+    expect(new Set(events.map((event) => event.id)).size).toBe(25);
   });
 });

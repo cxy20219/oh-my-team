@@ -1,7 +1,10 @@
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ensurePrivateDir, nowIso } from "@oh-my-team/core";
 import { listSkills } from "./memory-store.js";
+
+export const USAGE_MAX_LINES = 5_000;
+export const USAGE_MAX_BYTES = 1024 * 1024;
 
 export interface LearningUsageEvent {
   version: 1;
@@ -17,20 +20,107 @@ export function usagePath(root: string, role: string): string {
   return join(root, ".oh-my-team", "agents", role, "learning", "usage.jsonl");
 }
 
+export function usageArchiveDir(root: string, role: string): string {
+  return join(root, ".oh-my-team", "agents", role, "learning", "usage-archive");
+}
+
+const appendLocks = new Map<string, Promise<void>>();
+const lineCounts = new Map<
+  string,
+  { size: number; mtimeMs: number; lines: number }
+>();
+
+async function withUsageLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = appendLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  appendLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (appendLocks.get(key) === tail) appendLocks.delete(key);
+  }
+}
+
+async function countLines(path: string): Promise<number> {
+  const text = await readFile(path, "utf8");
+  return text.split("\n").filter((line) => line.trim()).length;
+}
+
+async function rotateUsage(root: string, role: string, path: string): Promise<void> {
+  const dir = usageArchiveDir(root, role);
+  await ensurePrivateDir(dir);
+  const stamp = nowIso().replace(/[:.]/g, "-");
+  const suffix = Math.random().toString(16).slice(2, 6);
+  const target = join(dir, `usage-${stamp}-${suffix}.jsonl`);
+  await rename(path, target);
+  lineCounts.delete(path);
+}
+
+async function rotateIfNeeded(
+  root: string,
+  role: string,
+  path: string,
+  nextBytes: number,
+): Promise<{ rotated: boolean; previousLines: number }> {
+  let info;
+  try {
+    info = await stat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    lineCounts.delete(path);
+    return { rotated: false, previousLines: 0 };
+  }
+  let counter = lineCounts.get(path);
+  if (!counter || counter.size !== info.size || counter.mtimeMs !== info.mtimeMs) {
+    counter = {
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      lines: await countLines(path),
+    };
+    lineCounts.set(path, counter);
+  }
+  if (counter.lines >= USAGE_MAX_LINES || counter.size + nextBytes > USAGE_MAX_BYTES) {
+    await rotateUsage(root, role, path);
+    return { rotated: true, previousLines: 0 };
+  }
+  return { rotated: false, previousLines: counter.lines };
+}
+
+/** Test/diagnostic helper: reset in-memory rotation bookkeeping. */
+export function clearUsageRotationCache(): void {
+  appendLocks.clear();
+  lineCounts.clear();
+}
+
 export async function appendUsage(
   root: string,
   role: string,
   event: Omit<LearningUsageEvent, "version" | "at" | "role">,
 ): Promise<void> {
   const path = usagePath(root, role);
-  await ensurePrivateDir(dirname(path));
   const line: LearningUsageEvent = {
     version: 1,
     at: nowIso(),
     role,
     ...event,
   };
-  await appendFile(path, `${JSON.stringify(line)}\n`, "utf8");
+  const text = `${JSON.stringify(line)}\n`;
+  const bytes = Buffer.byteLength(text);
+  await withUsageLock(path, async () => {
+    await ensurePrivateDir(dirname(path));
+    const rotation = await rotateIfNeeded(root, role, path, bytes);
+    await appendFile(path, text, { encoding: "utf8", mode: 0o600 });
+    const info = await stat(path);
+    lineCounts.set(path, {
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      lines: rotation.previousLines + 1,
+    });
+  });
 }
 
 /**
