@@ -210,11 +210,16 @@ async function auditChangePaths(
     throw new Error(`audit agent ${audit.agent} does not match role ${role}`);
   }
   const paths: string[] = [];
+  const teamMemory = memoryPaths(root).team;
   for (const change of audit.changes) {
     if (!change || typeof change !== "object") {
       throw new Error("invalid audit change entry");
     }
-    paths.push(await auditChangePath(root, role, audit.kind, change.path));
+    const path = await auditChangePath(root, role, audit.kind, change.path);
+    if (path === teamMemory && (audit.scope !== "team" || role !== "chief")) {
+      throw new Error("team memory audit changes require Chief team scope");
+    }
+    paths.push(path);
   }
   return paths;
 }

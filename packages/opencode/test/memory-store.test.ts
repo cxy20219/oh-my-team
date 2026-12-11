@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -196,19 +197,104 @@ describe("memory store", () => {
     },
   );
 
-  it("recovers an interrupted memory write", async () => {
+  it("recovers an interrupted memory write with a validated pending record", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const paths = memoryPaths(project);
     const target = join(project, ".oh-my-team", "agents", "backend", "memory.md");
     await ensureAgentWorkspace(project, "backend");
+    const before = "# Agent Memory: backend\n";
+    const after = "# Agent Memory: backend\n\n- recovered [id: r1]\n";
+    await writeFile(target, before);
+    const hash = (value: string) =>
+      `sha256:${createHash("sha256").update(value).digest("hex")}`;
     await writeFile(
       paths.pending,
-      JSON.stringify({ path: target, after: "# Agent Memory: backend\n\n- recovered [id: r1]\n" }),
+      JSON.stringify({
+        path: target,
+        scope: "agent:backend",
+        before,
+        after,
+        beforeHash: hash(before),
+        afterHash: hash(after),
+        size: Buffer.byteLength(after),
+      }),
     );
     await recoverPending(project);
     expect(await readFile(target, "utf8")).toContain("recovered");
     await expect(readFile(paths.pending, "utf8")).rejects.toThrow();
+  });
+
+  it("rejects forged pending paths, relative paths and invalid scopes", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const paths = memoryPaths(project);
+    const target = join(project, ".oh-my-team", "agents", "backend", "memory.md");
+    await ensureAgentWorkspace(project, "backend");
+    const before = "# Agent Memory: backend\n";
+    const after = "# Agent Security Test\n";
+    await writeFile(target, before);
+    const hash = (value: string) =>
+      `sha256:${createHash("sha256").update(value).digest("hex")}`;
+
+    const readme = join(project, "README.md");
+    const source = join(project, "src", "index.ts");
+    await mkdir(join(project, "src"), { recursive: true });
+    const cases = [
+      { pendingPath: readme, file: readme, scope: "agent:backend" },
+      { pendingPath: source, file: source, scope: "agent:backend" },
+      { pendingPath: join(project, ".oh-my-team", "project.json"), file: join(project, ".oh-my-team", "project.json"), scope: "agent:backend" },
+      { pendingPath: join(project, ".oh-my-team", "state.json"), file: join(project, ".oh-my-team", "state.json"), scope: "agent:backend" },
+      { pendingPath: "README.md", file: readme, scope: "agent:backend" },
+      { pendingPath: target, file: target, scope: "agent:../outside" },
+      { pendingPath: target, file: target, scope: "agent:" },
+    ];
+    for (const record of cases) {
+      await writeFile(record.file, "# Original\n");
+      await writeFile(
+        paths.pending,
+        JSON.stringify({
+          path: record.pendingPath,
+          scope: record.scope,
+          before,
+          after,
+          beforeHash: hash(before),
+          afterHash: hash(after),
+          size: Buffer.byteLength(after),
+        }),
+      );
+      await recoverPending(project);
+      expect(await readFile(record.file, "utf8")).toBe("# Original\n");
+      await expect(readFile(paths.pending, "utf8")).rejects.toThrow();
+    }
+  });
+
+  it("rejects symlinked pending targets without writing outside", async () => {
+    const project = await root();
+    const outside = await root();
+    await ensureProjectWorkspace(project, "main");
+    await ensureAgentWorkspace(project, "backend");
+    const target = join(project, ".oh-my-team", "agents", "backend", "memory.md");
+    const outsideFile = join(outside, "memory.md");
+    await writeFile(outsideFile, "# Outside\n");
+    await rm(target, { force: true });
+    await symlink(outsideFile, target);
+    const after = "# Pwned\n";
+    await writeFile(
+      memoryPaths(project).pending,
+      JSON.stringify({
+        path: target,
+        scope: "agent:backend",
+        before: "# Outside\n",
+        after,
+        beforeHash: `sha256:${createHash("sha256").update("# Outside\n").digest("hex")}`,
+        afterHash: `sha256:${createHash("sha256").update(after).digest("hex")}`,
+        size: Buffer.byteLength(after),
+      }),
+    );
+    await recoverPending(project);
+    expect(await readFile(outsideFile, "utf8")).toBe("# Outside\n");
+    await expect(readFile(memoryPaths(project).pending, "utf8")).rejects.toThrow();
   });
 
   it("undoes a tidy batch when the file still matches", async () => {

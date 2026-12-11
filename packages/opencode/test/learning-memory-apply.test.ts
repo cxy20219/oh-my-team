@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -177,7 +177,7 @@ describe("learning.memory apply", () => {
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_chief", agent: chief },
       ),
-    ).rejects.toThrow(/unknown target role/);
+    ).rejects.toThrow(/invalid memory candidate scope|unknown target role/);
     expect(await readEntries(projectRoot, { kind: "agent", role: "backend" })).toEqual(before);
     expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("draft");
   });
@@ -232,18 +232,18 @@ describe("learning.memory apply", () => {
     expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("draft");
   });
 
-  it("applies team-scope candidates to team memory", async () => {
+  it("applies a Chief team-scope candidate with the strict source check", async () => {
     const projectRoot = await project();
     const run = harness(projectRoot);
     await registerLearningTools(run.ctx, chief);
     const candidate = memoryCandidate(
       "cand-eeeeeeeeeeee",
       [{ op: "add", text: "Team-wide durable fact.", source: "learning", evidence: [], confidence: 0.8 }],
-      { scope: "team" },
+      { scope: "team", role: "chief" },
     );
-    await writeCandidate(projectRoot, "backend", candidate);
+    await writeCandidate(projectRoot, "chief", candidate);
     const result = await run.tools.get("apply").execute(
-      { id: candidate.id, role: "backend" },
+      { id: candidate.id, role: "chief" },
       { sessionID: "ses_chief", agent: chief },
     );
     expect(result.content).toContain("scope=team");
@@ -252,6 +252,96 @@ describe("learning.memory apply", () => {
         (entry) => entry.text === "Team-wide durable fact.",
       ),
     ).toBe(true);
-    expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("promoted");
+    expect((await readCandidate(projectRoot, "chief", candidate.id))?.status).toBe("promoted");
+  });
+
+  it("rejects traversal or mismatched candidate scopes", async () => {
+    const projectRoot = await project();
+    const run = harness(projectRoot);
+    await registerLearningTools(run.ctx, chief);
+    const cases = [
+      memoryCandidate(
+        "cand-111111111111",
+        [{ op: "add", text: "Traversal fact.", source: "learning", evidence: [], confidence: 0.8 }],
+        { scope: "agent:../../src", role: "backend" },
+      ),
+      memoryCandidate(
+        "cand-222222222222",
+        [{ op: "add", text: "Mismatch fact.", source: "learning", evidence: [], confidence: 0.8 }],
+        { scope: "agent:frontend", role: "backend" },
+      ),
+      memoryCandidate(
+        "cand-333333333333",
+        [{ op: "add", text: "Team source fact.", source: "learning", evidence: [], confidence: 0.8 }],
+        { scope: "team", role: "backend" },
+      ),
+    ];
+    for (const candidate of cases) {
+      await writeCandidate(projectRoot, "backend", candidate);
+      await expect(
+        run.tools.get("apply").execute(
+          { id: candidate.id, role: "backend" },
+          { sessionID: "ses_chief", agent: chief },
+        ),
+      ).rejects.toThrow(/scope|Chief/);
+      expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("draft");
+    }
+  });
+
+  it("rejects worker team undo and reconcile", async () => {
+    const projectRoot = await project();
+    const before = "# Team Memory\n";
+    await writeTeamState(projectRoot, createTeamState(projectRoot, "main"));
+    await writeCandidate(
+      projectRoot,
+      "backend",
+      memoryCandidate("cand-444444444444", [
+        { op: "add", text: "Team fact.", source: "learning", evidence: [], confidence: 0.8 },
+      ]),
+    );
+    const { writeAudit } = await import("../src/learning-store.js");
+    const audit = {
+      version: 1 as const,
+      batch: "learn-20261211T000000Z-test-ffff",
+      kind: "review" as const,
+      agent: "backend",
+      scope: "team" as const,
+      deviceID: "dev-test",
+      trigger: "manual" as const,
+      status: "committed" as const,
+      startedAt: new Date().toISOString(),
+      changes: [
+        {
+          path: ".oh-my-team/memory/team.md",
+          before: "pwned\n",
+          after: before,
+          beforeHash: "sha256:test",
+          afterHash: "sha256:test",
+        },
+      ],
+      schedule: { before: {}, after: {} },
+      rejected: [],
+    };
+    await writeAudit(projectRoot, "backend", audit);
+    const { undoBatch } = await import("../src/learning-audit.js");
+    await expect(
+      undoBatch(projectRoot, "backend", audit.batch, "dev-test"),
+    ).rejects.toThrow(/team memory|Chief/);
+    expect(await readFile(join(projectRoot, ".oh-my-team", "memory", "team.md"), "utf8")).toBe(
+      before,
+    );
+
+    const prepared = {
+      ...audit,
+      batch: "learn-20261211T000001Z-test-gggg",
+      status: "prepared" as const,
+    };
+    await writeAudit(projectRoot, "backend", prepared);
+    const { reconcileAudits } = await import("../src/learning-audit.js");
+    const reconciled = await reconcileAudits(projectRoot, "backend");
+    expect(reconciled.invalid).toBe(1);
+    expect(await readFile(join(projectRoot, ".oh-my-team", "memory", "team.md"), "utf8")).toBe(
+      before,
+    );
   });
 });

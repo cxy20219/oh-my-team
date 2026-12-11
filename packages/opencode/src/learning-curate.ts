@@ -2,6 +2,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, rename } from "node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertProjectLocal, ensurePrivateDir, writePrivateFile } from "@oh-my-team/core";
 import { listSkills, roleDir, type SkillInfo } from "./memory-store.js";
+import { assertNoSymlinkPath } from "./skill-files.js";
 import { readUsage } from "./learning-usage.js";
 import { log } from "./logger.js";
 
@@ -37,8 +38,20 @@ async function roles(root: string): Promise<string[]> {
   }
 }
 
+async function safeLearningPath(root: string, path: string): Promise<boolean> {
+  try {
+    assertProjectLocal(root, path);
+    await assertNoSymlinkPath(root, path);
+    return true;
+  } catch (error) {
+    log(root, "WARN", "curator path rejected", { path }, error);
+    return false;
+  }
+}
+
 async function existingRegressions(root: string, role: string): Promise<Set<string>> {
   const path = join(root, ".oh-my-team", "agents", role, "learning", "regression.jsonl");
+  if (!(await safeLearningPath(root, path))) return new Set();
   try {
     const text = await readFile(path, "utf8");
     return new Set(
@@ -304,20 +317,23 @@ export async function curateLearning(
       if (item.failure >= 2 || item.harmful >= 1) {
         regressions.push({ role, id, failure: item.failure, harmful: item.harmful });
         if (!dryRun && !seenRegression.has(id)) {
-          await appendFile(
-            join(root, ".oh-my-team", "agents", role, "learning", "regression.jsonl"),
-            JSON.stringify({
-              version: 1,
-              at: new Date(now).toISOString(),
-              role,
-              id,
-              failure: item.failure,
-              harmful: item.harmful,
-              action: "needs-regression",
-              test: `packages/opencode/test/regressions/${role}-${id}.test.ts`,
-            }) + "\n",
-          );
-          seenRegression.add(id);
+          const regressionPath = join(root, ".oh-my-team", "agents", role, "learning", "regression.jsonl");
+          if (await safeLearningPath(root, regressionPath)) {
+            await appendFile(
+              regressionPath,
+              JSON.stringify({
+                version: 1,
+                at: new Date(now).toISOString(),
+                role,
+                id,
+                failure: item.failure,
+                harmful: item.harmful,
+                action: "needs-regression",
+                test: `packages/opencode/test/regressions/${role}-${id}.test.ts`,
+              }) + "\n",
+            );
+            seenRegression.add(id);
+          }
         }
       }
       if (!stale && !failing && !harmful) {
@@ -346,10 +362,13 @@ export async function curateLearning(
         continue;
       }
       archived.push({ role, id, reason });
-      await appendFile(
-        join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl"),
-        JSON.stringify({ version: 1, at: new Date(now).toISOString(), role, id, action: "archive", reason }) + "\n",
-      );
+      const curatorLog = join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl");
+      if (await safeLearningPath(root, curatorLog)) {
+        await appendFile(
+          curatorLog,
+          JSON.stringify({ version: 1, at: new Date(now).toISOString(), role, id, action: "archive", reason }) + "\n",
+        );
+      }
     }
 
     if (!dryRun && keep.length !== raw.skills.length) {
@@ -369,6 +388,7 @@ export async function curateLearning(
  */
 export async function maybeRunWeeklyCurator(root: string, now = Date.now()): Promise<boolean> {
   const path = join(root, ".oh-my-team", "runtime", "curator.json");
+  if (!(await safeLearningPath(root, path))) return false;
   let lastRunAt: string | null = null;
   try {
     const value = JSON.parse(await readFile(path, "utf8")) as { lastRunAt?: unknown };
@@ -377,8 +397,9 @@ export async function maybeRunWeeklyCurator(root: string, now = Date.now()): Pro
     lastRunAt = null;
   }
   if (!lastRunAt) {
-    await mkdir(join(root, ".oh-my-team", "runtime"), { recursive: true });
+    if (!(await safeLearningPath(root, path))) return false;
     await ensurePrivateDir(dirname(path));
+    await assertNoSymlinkPath(root, path);
     await writePrivateFile(
       path,
       JSON.stringify({ version: 1, lastRunAt: new Date(now).toISOString() }, null, 2) + "\n",
@@ -387,7 +408,9 @@ export async function maybeRunWeeklyCurator(root: string, now = Date.now()): Pro
   }
   if (now - Date.parse(lastRunAt) < WEEK) return false;
   const result = await curateLearning(root, now);
+  if (!(await safeLearningPath(root, path))) return false;
   await ensurePrivateDir(dirname(path));
+  await assertNoSymlinkPath(root, path);
   await writePrivateFile(
     path,
     JSON.stringify(

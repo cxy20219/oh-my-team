@@ -496,9 +496,9 @@ describe("learning audit", () => {
     await writeFile(teamPath, before, "utf8");
     const value = candidate("cand-000000000011");
 
-    const committed = await commitReview(project, "backend", {
+    const committed = await commitReview(project, "chief", {
       batch: batch(),
-      agent: "backend",
+      agent: "chief",
       scope: "team",
       deviceID: "dev-test",
       trigger: "manual",
@@ -513,7 +513,7 @@ describe("learning audit", () => {
       committed.audit.changes.some((change) => change.path === ".oh-my-team/memory/team.md"),
     ).toBe(true);
 
-    await undoBatch(project, "backend", committed.audit.batch, "dev-test");
+    await undoBatch(project, "chief", committed.audit.batch, "dev-test");
     expect(await readFile(teamPath, "utf8")).toBe(before);
   });
 
