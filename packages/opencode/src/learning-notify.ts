@@ -106,7 +106,8 @@ function sanitiseState(value: unknown): LearningNotifyState {
       typeof item.attempts !== "number" ||
       !Number.isFinite(item.attempts) ||
       item.attempts < 0 ||
-      typeof item.nextAt !== "string"
+      typeof item.nextAt !== "string" ||
+      !Number.isFinite(Date.parse(item.nextAt))
     ) {
       continue;
     }
@@ -157,6 +158,7 @@ export class LearningNotifier {
   private readonly windowMs: number;
   private readonly retryBaseMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private flushing = false;
 
@@ -213,7 +215,10 @@ export class LearningNotifier {
           (entry) => Date.parse(entry.nextAt) <= now,
         );
       });
-      if (due.length === 0) return;
+      if (due.length === 0) {
+        await this.armRetryFromState();
+        return;
+      }
       try {
         await this.ctx.session.prompt({
           sessionID: manager,
@@ -222,7 +227,8 @@ export class LearningNotifier {
           metadata: { "oh-my-team": { learning: true } },
         });
       } catch (error) {
-        await this.markFailed(due, error);
+        const nextAt = await this.markFailed(due, error);
+        this.scheduleRetry(nextAt);
         return;
       }
       await withMemoryProjectLock(this.root, async () => {
@@ -237,6 +243,7 @@ export class LearningNotifier {
           pending,
         });
       });
+      await this.armRetryFromState();
     } finally {
       this.flushing = false;
     }
@@ -245,7 +252,7 @@ export class LearningNotifier {
   private async markFailed(
     entries: LearningPendingNotice[],
     error: unknown,
-  ): Promise<void> {
+  ): Promise<number | undefined> {
     const message = String(error).slice(0, ERROR_MAX);
     log(
       this.root,
@@ -254,7 +261,7 @@ export class LearningNotifier {
       { candidates: entries.map((entry) => entry.id) },
       error,
     );
-    await withMemoryProjectLock(this.root, async () => {
+    return withMemoryProjectLock(this.root, async () => {
       const state = await readLearningNotifyState(this.root);
       const pending = { ...state.pending };
       const now = Date.now();
@@ -276,6 +283,11 @@ export class LearningNotifier {
         };
       }
       await writeLearningNotifyState(this.root, { version: 1, sent: state.sent, pending });
+      const times = Object.values(pending)
+        .filter((entry) => entry.attempts > 0)
+        .map((entry) => Date.parse(entry.nextAt))
+        .filter((time) => Number.isFinite(time));
+      return times.length > 0 ? Math.min(...times) : undefined;
     });
   }
 
@@ -285,6 +297,45 @@ export class LearningNotifier {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer === undefined) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+
+  private scheduleRetry(at: number | undefined): void {
+    if (this.disposed) return;
+    this.clearRetryTimer();
+    if (at === undefined) return;
+    const timer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.flush().catch((error) => {
+        log(this.root, "ERROR", "learning notification retry failed", undefined, error);
+      });
+    }, Math.max(0, at - Date.now())) as ReturnType<typeof setTimeout> & {
+      unref?: () => void;
+    };
+    timer.unref?.();
+    this.retryTimer = timer;
+  }
+
+  private async armRetryFromState(): Promise<void> {
+    if (this.disposed) return;
+    const at = await withMemoryProjectLock(this.root, async () => {
+      const state = await readLearningNotifyState(this.root);
+      const times = Object.values(state.pending)
+        .filter((entry) => entry.attempts > 0)
+        .map((entry) => Date.parse(entry.nextAt))
+        .filter((time) => Number.isFinite(time));
+      return times.length > 0 ? Math.min(...times) : undefined;
+    });
+    this.scheduleRetry(at);
   }
 
   private schedule(): void {
