@@ -162,7 +162,7 @@ helpful/harmful 由 Chief 在验收时记录一次，不额外调模型。项目
 |---|---|---|
 | P0 清理与脚本化 | 完成 | `4a8545a`；audit 0 死链、validate 0 error、lint 通过 |
 | P1 统一复盘 | 完成 | step1 `a127417`、step2 `de63e8e`、step3a `8a15c94`、step3b `0f7077a`；L1 0 模型、L2 每日一次、promote/reject |
-| P2 计分淘汰 | 完成 | usage 记录 read/promote/success/failure/helpful/harmful；Chief 标记 done 自动记录 helpful（仅本任务读过的技能）；curator 按 stale/failure-rate/harmful 归档；重复失败/有害写入 regression.jsonl，lint 要求对应 `packages/opencode/test/regressions/<role>-<id>.test.ts`；闲置 >30 天冻结 |
+| P2 计分淘汰 | 完成 | usage 记录 read/promote/success/failure/helpful/harmful；mark done 自动 helpful，`team_verify` 失败与 mark blocked 自动 harmful（均仅本任务读过的技能）；curator 按 stale/failure-rate/harmful 归档；重复失败/有害写入 regression.jsonl，lint 要求对应 `packages/opencode/test/regressions/<role>-<id>.test.ts`；闲置 >30 天冻结 |
 | P3 跨设备初始化 | 完成 | `524b43e`；`/team-init` 显式创建/绑定角色会话 |
 | P4 移除 harness-evolver | 完成 | harness 目录已删、根 AGENTS.md 已删、CI/脚本兜底 |
 | 验证 | 完成 | typecheck + test 273 全绿；lint/audit/validate 通过 |

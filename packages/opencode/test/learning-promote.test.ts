@@ -156,6 +156,31 @@ describe("learning promote/reject (P1)", () => {
     ).toBe(true);
   });
 
+  it("records harmful automatically when the Chief blocks a role", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-dddddddddddd", "auto-harmful");
+    await writeCandidate(project, "backend", draft);
+    await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    await appendUsage(project, "backend", {
+      kind: "skill",
+      id: "auto-harmful",
+      event: "read",
+      sessionID: "ses_backend",
+    });
+    await registerTools(fakeCtx(project, tools), "team-fake-chief");
+    await tools.get("mark").execute(
+      { role: "backend", status: "blocked" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    const usage = await readUsage(project, "backend");
+    expect(
+      usage.some((event) => event.id === "auto-harmful" && event.event === "harmful"),
+    ).toBe(true);
+  });
+
   it("rejects worker callers and records rejected candidates", async () => {
     const { project, tools } = await setup();
     const draft = candidate("cand-bbbbbbbbbbbb", "reject-test");

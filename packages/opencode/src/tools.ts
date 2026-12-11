@@ -1190,6 +1190,19 @@ export async function registerTools(
           ).catch((error) => {
             log(root, "WARN", "skill outcome record failed", { role: session.role }, error);
           });
+          if (failures.length > 0) {
+            await recordSkillOutcome(
+              root,
+              session.role,
+              "harmful",
+              {
+                ...(session.sessionID ? { sessionID: session.sessionID } : {}),
+                onlyRead: true,
+              },
+            ).catch((error) => {
+              log(root, "WARN", "automatic harmful feedback failed", { role: session.role }, error);
+            });
+          }
         }
         const markdown = await sync(
           ctx,
@@ -1659,15 +1672,24 @@ export async function registerTools(
               : { blocker: "" }),
         });
         const markdown = await sync(ctx, root, false, context.sessionID);
-        if (value.status === "done") {
+        const automatic =
+          value.status === "done"
+            ? ("helpful" as const)
+            : value.status === "blocked"
+              ? ("harmful" as const)
+              : undefined;
+        if (automatic) {
           const latest = await readTeamState(root).catch(() => undefined);
           const session = latest?.sessions.find((item) => item.role === value.role);
           if (session?.sessionID) {
-            await recordSkillOutcome(root, value.role, "helpful", {
+            await recordSkillOutcome(root, value.role, automatic, {
               sessionID: session.sessionID,
               onlyRead: true,
             }).catch((error) => {
-              log(root, "WARN", "automatic helpful feedback failed", { role: value.role }, error);
+              log(root, "WARN", "automatic feedback failed", {
+                role: value.role,
+                feedback: automatic,
+              }, error);
             });
           }
         }
