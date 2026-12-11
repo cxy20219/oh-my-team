@@ -420,7 +420,7 @@ function dedupeFiles(items: Array<{ uri: string; name?: string }>): Array<{ uri:
  * itself must not be a symlink. Lexical project-local checks alone would still
  * allow removing .oh-my-team or another directory inside the project.
  */
-function assertRemovableWorktree(root: string, directory: string): void {
+function assertWorktreeChild(root: string, directory: string): void {
   const worktrees = resolve(worktreesDir(root));
   const target = resolve(directory);
   const rel = relative(worktrees, target);
@@ -432,11 +432,29 @@ function assertRemovableWorktree(root: string, directory: string): void {
     rel.includes("/") ||
     rel.includes("\\")
   ) {
-    throw new Error(`refusing to remove ${target}: not a direct child of ${worktrees}`);
+    throw new Error(`refusing worktree path ${target}: not a direct child of ${worktrees}`);
   }
+}
+
+function assertRemovableWorktree(root: string, directory: string): void {
+  assertWorktreeChild(root, directory);
+  const target = resolve(directory);
   const info = lstatSync(target);
   if (info.isSymbolicLink()) {
     throw new Error(`refusing to remove symlink worktree ${target}`);
+  }
+}
+
+/**
+ * State paths are untrusted input. Only an existing worktree leaf that is a
+ * direct child of worktrees/ may be moved or removed; symlinks are rejected
+ * before any git/session side effect so the target is left intact.
+ */
+function assertSafeWorktreePath(root: string, directory: string): void {
+  assertWorktreeChild(root, directory);
+  const target = resolve(directory);
+  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
+    throw new Error(`refusing symlinked worktree ${target}`);
   }
 }
 
@@ -807,6 +825,7 @@ export async function registerTools(
             continue;
           }
           try {
+            await ensureProjectSession(ctx, session.sessionID, root);
             const live = await liveStatus(ctx, session);
             lines.push(
               `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${live.running} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"}`,
@@ -844,6 +863,14 @@ export async function registerTools(
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
             : state.sessions;
         if (selected.length === 0) throw new Error("no team sessions to wait for");
+        for (const session of selected) {
+          if (!session.sessionID) continue;
+          try {
+            await ensureProjectSession(ctx, session.sessionID, root);
+          } catch (error) {
+            throw new Error(`${session.role}: ${String(error)}`);
+          }
+        }
         const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 1_800_000, 1_000), 3_600_000);
         const pollMs = Math.min(Math.max(value.pollMs ?? 2_000, 250), 30_000);
         const deadline = Date.now() + timeoutMs;
@@ -927,6 +954,9 @@ export async function registerTools(
         for (const session of selected) {
           let live = "-";
           try {
+            if (session.sessionID) {
+              await ensureProjectSession(ctx, session.sessionID, root);
+            }
             const status = await liveStatus(ctx, session);
             live = status.blocked
               ? "blocked"
@@ -993,6 +1023,8 @@ export async function registerTools(
             sections.push(`## ${session.role}\nno sessionID`);
             continue;
           }
+          const info = await ensureProjectSession(ctx, session.sessionID, root);
+          const directory = info.location.directory;
           const messages = await ctx.session.context({ sessionID: session.sessionID });
           const assistant = [...messages]
             .reverse()
@@ -1011,14 +1043,14 @@ export async function registerTools(
             .map((part) => `${part.name}:${part.state.status}`);
           const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n...[truncated]` : text;
           let evidence = "";
-          if (existsSync(session.directory)) {
+          if (existsSync(directory)) {
             try {
-              const log = await git(session.directory, [
+              const log = await git(directory, [
                 "log",
                 "--oneline",
                 `${state.base}..HEAD`,
               ]);
-              const stat = await git(session.directory, [
+              const stat = await git(directory, [
                 "diff",
                 "--stat",
                 `${state.base}..HEAD`,
@@ -1285,12 +1317,19 @@ export async function registerTools(
             notes.push(`${session.role}: already at project root`);
             continue;
           }
+          try {
+            assertSafeWorktreePath(root, session.directory);
+          } catch (error) {
+            issues.push(`${session.role}: ${String(error)}`);
+            continue;
+          }
           if (existsSync(session.directory) && !(await isClean(session.directory)) && !force) {
             issues.push(`${session.role}: worktree dirty; use force`);
             continue;
           }
           if (session.sessionID) {
             try {
+              await ensureProjectSession(ctx, session.sessionID, root);
               await ctx.session.move({ sessionID: session.sessionID, directory: root });
             } catch (error) {
               issues.push(`${session.role}: session move failed: ${String(error)}`);
@@ -1372,6 +1411,7 @@ export async function registerTools(
           const lines: string[] = [];
           for (const session of selected) {
             if (!session.sessionID) continue;
+            await ensureProjectSession(ctx, session.sessionID, root);
             const requests = await ctx.permission.list({ sessionID: session.sessionID });
             for (const request of requests) {
               lines.push(
@@ -1386,6 +1426,7 @@ export async function registerTools(
         }
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
+        await ensureProjectSession(ctx, session.sessionID, root);
         await ctx.permission.reply({
           sessionID: session.sessionID,
           requestID: value.requestID,
@@ -1424,6 +1465,7 @@ export async function registerTools(
           const lines: string[] = [];
           for (const session of selected) {
             if (!session.sessionID) continue;
+            await ensureProjectSession(ctx, session.sessionID, root);
             const forms = await formsApi.list({ sessionID: session.sessionID });
             for (const form of forms) {
               lines.push(
@@ -1438,6 +1480,7 @@ export async function registerTools(
         }
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
+        await ensureProjectSession(ctx, session.sessionID, root);
         if (value.action === "reply") {
           if (!value.answer) throw new Error("reply needs answer");
           await formsApi.reply({
