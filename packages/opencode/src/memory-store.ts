@@ -584,6 +584,7 @@ export async function enqueue(
   scope: MemoryScope,
   reason: MemoryQueueItem["reason"],
   priority?: number,
+  options: { resetNextRunAt?: boolean } = {},
 ): Promise<MemoryQueueItem> {
   const projectRoot = resolve(root);
   return lock(writeLocks, `${projectRoot}:queue`, async () => {
@@ -607,7 +608,13 @@ export async function enqueue(
       existing.reason =
         existing.reason === "overflow" || reason !== "overflow" ? existing.reason : "overflow";
       existing.priority = Math.max(existing.priority, basePriority);
-      existing.nextRunAt = nowIso();
+      // Automatic idle/overflow enqueues must not defeat the failure backoff.
+      // Only an explicit tidy (or a caller that asks for it) resets the item.
+      if (options.resetNextRunAt) {
+        existing.status = "pending";
+        existing.attempts = 0;
+        existing.nextRunAt = nowIso();
+      }
       existing.updatedAt = nowIso();
       await writeQueue(projectRoot, queue);
       return existing;

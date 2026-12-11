@@ -302,7 +302,13 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const scope = targetScope(role, (input as { scope?: "own" | "team" }).scope);
-        const item = await enqueue(root, scope, "tidy", scope.kind === "team" ? 20 : 30);
+        const item = await enqueue(
+          root,
+          scope,
+          "tidy",
+          scope.kind === "team" ? 20 : 30,
+          { resetNextRunAt: true },
+        );
         return { content: `queued tidy ${item.scope} priority=${item.priority}` };
       },
     });
