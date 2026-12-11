@@ -52,6 +52,13 @@ The portable set is exactly:
 - `.oh-my-team/agents/<role>/prompt.md`
 - `.oh-my-team/agents/<role>/skills.json`
 - `.oh-my-team/agents/<role>/skills/**`
+- `.oh-my-team/agents/<role>/learning/schedule.json`
+- `.oh-my-team/agents/<role>/learning/candidates/**`
+- `.oh-my-team/agents/<role>/learning/audit/**`
+
+`learning/queue.json` and `learning/inject/**` are device-local. Copying the
+queue can leave stale claims; the plugin resets a queue whose `deviceID` does
+not match this device.
 
 Copy portable files only. Session bindings, memory metadata, snapshots, queues,
 worktrees, and the device ID are local to each checkout and must not be copied.
@@ -166,6 +173,9 @@ Use this when moving a project to another device or alternating between devices.
 .oh-my-team/agents/<role>/prompt.md
 .oh-my-team/agents/<role>/skills.json
 .oh-my-team/agents/<role>/skills/
+.oh-my-team/agents/<role>/learning/schedule.json
+.oh-my-team/agents/<role>/learning/candidates/
+.oh-my-team/agents/<role>/learning/audit/
 ```
 
 Repeat for every role directory, including `chief`, and preserve the directory
@@ -181,6 +191,8 @@ structure.
 .oh-my-team/memory/meta/
 .oh-my-team/memory/archive/
 .oh-my-team/agents/<role>/archive/
+.oh-my-team/agents/<role>/learning/queue.json
+.oh-my-team/agents/<role>/learning/inject/
 .oh-my-team/worktrees/
 ```
 
@@ -225,6 +237,11 @@ consistent snapshot.
 - **`project.json`.** Keep exactly one `projectID`. If both devices changed
   roles, merge the `roles` object into the file that owns the identity; do not
   let a sync tool replace it with a different `projectID`.
+- **Learning files.** `learning/schedule.json` merges per device: each device
+  owns its `cursor.<deviceID>` section and the latest review fields win.
+  Candidates are content-addressed (`cand-<hash>`); keep both when IDs differ,
+  and merge evidence/confidence when they match. Audit batches are append-only.
+  Never sync `learning/queue.json` or `learning/inject/**`.
 - **Accidental runtime copy.** If `state.json` or other runtime files are copied
   anyway, bootstrap repairs role/session bindings. Other local artifacts (queue,
   snapshots, statuses, worktree paths) are not cleaned; remove the copied

@@ -131,16 +131,35 @@ Memory tools:
 Memory is injected as append-only instruction entries: a snapshot at session
 start and deltas afterwards. Existing entries are never rewritten.
 
+## Learning (P1 manual)
+
+Learning reviews turn a day of conversations into isolated draft candidates.
+P1 is manual only: candidates never enter active memory, `skills.json`, or the
+system prompt until a later phase promotes them.
+
+| Tool | Purpose |
+|---|---|
+| `learning_review` | Review own (or Chief team) conversations; writes candidates + audit |
+| `learning_candidates` | List draft candidates; `includeBody` returns data with a boundary |
+| `learning_audit` | Read audit batches |
+| `learning_undo` | Undo a committed review batch after hash verification |
+
+Default: only Chief can call `learning_review`; workers are denied unless
+`learningManualWorkers=true` (development/debug, own scope only, 3/day and 60s
+cooldown). `learning_review` accepts only `scope`, `force`, and `dryRun`, uses a
+per-device message cursor, and does not run from the context hook.
+
 ## Cross-device
 
 OpenCode sessions live in each device's local database and are not synced.
 oh-my-team keeps portable project intent separate from device-local runtime:
 
 - Portable: `.oh-my-team/project.json`, `.oh-my-team/plan.json`,
-  `.oh-my-team/memory/team.md`, and
-  `.oh-my-team/agents/<role>/{memory.md,skills.json,skills/}`.
-- Device-local: `state.json`, `memory/meta/`, snapshots, queue, worktrees, and
-  `runtime/device.json`.
+  `.oh-my-team/memory/team.md`,
+  `.oh-my-team/agents/<role>/{memory.md,skills.json,skills/}`, and
+  `.oh-my-team/agents/<role>/learning/{schedule.json,candidates/,audit/}`.
+- Device-local: `state.json`, `memory/meta/`, snapshots, queue, worktrees,
+  `runtime/device.json`, and `agents/<role>/learning/{queue.json,inject/}`.
 
 The whole `.oh-my-team/` directory stays git-ignored; copy portable files
 manually or with external sync. On the first Chief chat on a new device, the
