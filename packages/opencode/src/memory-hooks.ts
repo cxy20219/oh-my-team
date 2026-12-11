@@ -24,6 +24,7 @@ import {
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
 import { ensureRoleSessions } from "./cross-device.js";
+import { recordAssistantSnapshot } from "./session-latest.js";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
 import { isProjectInitialized } from "./project-store.js";
@@ -224,6 +225,7 @@ export async function registerMemoryHooks(
     if (!isProjectInitialized(root)) return;
     const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
     if (!role) return;
+    recordAssistantSnapshot(event.sessionID, event.messages);
     await ensureProjectWorkspace(root);
     if (role.role === "chief") {
       try {
