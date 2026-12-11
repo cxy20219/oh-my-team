@@ -74,7 +74,7 @@ function inputHash(value: unknown): string {
   }
 }
 
-function containsSecret(text: string): boolean {
+export function containsSecretText(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
@@ -358,7 +358,7 @@ export function validateLearningOps(
         rejected.push({ kind: "memory", reason: "duplicate", inputHash: inputHash(item) });
         continue;
       }
-      if (containsSecret(normalized)) {
+      if (containsSecretText(normalized)) {
         rejected.push({ kind: "memory", reason: "possible-secret", inputHash: inputHash(item) });
         continue;
       }
@@ -507,7 +507,7 @@ export function validateLearningOps(
     if (
       [title, description, body, ...(trigger ?? []), ...(keywords ?? [])]
         .filter((value): value is string => Boolean(value))
-        .some(containsSecret)
+        .some(containsSecretText)
     ) {
       rejected.push({ kind: "skill", reason: "possible-secret", inputHash: inputHash(item) });
       continue;

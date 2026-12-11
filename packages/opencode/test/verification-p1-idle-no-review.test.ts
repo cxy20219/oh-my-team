@@ -8,7 +8,12 @@ import {
   registerMemoryHooks,
   resetIdleHookState,
 } from "../src/memory-hooks.js";
-import { ensureAgentWorkspace, ensureProjectWorkspace, readQueue } from "../src/memory-store.js";
+import {
+  ensureAgentWorkspace,
+  ensureProjectWorkspace,
+  readEntries,
+  readQueue,
+} from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -19,17 +24,21 @@ async function root(): Promise<string> {
   return value;
 }
 
-function harness(projectRoot: string) {
+function harness(
+  projectRoot: string,
+  options: Record<string, unknown> = {},
+  messages: unknown[] = [
+    { id: "msg_1", type: "user", text: "Remember that the API uses v2." },
+    { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
+  ],
+  sessionAgent = "agent-backend",
+) {
   const hooks: Record<string, Function> = {};
   let generates = 0;
   let contexts = 0;
-  const messages = [
-    { id: "msg_1", type: "user", text: "Remember that the API uses v2." },
-    { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
-  ];
   const ctx = {
     location: { project: { canonical: projectRoot, id: "proj_test" } },
-    options: {},
+    options,
     session: {
       hook: async (name: string, callback: Function) => {
         hooks[name] = callback;
@@ -37,7 +46,7 @@ function harness(projectRoot: string) {
       get: async () => ({
         projectID: "proj_test",
         location: { directory: projectRoot },
-        agent: "agent-backend",
+        agent: sessionAgent,
         time: {},
         model: undefined,
       }),
@@ -59,6 +68,31 @@ function harness(projectRoot: string) {
     generates: () => generates,
     contexts: () => contexts,
   };
+}
+
+async function workerProject(
+  role = "backend",
+  agent = "agent-backend",
+  sessionID = "ses_backend",
+): Promise<string> {
+  const project = await root();
+  await ensureProjectWorkspace(project, "main");
+  await ensureAgentWorkspace(project, role);
+  const state = createTeamState(project, "main");
+  state.sessions.push({
+    role,
+    title: role,
+    agent,
+    branch: `team/${role}`,
+    directory: project,
+    sessionID,
+    status: "running",
+    current: "work",
+    blocker: "",
+    updatedAt: new Date().toISOString(),
+  });
+  await writeTeamState(project, state);
+  return project;
 }
 
 afterEach(async () => {
@@ -101,5 +135,101 @@ describe("P1 idle memory review", () => {
     await idle({ sessionID: "ses_backend", background: [] });
     expect(run.contexts()).toBe(1);
     expect(run.generates()).toBe(0);
+  });
+
+  it("writes keyword-matched user facts without a model and dedupes", async () => {
+    const project = await workerProject();
+    resetIdleHookState();
+
+    const messages = [
+      { id: "msg_1", type: "user", text: "记住：这个项目用 pnpm，不要用 npm。" },
+    ];
+    const run = harness(project, {}, messages);
+    await registerMemoryHooks(run.ctx, "chief");
+    const idle = run.hooks["experimental.idle"];
+
+    await idle({ sessionID: "ses_backend", background: [] });
+    expect(run.generates()).toBe(0);
+    let entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries.some((entry) => entry.text.includes("pnpm"))).toBe(true);
+    expect(entries[0]?.source).toBe("instant:backend");
+    expect(entries[0]?.added).toBeTruthy();
+
+    const before = entries.length;
+    resetIdleHookState();
+    await idle({ sessionID: "ses_backend", background: [] });
+    entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries.length).toBe(before);
+    expect(run.generates()).toBe(0);
+  });
+
+  it("does not write instant memory when disabled", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await ensureAgentWorkspace(project, "backend");
+    const state = createTeamState(project, "main");
+    state.sessions.push({
+      role: "backend",
+      title: "后端开发",
+      agent: "agent-backend",
+      branch: "team/backend",
+      directory: project,
+      sessionID: "ses_backend",
+      status: "running",
+      current: "work",
+      blocker: "",
+      updatedAt: new Date().toISOString(),
+    });
+    await writeTeamState(project, state);
+    resetIdleHookState();
+
+    const messages = [
+      { id: "msg_1", type: "user", text: "记住：这个项目用 pnpm。" },
+    ];
+    const run = harness(project, { instantMemory: false }, messages);
+    await registerMemoryHooks(run.ctx, "chief");
+    await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    const entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries).toHaveLength(0);
+    expect(run.generates()).toBe(0);
+  });
+
+  it("truncates instant memory and rejects secrets", async () => {
+    const project = await workerProject();
+    const long = `记住：${"x".repeat(3_000)}`;
+    const run = harness(project, {}, [{ id: "u1", type: "user", text: long }]);
+    await registerMemoryHooks(run.ctx, "chief");
+    resetIdleHookState();
+    await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    const entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries).toHaveLength(1);
+    // Agent memory has a 1,000-character budget; 2,000 is the upper bound.
+    expect(Array.from(entries[0]!.text)).toHaveLength(1_000);
+
+    const secretProject = await workerProject();
+    const secretRun = harness(secretProject, {}, [
+      { id: "u1", type: "user", text: "记住 password = super-secret-value" },
+    ]);
+    await registerMemoryHooks(secretRun.ctx, "chief");
+    resetIdleHookState();
+    await secretRun.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    expect(await readEntries(secretProject, { kind: "agent", role: "backend" })).toHaveLength(0);
+  });
+
+  it("lets the Chief write team memory", async () => {
+    const project = await workerProject("chief", "chief", "ses_chief");
+    const run = harness(
+      project,
+      {},
+      [{ id: "u1", type: "user", text: "以后都用 pnpm。" }],
+      "chief",
+    );
+    await registerMemoryHooks(run.ctx, "chief");
+    resetIdleHookState();
+    await run.hooks["experimental.idle"]({ sessionID: "ses_chief", background: [] });
+    const team = await readEntries(project, { kind: "team" });
+    expect(team).toHaveLength(1);
+    expect(team[0]?.text).toBe("以后都用 pnpm。");
+    expect(team[0]?.source).toBe("instant:chief");
   });
 });

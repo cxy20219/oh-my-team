@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  cleanEntryText,
+  memoryLimit,
   readTeamState,
   renderMemory,
   renderMemoryDelta,
@@ -12,6 +14,7 @@ import {
   ensureAgentWorkspace,
   ensureProjectWorkspace,
   listSkills,
+  mutateMemory,
   readEntries,
   readEntriesWithRevision,
   readTidyState,
@@ -22,6 +25,7 @@ import {
   type MemorySnapshot,
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
+import { containsSecretText } from "./learning-extract.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import { recordAssistantSnapshot } from "./session-latest.js";
 import { resolveTeamRole, type TeamRole } from "./team-role.js";
@@ -48,6 +52,53 @@ export function pendingDailyReviewFor(
 export function resetIdleHookState(): void {
   idleRuns.clear();
   pendingDailyReview.clear();
+}
+
+const INSTANT_MEMORY_MAX = 2_000;
+const INSTANT_KEYWORD = /(记住|以后都?|不要|不对|应该|偏好|失败原因|别忘了)/;
+
+function latestUserText(messages: ReadonlyArray<unknown>): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index] as {
+      type?: string;
+      text?: string;
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    if (!message || message.type !== "user") continue;
+    const text =
+      message.text ??
+      (message.content ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("\n");
+    if (text?.trim()) return text;
+  }
+  return undefined;
+}
+
+/** L1: keyword-matched user facts go straight to memory without a model. */
+export async function applyInstantMemory(
+  root: string,
+  role: TeamRole,
+  messages: ReadonlyArray<unknown>,
+): Promise<boolean> {
+  const raw = latestUserText(messages);
+  if (!raw || !INSTANT_KEYWORD.test(raw)) return false;
+  const scope: MemoryScope = role.role === "chief" ? { kind: "team" } : role.scope;
+  const max = Math.min(INSTANT_MEMORY_MAX, memoryLimit(scope));
+  const text = cleanEntryText(raw).slice(0, max);
+  if (text.length < 4 || containsSecretText(text)) return false;
+  const entries = await readEntries(root, scope);
+  // A duplicate is still "handled" by L1: it must not fall through to a tidy
+  // pass that would call the maintenance model.
+  if (entries.some((entry) => cleanEntryText(entry.text) === text)) return true;
+  await mutateMemory(
+    root,
+    scope,
+    () => ({ ops: [{ op: "add", text }], reason: "instant" }),
+    `instant:${role.role}`,
+  );
+  return true;
 }
 
 function idleDebounced(root: string, sessionID: string, now = Date.now()): boolean {
@@ -276,6 +327,14 @@ export async function registerMemoryHooks(
     // P1: no idle LLM review. Keep a marker for the daily L2 pass and let
     // memory maintenance handle only tidy/overflow.
     const messages = await ctx.session.context({ sessionID: event.sessionID });
+    let instantWrote = false;
+    if (ctx.options.instantMemory !== false) {
+      try {
+        instantWrote = await applyInstantMemory(root, role, messages);
+      } catch (error) {
+        log(root, "ERROR", "instant memory write failed", { role: role.role }, error);
+      }
+    }
     const latest = messages.at(-1);
     if (latest?.id) {
       pendingDailyReview.set(`${root}:${role.role}`, {
@@ -283,16 +342,20 @@ export async function registerMemoryHooks(
         at: Date.now(),
       });
     }
-    const today = new Date().toISOString().slice(0, 10);
-    const tidied = await readTidyState(root);
-    const ownEntries = await readEntries(root, role.scope);
-    if (ownEntries.length > 0 && tidied[`agent:${role.role}`] !== today) {
-      await enqueue(root, role.scope, "tidy", role.role === "chief" ? 30 : 20);
-    }
-    if (role.role === "chief") {
-      const teamEntries = await readEntries(root, { kind: "team" });
-      if (teamEntries.length > 0 && tidied.team !== today) {
-        await enqueue(root, { kind: "team" }, "tidy", 20);
+    // L1 must stay model-free: a write in this pass must not immediately
+    // enqueue a tidy that would call the maintenance model.
+    if (!instantWrote) {
+      const today = new Date().toISOString().slice(0, 10);
+      const tidied = await readTidyState(root);
+      const ownEntries = await readEntries(root, role.scope);
+      if (ownEntries.length > 0 && tidied[`agent:${role.role}`] !== today) {
+        await enqueue(root, role.scope, "tidy", role.role === "chief" ? 30 : 20);
+      }
+      if (role.role === "chief") {
+        const teamEntries = await readEntries(root, { kind: "team" });
+        if (teamEntries.length > 0 && tidied.team !== today) {
+          await enqueue(root, { kind: "team" }, "tidy", 20);
+        }
       }
     }
     await runMaintenance(ctx, root, role, event.sessionID);
