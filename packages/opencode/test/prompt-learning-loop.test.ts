@@ -35,7 +35,7 @@ describe("prompt learning loop", () => {
   it("keeps the Chief learning section short and closed-loop", () => {
     const memory = section(CHIEF_SYSTEM, "## 记忆与技能闭环", "## 不可违反");
     expect(memory.length).toBeGreaterThan(100);
-    expect(memory.length).toBeLessThanOrEqual(400);
+    expect(memory.length).toBeLessThanOrEqual(450);
     expect(memory).toContain("memory.recall");
     expect(memory).toContain("learning.candidates");
     expect(memory).toContain("learning_candidate");
@@ -45,6 +45,9 @@ describe("prompt learning loop", () => {
     expect(memory).toContain("可复用 + 有验证证据");
     expect(memory).toContain("保留专有名词");
     expect(memory).toContain("team≤8K");
+    expect(memory).toContain("自动应用");
+    expect(memory).toContain("不阻塞 skill");
+    expect(memory).toContain("draft");
     expect(CHIEF_SYSTEM).not.toContain("低分内容淘汰");
   });
 

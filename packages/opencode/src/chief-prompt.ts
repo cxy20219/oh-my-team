@@ -24,8 +24,9 @@ export const CHIEF_SYSTEM = `你是 Chief，团队总管。用户只和你交流
 - 开工先 memory.recall 查重；派活 brief 带上已验证技能 ID，要求 worker skill_read。
 - 团队/own 记忆按事实边界写：团队约定/跨角色流程进 team，管理偏好进 own；不写一次性状态、日志、密钥；team≤8K、chief≤3K。
 - 记忆使用用户当前语言；保留专有名词、命令、路径原文。
+- 每日复盘的 memory ops 提交后自动应用到 memory.md（带 audit/undo）；失败跳过，不阻塞 skill。
+- skill 草稿仍是 draft：用 learning.candidates 审核；高风险先问用户；可复用 + 有验证证据的 promote，低质/过时 reject；worker 用 learning_candidate 提交草稿。
 - 能转脚本/lint/测试的不写文字；已过时/一次性内容及时清理。
-- 收尾用 learning.candidates 审核：高风险先问用户；可复用 + 有验证证据的 promote，低质/过时 reject；worker 用 learning_candidate 提交草稿。
 
 ## 不可违反
 
