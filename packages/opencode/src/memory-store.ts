@@ -82,6 +82,8 @@ export interface MemoryQueueItem {
   status: "pending" | "running" | "failed";
   createdAt: string;
   updatedAt: string;
+  /** Token written by the claimant; commits must present the same token. */
+  claim?: string;
 }
 
 export interface MemoryBatch {
@@ -146,6 +148,29 @@ export interface SkillInfo {
 
 const ensureLocks = new Map<string, Promise<void>>();
 const writeLocks = new Map<string, Promise<void>>();
+const projectLocks = new Map<string, Promise<void>>();
+
+/**
+ * Project-wide serialization for maintenance metadata (queue/reviewed/tidy).
+ * Generation can happen outside this lock, but every read-modify-write of the
+ * metadata files must run inside it.
+ */
+export function withMemoryProjectLock<T>(
+  root: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = resolve(root);
+  const previous = projectLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  projectLocks.set(key, tail);
+  return run.finally(() => {
+    if (projectLocks.get(key) === tail) projectLocks.delete(key);
+  });
+}
 
 function lock<T>(
   map: Map<string, Promise<void>>,
@@ -528,10 +553,11 @@ export async function mutateMemory(
   scope: MemoryScope,
   mutate: (entries: MemoryEntry[]) => { ops?: MemoryOp[]; reason?: string },
   by: string,
+  options: { projectLockHeld?: boolean } = {},
 ): Promise<{ entries: MemoryEntry[]; revision: number; usage: ReturnType<typeof memoryUsage>; removed: MemoryEntry[] }> {
   const projectRoot = resolve(root);
   const key = scopeKey(scope);
-  return lock(writeLocks, `${projectRoot}:${key}`, async () => {
+  const result = await lock(writeLocks, `${projectRoot}:${key}`, async () => {
     const before = await readEntries(projectRoot, scope);
     const action = mutate(before);
     const applied = applyMemoryOps(before, action.ops ?? [], { source: by });
@@ -546,23 +572,26 @@ export async function mutateMemory(
         `memory exceeds ${limit} characters (used ${usage.used}); remove or unpin entries`,
       );
     }
-    const result = await writeMemoryUnlocked(projectRoot, scope, overflow.kept, {
+    const written = await writeMemoryUnlocked(projectRoot, scope, overflow.kept, {
       by,
       op: action.reason ?? "update",
       before,
       removed: overflow.removed,
       reason: action.reason ?? "overflow",
     });
-    if (overflow.removed.length > 0) {
-      await enqueue(root, scope, "overflow");
-    }
     return {
       entries: overflow.kept,
-      revision: result.revision,
-      usage: result.usage,
+      revision: written.revision,
+      usage: written.usage,
       removed: overflow.removed,
     };
   });
+  if (result.removed.length > 0) {
+    await enqueue(root, scope, "overflow", undefined, {
+      ...(options.projectLockHeld ? { projectLockHeld: true } : {}),
+    });
+  }
+  return result;
 }
 
 export async function recallMemory(
@@ -605,8 +634,24 @@ export async function readQueue(root: string): Promise<MemoryQueueItem[]> {
   return Array.isArray(value) ? (value as MemoryQueueItem[]) : [];
 }
 
+/** Callers must hold withMemoryProjectLock; prefer updateQueue. */
 export async function writeQueue(root: string, queue: MemoryQueueItem[]): Promise<void> {
   await writeJson(root, memoryPaths(root).queue, queue);
+}
+
+/** Serialized read-modify-write of the maintenance queue. */
+export async function updateQueue<T>(
+  root: string,
+  mutate: (queue: MemoryQueueItem[]) => T | Promise<T>,
+): Promise<T> {
+  const projectRoot = resolve(root);
+  return withMemoryProjectLock(projectRoot, async () => {
+    const queue = await readQueue(projectRoot);
+    const before = JSON.stringify(queue);
+    const result = await mutate(queue);
+    if (JSON.stringify(queue) !== before) await writeQueue(projectRoot, queue);
+    return result;
+  });
 }
 
 export async function enqueue(
@@ -614,11 +659,10 @@ export async function enqueue(
   scope: MemoryScope,
   reason: MemoryQueueItem["reason"],
   priority?: number,
-  options: { resetNextRunAt?: boolean } = {},
+  options: { resetNextRunAt?: boolean; projectLockHeld?: boolean } = {},
 ): Promise<MemoryQueueItem> {
   const projectRoot = resolve(root);
-  return lock(writeLocks, `${projectRoot}:queue`, async () => {
-    const queue = await readQueue(projectRoot);
+  const apply = (queue: MemoryQueueItem[]): MemoryQueueItem => {
     const key = scopeKey(scope);
     const existing = queue.find(
       (item) => item.scope === key && item.status !== "running",
@@ -646,7 +690,6 @@ export async function enqueue(
         existing.nextRunAt = nowIso();
       }
       existing.updatedAt = nowIso();
-      await writeQueue(projectRoot, queue);
       return existing;
     }
     const item: MemoryQueueItem = {
@@ -661,30 +704,68 @@ export async function enqueue(
       updatedAt: nowIso(),
     };
     queue.push(item);
-    await writeQueue(projectRoot, queue);
     return item;
-  });
+  };
+  if (options.projectLockHeld) {
+    // The caller already holds the project lock (maintenance commit), so do
+    // not re-enter it; mutate and persist the queue in place.
+    const queue = await readQueue(projectRoot);
+    const before = JSON.stringify(queue);
+    const item = apply(queue);
+    if (JSON.stringify(queue) !== before) await writeQueue(projectRoot, queue);
+    return item;
+  }
+  return updateQueue(projectRoot, apply);
 }
 
 export async function readTidyState(root: string): Promise<Record<string, string>> {
   return readJson<Record<string, string>>(memoryPaths(root).tidy, {});
 }
 
+/** Callers must hold withMemoryProjectLock; prefer markTidied. */
+export async function writeTidyState(
+  root: string,
+  value: Record<string, string>,
+): Promise<void> {
+  await writeJson(root, memoryPaths(root).tidy, value);
+}
+
 export async function markTidied(root: string, scope: MemoryScope): Promise<void> {
-  const state = await readTidyState(root);
-  state[scopeKey(scope)] = new Date().toISOString().slice(0, 10);
-  await writeJson(root, memoryPaths(root).tidy, state);
+  const projectRoot = resolve(root);
+  return withMemoryProjectLock(projectRoot, async () => {
+    const state = await readTidyState(projectRoot);
+    state[scopeKey(scope)] = new Date().toISOString().slice(0, 10);
+    await writeTidyState(projectRoot, state);
+  });
 }
 
 export async function readReviewed(root: string): Promise<Record<string, string>> {
   return readJson<Record<string, string>>(memoryPaths(root).reviewed, {});
 }
 
+/** Callers must hold withMemoryProjectLock; prefer updateReviewed. */
 export async function writeReviewed(
   root: string,
   value: Record<string, string>,
 ): Promise<void> {
   await writeJson(root, memoryPaths(root).reviewed, value);
+}
+
+/** Serialized read-modify-write of reviewed cursors. */
+export async function updateReviewed(
+  root: string,
+  mutate: (reviewed: Record<string, string>) => boolean | void | Promise<boolean | void>,
+): Promise<Record<string, string>> {
+  const projectRoot = resolve(root);
+  return withMemoryProjectLock(projectRoot, async () => {
+    const reviewed = await readReviewed(projectRoot);
+    const before = JSON.stringify(reviewed);
+    const changed = await mutate(reviewed);
+    if (changed !== false && JSON.stringify(reviewed) !== before) {
+      await writeReviewed(projectRoot, reviewed);
+    }
+    return reviewed;
+  });
 }
 
 export async function listSkills(root: string, role: string): Promise<SkillInfo[]> {
