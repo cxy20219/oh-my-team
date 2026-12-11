@@ -9,11 +9,15 @@ import {
   markSession,
   publishSessionState,
   readTeamState,
+  renderLocalSessionState,
   renderSessionState,
+  renderSessionStateFor,
+  renderStateSummary,
   sessionStateFile,
   stateFile,
   updateTeamState,
   writeTeamState,
+  type TeamSession,
 } from "../src/index.js";
 
 const roots: string[] = [];
@@ -27,6 +31,27 @@ async function tempRoot(): Promise<string> {
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
+
+function localSession(
+  role: string,
+  sessionID: string,
+  status: TeamSession["status"],
+  current = "",
+  blocker = "",
+): TeamSession {
+  return {
+    role,
+    title: `${role} title`,
+    agent: `team-test-${role}`,
+    branch: `team/${role}`,
+    directory: `/repo/.oh-my-team/worktrees/${role}`,
+    sessionID,
+    status,
+    current,
+    blocker,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 describe("team state", () => {
   it("writes, reads, marks, and renders sessions", async () => {
@@ -59,6 +84,37 @@ describe("team state", () => {
 
     const path = await publishSessionState(root, loaded);
     expect(path).toBe(sessionStateFile(root));
+  });
+
+  it("renders a local worker view and a compact state summary", () => {
+    const state = createTeamState("/repo", "master");
+    state.sessions.push(
+      localSession("backend", "ses_backend", "running", "API work"),
+      localSession("frontend", "ses_frontend", "review", "UI ready"),
+      localSession("arch", "ses_arch", "blocked", "design", "waiting for input"),
+      localSession("test", "ses_test", "done", "old task"),
+    );
+
+    const local = renderLocalSessionState(state, "backend");
+    expect(local).toContain("| backend | running | API work |");
+    expect(local).toContain("| frontend | review |");
+    expect(local).toContain("| arch | blocked | design | waiting for input |");
+    expect(local).not.toContain("| test | done |");
+    expect(local).not.toContain("ses_backend");
+    expect(local).not.toContain("worktree");
+    expect(local).not.toContain("agent");
+
+    // A done session still sees its own row.
+    expect(renderLocalSessionState(state, "test")).toContain("| test | done |");
+
+    // Dispatch: tracked workers get the local view, Chief/unknown stays full.
+    expect(renderSessionStateFor(state, "ses_backend")).toBe(local);
+    expect(renderSessionStateFor(state, "ses_chief")).toBe(renderSessionState(state));
+    expect(renderSessionStateFor(state, undefined)).toBe(renderSessionState(state));
+
+    expect(renderStateSummary(state)).toBe(
+      "state: 4 session(s) (running=1, blocked=1, review=1, done=1)",
+    );
   });
 
   it("serializes concurrent read-modify-write updates", async () => {

@@ -1,0 +1,194 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTeamState, ensureGitExclude, writeTeamState, type TeamSession } from "@oh-my-team/core";
+import { registerTools } from "../src/tools.js";
+import type { Ctx } from "../src/state-sync.js";
+import { makeGitProject, spawnHarness } from "./verification-support.js";
+
+const roots: string[] = [];
+
+async function root(): Promise<string> {
+  const value = await mkdtemp(join(tmpdir(), "oh-my-team-tool-output-"));
+  roots.push(value);
+  return value;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+});
+
+function session(
+  role: string,
+  sessionID: string,
+  directory: string,
+  overrides: Partial<TeamSession> = {},
+): TeamSession {
+  return {
+    role,
+    title: role,
+    agent: `team-test-${role}`,
+    branch: "master",
+    directory,
+    sessionID,
+    status: "running",
+    current: "work",
+    blocker: "",
+    promptedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function harness(projectRoot: string) {
+  const tools = new Map<string, any>();
+  const sessions = new Map<string, any>();
+  sessions.set("ses_chief", {
+    projectID: "proj_token",
+    agent: "chief",
+    location: { directory: projectRoot },
+    time: {},
+  });
+  sessions.set("ses_backend", {
+    projectID: "proj_token",
+    agent: "team-test-backend",
+    location: { directory: projectRoot },
+    time: {},
+  });
+  const ctx = {
+    location: { project: { canonical: projectRoot, id: "proj_token" } },
+    options: {},
+    tool: {
+      transform: async (callback: (editor: any) => void) => {
+        callback({
+          namespace: () => undefined,
+          add: (tool: any) => tools.set(tool.name, tool),
+        });
+      },
+    },
+    session: {
+      get: async ({ sessionID }: { sessionID: string }) => {
+        const info = sessions.get(sessionID);
+        if (!info) throw new Error(`session not found: ${sessionID}`);
+        return info;
+      },
+      prompt: async () => undefined,
+      move: async () => undefined,
+      context: async () => [],
+      instructions: { entry: { put: async () => undefined } },
+    },
+    agent: {
+      get: async () => {
+        throw new Error("agent not found");
+      },
+      transform: async () => undefined,
+    },
+    permission: {
+      assert: async () => undefined,
+      list: async () => [],
+      reply: async () => undefined,
+    },
+  } as unknown as Ctx;
+  return { ctx, tools, sessions };
+}
+
+const CHIEF = { sessionID: "ses_chief", agent: "chief" };
+
+describe("tool results stay compact", () => {
+  it("does not echo the full state table from mark/send/verify/publish", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+    const cases: Array<{ name: string; input: Record<string, unknown> }> = [
+      { name: "mark", input: { role: "backend", status: "review" } },
+      { name: "verify", input: { roles: ["backend"], commands: ["true"] } },
+      { name: "send", input: { role: "backend", text: "continue" } },
+      { name: "publish", input: {} },
+    ];
+    for (const item of cases) {
+      const result = await run.tools.get(item.name).execute(item.input, CHIEF);
+      expect(result.content).not.toContain("# Team State");
+      expect(result.content).not.toContain("| sessionID |");
+      expect(result.content).toContain("state: 1 session(s)");
+    }
+  });
+
+  it("does not echo the full state table from merge and cleanup", async () => {
+    const project = await makeGitProject();
+    roots.push(project);
+    await ensureGitExclude(project);
+    const state = createTeamState(project, "master");
+    state.sessions.push(
+      session("backend", "ses_backend", project, { status: "review" }),
+    );
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+
+    const merged = await run.tools.get("merge").execute(
+      { order: ["backend"] },
+      CHIEF,
+    );
+    expect(merged.content).not.toContain("# Team State");
+    expect(merged.content).toContain("merge: ok");
+    expect(merged.content).toContain("state: 1 session(s)");
+
+    const cleaned = await run.tools.get("cleanup").execute(
+      { roles: ["backend"], force: true },
+      CHIEF,
+    );
+    expect(cleaned.content).not.toContain("# Team State");
+    expect(cleaned.content).toContain("cleanup: ok");
+    expect(cleaned.content).toContain("state: 1 session(s)");
+  });
+
+  it("does not echo the full state table from spawn", async () => {
+    const project = await makeGitProject();
+    roots.push(project);
+    await writeTeamState(project, createTeamState(project, "master"));
+
+    const run = spawnHarness(project);
+    await registerTools(run.ctx);
+    const spawned = await run.tools.get("spawn").execute(
+      {
+        base: "master",
+        forwardAttachments: false,
+        sessions: [
+          {
+            role: "backend",
+            title: "Backend",
+            branch: "team/backend",
+            prompt: "do the work",
+          },
+        ],
+      },
+      CHIEF,
+    );
+
+    expect(spawned.metadata.errors).toEqual([]);
+    expect(spawned.content).not.toContain("# Team State");
+    expect(spawned.content).not.toContain("| sessionID |");
+    expect(spawned.content).toContain("spawned:");
+    expect(spawned.content).toContain("state: 1 session(s)");
+  });
+
+  it("keeps the full table in team_status", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+    const status = await run.tools.get("status").execute({}, CHIEF);
+    expect(status.content).toContain("# Team State");
+    expect(status.content).toContain("| role | title | sessionID |");
+    expect(status.content).toContain("ses_backend");
+  });
+});

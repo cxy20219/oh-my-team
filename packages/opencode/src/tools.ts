@@ -12,6 +12,7 @@ import {
   nowIso,
   readTeamState,
   renderSessionState,
+  renderStateSummary,
   sessionStateFile,
   worktreePath,
   worktreesDir,
@@ -516,6 +517,10 @@ async function ensureProjectSession(
   return info;
 }
 
+/**
+ * Persist and publish a state change, then return a short tally for the tool
+ * result. Full state stays in SESSION_STATE.md and team_status.
+ */
 async function sync(
   ctx: Ctx,
   root: string,
@@ -524,7 +529,7 @@ async function sync(
 ): Promise<string> {
   const saved = await saveAndPublish(ctx, root, update, [callerSessionID]);
   if (!saved) throw new Error(`team state is missing at ${root}`);
-  return renderSessionState(saved);
+  return renderStateSummary(saved);
 }
 
 export async function registerTools(
@@ -852,11 +857,11 @@ export async function registerTools(
           );
         }
 
-        const markdown = await sync(ctx, root, false, context.sessionID);
+        const summary = await sync(ctx, root, false, context.sessionID);
         const warningText = warnings.length > 0 ? `\nwarnings:\n${warnings.join("\n")}` : "";
         const errorText = errors.length > 0 ? `\nerrors:\n${errors.join("\n")}` : "";
         return {
-          content: `spawned:\n${lines.join("\n")}${warningText}${errorText}\n\n${markdown}`,
+          content: `spawned:\n${lines.join("\n")}${warningText}${errorText}\n${summary}`,
           metadata: { sessions: lines, errors, warnings },
         };
       },
@@ -1252,7 +1257,7 @@ export async function registerTools(
             });
           }
         }
-        const markdown = await sync(
+        const summary = await sync(
           ctx,
           root,
           (latest) => {
@@ -1270,7 +1275,7 @@ export async function registerTools(
         return {
           content: `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
-          }\n\n${markdown}`,
+          }\n${summary}`,
           metadata: { notes, issues },
         };
       },
@@ -1382,7 +1387,7 @@ export async function registerTools(
           }
         }
 
-        const markdown = await sync(
+        const summary = await sync(
           ctx,
           root,
           (latest) => {
@@ -1400,7 +1405,7 @@ export async function registerTools(
         return {
           content: `merge:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
-          }\n\n${markdown}`,
+          }\n${summary}`,
           metadata: { notes, issues },
         };
       },
@@ -1491,7 +1496,7 @@ export async function registerTools(
           notes.push(`${session.role}: worktree removed, session retained`);
         }
 
-        const markdown = await sync(
+        const summary = await sync(
           ctx,
           root,
           (latest) => {
@@ -1510,7 +1515,7 @@ export async function registerTools(
         return {
           content: `cleanup:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
-          }\n\n${markdown}`,
+          }\n${summary}`,
           metadata: { notes, issues },
         };
       },
@@ -1684,8 +1689,8 @@ export async function registerTools(
           }).catch(() => undefined);
           throw error;
         }
-        const markdown = await sync(ctx, root, false, context.sessionID);
-        return { content: `sent: ${value.role}\n\n${markdown}` };
+        const summary = await sync(ctx, root, false, context.sessionID);
+        return { content: `sent: ${value.role}\n${summary}` };
       },
     });
 
@@ -1719,7 +1724,7 @@ export async function registerTools(
               ? {}
               : { blocker: "" }),
         });
-        const markdown = await sync(ctx, root, false, context.sessionID);
+        const summary = await sync(ctx, root, false, context.sessionID);
         const automatic =
           value.status === "done"
             ? ("helpful" as const)
@@ -1741,7 +1746,7 @@ export async function registerTools(
             });
           }
         }
-        return { content: `marked: ${value.role} -> ${value.status}\n\n${markdown}` };
+        return { content: `marked: ${value.role} -> ${value.status}\n${summary}` };
       },
     });
 
@@ -1753,8 +1758,8 @@ export async function registerTools(
       execute: async (_input, context) => {
         requireChief(context, chiefAgentID, "publish");
         const root = projectRoot(ctx);
-        const markdown = await sync(ctx, root, false, context.sessionID);
-        return { content: `published: ${sessionStateFile(root)}\n\n${markdown}` };
+        const summary = await sync(ctx, root, false, context.sessionID);
+        return { content: `published: ${sessionStateFile(root)}\n${summary}` };
       },
     });
 
@@ -1819,7 +1824,7 @@ export async function registerTools(
           session.agent = ensured.agentID;
           session.agentManaged = ensured.managed;
         }
-        const markdown = await sync(
+        const summary = await sync(
           ctx,
           root,
           (latest) => {
@@ -1832,7 +1837,7 @@ export async function registerTools(
           context.sessionID,
         );
         return {
-          content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n\n${markdown}`,
+          content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n${summary}`,
           metadata: { source, sessions: state.sessions.length },
         };
       },
