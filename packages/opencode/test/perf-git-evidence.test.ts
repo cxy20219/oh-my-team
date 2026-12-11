@@ -48,7 +48,7 @@ afterEach(async () => {
 });
 
 describe("git evidence cache (H1)", () => {
-  it("runs HEAD plus evidence in parallel once and serves the next call from cache", async () => {
+  it("runs evidence in parallel once and reuses it while still checking HEAD", async () => {
     const project = await root();
     const calls = await fakeGit(project);
 
@@ -60,11 +60,40 @@ describe("git evidence cache (H1)", () => {
     });
     expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(4);
 
-    const started = Date.now();
     const second = await gitEvidence(project, "main..HEAD", { includeLog: true });
     expect(second).toEqual(first);
-    expect(Date.now() - started).toBeLessThan(50);
-    expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(4);
+    // The TTL cache skips count/log/stat; HEAD is re-read so a new commit
+    // immediately changes the cache key.
+    expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(5);
+  });
+
+  it("invalidates the evidence cache when HEAD changes inside the TTL", async () => {
+    const project = await root();
+    const bin = join(project, "fake-bin");
+    const calls = join(project, "git-calls.txt");
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(project, "head.txt"), "aaaa\n");
+    await writeFile(join(project, "count.txt"), "3\n");
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
+echo "$*" >> "${calls}"
+case "$*" in
+  *"rev-parse HEAD"*) cat "${join(project, "head.txt")}";;
+  *"rev-list --count"*) cat "${join(project, "count.txt")}";;
+  *"log --oneline"*) echo "abc1234 test commit";;
+  *"diff --stat"*) echo "file.txt | 1 +";;
+  *) exit 0;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}:${originalPath}`;
+
+    expect((await gitEvidence(project, "main..HEAD", { includeLog: true })).commits).toBe(3);
+    await writeFile(join(project, "head.txt"), "bbbb\n");
+    await writeFile(join(project, "count.txt"), "4\n");
+    expect((await gitEvidence(project, "main..HEAD", { includeLog: true })).commits).toBe(4);
   });
 
   it("falls back to uncached evidence when the HEAD lookup fails", async () => {

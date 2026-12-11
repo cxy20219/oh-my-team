@@ -13,7 +13,6 @@ export interface GitEvidence {
   stat: string;
 }
 
-const headCache = new Map<string, { expires: number; value: string }>();
 const evidenceCache = new Map<
   string,
   { expires: number; value: GitEvidence }
@@ -28,19 +27,14 @@ function cacheSet<T>(map: Map<string, { expires: number; value: T }>, key: strin
   map.set(key, { expires: now + GIT_EVIDENCE_TTL_MS, value });
 }
 
-/** Test/diagnostic helper: drop git evidence and HEAD caches. */
+/** Test/diagnostic helper: drop cached git evidence. */
 export function clearGitEvidenceCache(): void {
-  headCache.clear();
   evidenceCache.clear();
 }
 
-async function headOf(directory: string, real: string, now: number): Promise<string | undefined> {
+async function headOf(directory: string): Promise<string | undefined> {
   try {
-    const cached = headCache.get(real);
-    if (cached && cached.expires > now) return cached.value;
-    const head = await git(directory, ["rev-parse", "HEAD"]);
-    cacheSet(headCache, real, head, now);
-    return head;
+    return await git(directory, ["rev-parse", "HEAD"]);
   } catch {
     return undefined;
   }
@@ -76,7 +70,7 @@ export async function gitEvidence(
   let head: string | undefined;
   try {
     real = await realpath(directory);
-    head = await headOf(directory, real, now);
+    head = await headOf(directory);
   } catch {
     real = undefined;
     head = undefined;
