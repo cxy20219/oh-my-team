@@ -1,5 +1,4 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +9,12 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 const execFileAsync = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL("../../../scripts/curate.mjs", import.meta.url));
 const REPO = fileURLToPath(new URL("../../..", import.meta.url));
-const CURATOR_DIST = join(REPO, "packages/opencode/dist/learning-curate.js");
 const roots: string[] = [];
 
 beforeAll(() => {
-  if (!existsSync(CURATOR_DIST)) {
-    execFileSync("pnpm", ["-s", "build"], { cwd: REPO, stdio: "ignore" });
-  }
+  // The CLI delegates to the compiled plugin implementation. Build first so
+  // this test never exercises a stale dist from an earlier checkout.
+  execFileSync("pnpm", ["-s", "build"], { cwd: REPO, stdio: "ignore" });
 });
 
 async function root(): Promise<string> {
