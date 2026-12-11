@@ -1,4 +1,5 @@
-import { readFile, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import {
   assertProjectLocal,
@@ -14,9 +15,11 @@ import {
   SKILLS_MAX_ENTRIES,
   ensureAgentWorkspace,
   roleDir,
+  withMemoryProjectLock,
 } from "./memory-store.js";
 import {
   candidateFilePath,
+  candidateHash,
   learningDeviceID,
   newBatchID,
   readCandidate,
@@ -63,7 +66,7 @@ async function writeAtomic(root: string, path: string, text: string): Promise<vo
   assertProjectLocal(root, path);
   await assertNoSymlinkPath(root, path);
   await ensurePrivateDir(dirname(path));
-  const tmp = `${path}.${nowIso().replace(/[^0-9]/g, "")}.tmp`;
+  const tmp = `${path}.${randomUUID()}.tmp`;
   try {
     await writePrivateFile(tmp, text);
     await rename(tmp, path);
@@ -82,6 +85,30 @@ function slugify(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
+}
+
+function verifyCandidateContent(candidate: LearningCandidate): void {
+  const hash = candidateHash({
+    kind: candidate.kind,
+    scope: candidate.scope,
+    op: candidate.op,
+    ...(candidate.proposedSkillID ? { proposedSkillID: candidate.proposedSkillID } : {}),
+    ...(candidate.targetID ? { targetID: candidate.targetID } : {}),
+    ...(candidate.targetIDs ? { targetIDs: candidate.targetIDs } : {}),
+    ...(candidate.title !== undefined ? { title: candidate.title } : {}),
+    ...(candidate.description !== undefined ? { description: candidate.description } : {}),
+    ...(candidate.trigger ? { trigger: candidate.trigger } : {}),
+    ...(candidate.keywords ? { keywords: candidate.keywords } : {}),
+    ...(candidate.body !== undefined ? { body: candidate.body } : {}),
+    ...(candidate.files ? { files: candidate.files } : {}),
+    ...(candidate.ops ? { ops: candidate.ops } : {}),
+  });
+  const expected = `sha256:${hash}`;
+  if (!candidate.contentHash || candidate.contentHash !== expected) {
+    throw new Error(
+      `candidate ${candidate.id} content hash mismatch; refusing to change its status`,
+    );
+  }
 }
 
 function skillsFilePath(root: string, role: string): string {
@@ -123,6 +150,21 @@ async function readSkills(
 ): Promise<{ path: string; before: string | null; skills: SkillIndexEntry[] }> {
   const path = skillsFilePath(root, role);
   assertProjectLocal(root, path);
+  let info;
+  try {
+    info = await stat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { path, before: null, skills: [] };
+    }
+    throw error;
+  }
+  if (!info.isFile()) throw new Error(`skills.json for ${role} is not a file`);
+  if (info.size > SKILLS_FILE_MAX_BYTES) {
+    throw new Error(
+      `skills.json for ${role} exceeds ${SKILLS_FILE_MAX_BYTES} bytes`,
+    );
+  }
   const before = await readText(path);
   if (!before) return { path, before: null, skills: [] };
   let parsed: unknown;
@@ -149,8 +191,17 @@ export async function promoteSkillCandidate(
   role: string,
   id: string,
 ): Promise<PromoteResult> {
+  return withMemoryProjectLock(root, () => promoteSkillCandidateLocked(root, role, id));
+}
+
+async function promoteSkillCandidateLocked(
+  root: string,
+  role: string,
+  id: string,
+): Promise<PromoteResult> {
   const candidate = await readCandidate(root, role, id);
   if (!candidate) throw new Error(`learning candidate ${id} not found`);
+  verifyCandidateContent(candidate);
   if (candidate.kind !== "skill") {
     throw new Error(`candidate ${id} is not a skill candidate`);
   }
@@ -328,8 +379,19 @@ export async function rejectLearningCandidate(
   role: string,
   id: string,
 ): Promise<LearningCandidate> {
+  return withMemoryProjectLock(root, () =>
+    rejectLearningCandidateLocked(root, role, id),
+  );
+}
+
+async function rejectLearningCandidateLocked(
+  root: string,
+  role: string,
+  id: string,
+): Promise<LearningCandidate> {
   const candidate = await readCandidate(root, role, id);
   if (!candidate) throw new Error(`learning candidate ${id} not found`);
+  verifyCandidateContent(candidate);
   if (candidate.status !== "draft") {
     throw new Error(`candidate ${id} is already ${candidate.status}`);
   }

@@ -1,10 +1,12 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { registerLearningTools } from "../src/learning-tools.js";
 import {
+  candidateFilePath,
+  candidateHash,
   ensureLearningWorkspace,
   learningDeviceID,
   readAudit,
@@ -12,8 +14,18 @@ import {
   writeCandidate,
   type LearningCandidate,
 } from "../src/learning-store.js";
+import {
+  promoteSkillCandidate,
+  rejectLearningCandidate,
+} from "../src/learning-promote.js";
 import { undoBatch } from "../src/learning-audit.js";
-import { ensureAgentWorkspace, ensureProjectWorkspace, listSkills } from "../src/memory-store.js";
+import {
+  ensureAgentWorkspace,
+  ensureProjectWorkspace,
+  listSkills,
+  roleDir,
+  SKILLS_FILE_MAX_BYTES,
+} from "../src/memory-store.js";
 import { appendUsage, readUsage } from "../src/learning-usage.js";
 import { registerTools } from "../src/tools.js";
 import type { Ctx } from "../src/state-sync.js";
@@ -55,9 +67,31 @@ function fakeCtx(projectRoot: string, tools: Map<string, any>): Ctx {
   } as unknown as Ctx;
 }
 
-function candidate(id: string, skillID: string): LearningCandidate {
+function candidateHashOf(value: LearningCandidate): string {
+  return `sha256:${candidateHash({
+    kind: value.kind,
+    scope: value.scope,
+    op: value.op,
+    ...(value.proposedSkillID ? { proposedSkillID: value.proposedSkillID } : {}),
+    ...(value.targetID ? { targetID: value.targetID } : {}),
+    ...(value.targetIDs ? { targetIDs: value.targetIDs } : {}),
+    ...(value.title !== undefined ? { title: value.title } : {}),
+    ...(value.description !== undefined ? { description: value.description } : {}),
+    ...(value.trigger ? { trigger: value.trigger } : {}),
+    ...(value.keywords ? { keywords: value.keywords } : {}),
+    ...(value.body !== undefined ? { body: value.body } : {}),
+    ...(value.files ? { files: value.files } : {}),
+    ...(value.ops ? { ops: value.ops } : {}),
+  })}`;
+}
+
+function candidate(
+  id: string,
+  skillID: string,
+  overrides: Partial<LearningCandidate> = {},
+): LearningCandidate {
   const now = new Date().toISOString();
-  return {
+  const base: LearningCandidate = {
     version: 1,
     id,
     kind: "skill",
@@ -77,9 +111,17 @@ function candidate(id: string, skillID: string): LearningCandidate {
     createdAt: now,
     updatedAt: now,
     sourceSessions: ["ses_backend"],
-    contentHash: "hash",
+    contentHash: "",
     auditBatch: null,
     promotedSkillID: null,
+    ...overrides,
+  };
+  return {
+    ...base,
+    contentHash:
+      overrides.contentHash !== undefined
+        ? overrides.contentHash
+        : candidateHashOf(base),
   };
 }
 
@@ -186,8 +228,7 @@ describe("learning promote/reject (P1)", () => {
 
   it("writes skill resources, frontmatter and audit, and undo restores them", async () => {
     const { project, tools } = await setup();
-    const draft: LearningCandidate = {
-      ...candidate("cand-eeeeeeeeeeee", "resource-skill"),
+    const draft = candidate("cand-eeeeeeeeeeee", "resource-skill", {
       description: 'Description "resource" skill',
       body:
         "Use references/notes.md for the contract and run scripts/check.sh before release.",
@@ -195,7 +236,7 @@ describe("learning promote/reject (P1)", () => {
         { path: "references/notes.md", content: "# Notes\n\nUse stable cursors.\n" },
         { path: "scripts/check.sh", content: "#!/bin/sh\nset -eu\necho ok\n" },
       ],
-    };
+    });
     await writeCandidate(project, "backend", draft);
     const result = await tools.get("promote").execute(
       { id: draft.id, role: "backend" },
@@ -257,5 +298,68 @@ describe("learning promote/reject (P1)", () => {
     expect(updated?.status).toBe("rejected");
     const skills = await listSkills(project, "backend");
     expect(skills.some((skill) => skill.id === "reject-test")).toBe(false);
+  });
+
+  it("serializes concurrent promotes without losing skills.json entries", async () => {
+    const { project } = await setup();
+    const first = candidate("cand-111111111111", "concurrent-one");
+    const second = candidate("cand-222222222222", "concurrent-two", {
+      title: "Skill concurrent-two",
+      body: "Do the other concurrent test.",
+    });
+    await writeCandidate(project, "backend", first);
+    await writeCandidate(project, "backend", second);
+
+    await Promise.all([
+      promoteSkillCandidate(project, "backend", first.id),
+      promoteSkillCandidate(project, "backend", second.id),
+    ]);
+    const skills = await listSkills(project, "backend");
+    expect(skills.map((skill) => skill.id).sort()).toEqual([
+      "concurrent-one",
+      "concurrent-two",
+    ]);
+    expect((await readCandidate(project, "backend", first.id))?.status).toBe("promoted");
+    expect((await readCandidate(project, "backend", second.id))?.status).toBe("promoted");
+  });
+
+  it("rejects a candidate whose content was modified after its hash", async () => {
+    const { project } = await setup();
+    const draft = candidate("cand-333333333333", "tampered-skill");
+    await writeCandidate(project, "backend", draft);
+    const file = candidateFilePath(project, "backend", draft.id);
+    const stored = JSON.parse(await readFile(file, "utf8")) as LearningCandidate;
+    stored.title = "Tampered title";
+    await writeFile(file, `${JSON.stringify(stored, null, 2)}\n`, "utf8");
+
+    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
+      /content hash mismatch/,
+    );
+    await expect(rejectLearningCandidate(project, "backend", draft.id)).rejects.toThrow(
+      /content hash mismatch/,
+    );
+    expect((await readCandidate(project, "backend", draft.id))?.status).toBe("draft");
+    expect(await listSkills(project, "backend")).toEqual([]);
+  });
+
+  it("rejects candidates with a missing content hash", async () => {
+    const { project } = await setup();
+    const draft = candidate("cand-444444444444", "missing-hash", { contentHash: "" });
+    await writeCandidate(project, "backend", draft);
+    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
+      /content hash mismatch/,
+    );
+  });
+
+  it("rejects an oversized skills.json before parsing it", async () => {
+    const { project } = await setup();
+    const draft = candidate("cand-555555555555", "oversized-index");
+    await writeCandidate(project, "backend", draft);
+    const path = join(roleDir(project, "backend"), "skills.json");
+    await writeFile(path, " ".repeat(SKILLS_FILE_MAX_BYTES + 1), "utf8");
+    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
+      /exceeds .* bytes/,
+    );
+    expect((await readCandidate(project, "backend", draft.id))?.status).toBe("draft");
   });
 });
