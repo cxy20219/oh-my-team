@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,9 +13,7 @@ import {
 } from "@oh-my-team/core";
 import {
   clearRoleRegistry,
-  ensureChiefAgentFile,
   ensureRoleAgent,
-  normalizeAgentMarkdown,
   roleForAgent,
 } from "../src/agents.js";
 import { ensureAgentWorkspace, ensureProjectWorkspace } from "../src/memory-store.js";
@@ -174,7 +173,7 @@ describe("project identity", () => {
     expect((await ensureProjectInfo(project)).roles.docs?.agent).toBe("custom-docs");
   });
 
-  it("skips agent transform when the managed agent and file are unchanged", async () => {
+  it("skips agent transform when the live managed agent is unchanged", async () => {
     const project = await root();
     let transforms = 0;
     const ctx = {
@@ -201,9 +200,9 @@ describe("project identity", () => {
     } as unknown as Ctx;
 
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
-    expect(transforms).toBe(1);
+    expect(transforms).toBe(0);
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
-    expect(transforms).toBe(1);
+    expect(transforms).toBe(0);
   });
 
   it("uses agents/<role>/prompt.md as the role instructions", async () => {
@@ -223,60 +222,18 @@ describe("project identity", () => {
     expect(roleForAgent(agentID)?.instructions).toBe("# custom role prompt");
   });
 
-  it("initializes the project and writes a project-local Chief agent", async () => {
+  it("initializes project data without generating .opencode agent files", async () => {
     const project = await root();
     expect(isProjectInitialized(project)).toBe(false);
 
     await ensureProjectWorkspace(project, "main");
     expect(isProjectInitialized(project)).toBe(true);
-
-    const file = await ensureChiefAgentFile(agentCtx(), project);
-    const content = await readFile(file, "utf8");
-    expect(content).toContain("你是 Chief");
-    expect(content).toContain("mode: primary");
-    expect(content).toContain('hidden: false');
-
-    await writeFile(file, "# keep me\n", "utf8");
-    await ensureChiefAgentFile(agentCtx(), project);
-    expect(await readFile(file, "utf8")).toBe("# keep me\n");
-  });
-
-  it("normalizes permission order when comparing generated agent files", () => {
-    const left = [
-      "---",
-      'description: "x"',
-      "mode: primary",
-      "hidden: false",
-      "permissions:",
-      '  - action: "a"',
-      '    resource: "*"',
-      "    effect: allow",
-      '  - action: "b"',
-      '    resource: "*"',
-      "    effect: deny",
-      "---",
-      "",
-    ].join("\n");
-    const right = [
-      "---",
-      'description: "x"',
-      "mode: primary",
-      "hidden: false",
-      "permissions:",
-      '  - action: "b"',
-      '    resource: "*"',
-      "    effect: deny",
-      '  - action: "a"',
-      '    resource: "*"',
-      "    effect: allow",
-      "---",
-      "",
-    ].join("\n");
-
-    expect(left).not.toBe(right);
-    expect(normalizeAgentMarkdown(left)).toBe(normalizeAgentMarkdown(right));
-    expect(normalizeAgentMarkdown(left.replace("effect: deny", "effect: ask"))).not.toBe(
-      normalizeAgentMarkdown(right),
-    );
+    expect(existsSync(join(project, ".opencode"))).toBe(false);
+    expect(
+      await readFile(
+        join(project, ".oh-my-team", "agents", "chief", "prompt.md"),
+        "utf8",
+      ),
+    ).toContain("你是 Chief");
   });
 });

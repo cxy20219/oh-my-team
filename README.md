@@ -56,7 +56,8 @@ Projects that were not initialized do not get a Chief.
 
 `chief` — a primary team lead that plans, spawns, follows up, unblocks, and verifies. It is project-scoped and does not use subagents.
 
-Worker role agents are created on demand under `.opencode/agents/`:
+Worker role agents are registered at runtime from `project.json` roles and team
+state; no `.opencode/agents` files are generated:
 
 | role | default agent | title |
 |---|---|---|

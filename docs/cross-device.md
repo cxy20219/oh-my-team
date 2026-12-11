@@ -179,8 +179,8 @@ structure.
 ```
 
 `state.json` contains session IDs that only exist on the source device.
-Generated `.opencode/agents/team-*.md` files and the OpenCode session database
-also stay behind.
+OpenCode sessions and runtime agent registrations also stay behind; prompts and
+memory travel through `.oh-my-team/agents/<role>/`.
 
 ### On the target device
 

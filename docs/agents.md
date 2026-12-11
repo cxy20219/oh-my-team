@@ -27,52 +27,24 @@ behavior instead of replacing it.
 | `docs` | `team-<hash>-docs` | 文档维护 | README, API docs, changelog |
 | `review` | `team-<hash>-review` | 代码审查 | read-only diff review |
 
-`<hash>` is a six-character hash of the canonical project root. It keeps
+`<hash>` is the first eight characters of the stable project ID. It keeps
 agent IDs unique because `ctx.agent.transform` is server-wide.
 
-## Generated files
+## Runtime registration
 
-`team-init` writes the project-local Chief definition:
+The plugin does not generate `.opencode/agents/*.md` files. Chief and role
+agents are registered at runtime with `ctx.agent.transform` when the project is
+active:
 
-```text
-<project>/.opencode/agents/chief.md
-```
+- Chief is registered only after `team-init` creates `.oh-my-team/project.json`.
+- Role agents are registered from `project.json` roles and team state.
+- Worktree locations register the same role agents when their plugin setup runs.
+- All persistent data stays under `.oh-my-team/`.
 
-`team_spawn` writes one project-level file per role:
-
-```text
-<project>/.opencode/agents/team-<hash>-<role>.md
-```
-
-Worker files contain frontmatter only. The Markdown body stays empty so
-OpenCode does not replace the default build prompt. The Chief file embeds the
-Chief system prompt so it remains project-local even before the plugin
-transform runs. If the project has a user-customized `build` system prompt,
-that text is copied into worker files.
-
-```md
----
-description: "[oh-my-team] 负责 API、服务、数据层和后端测试"
-mode: primary
-hidden: false
-permissions:
-  - action: "*"
-    resource: "*"
-    effect: allow
-  - action: "subagent"
-    resource: "*"
-    effect: deny
-  - action: "shell"
-    resource: "git push *"
-    effect: ask
----
-```
-
-Files are added to `.git/info/exclude` as `.opencode/agents/team-*.md`.
-They are recreated on demand and are safe to delete. An existing managed file is
-kept as-is on later activations so the plugin does not rewrite Agent files and
-trigger OpenCode's file watcher; delete the file to regenerate it with the
-current build permissions.
+OpenCode does not scan `.oh-my-team/` for agent definitions, so there is no
+file-based agent layer to keep in sync. The tradeoff is that the plugin must be
+loaded for Chief and role agents to appear; if the plugin is disabled, only
+OpenCode's built-in agents exist.
 
 ## Per-agent prompt
 
@@ -83,9 +55,8 @@ Every role also has a Markdown prompt next to its memory and skills:
 ```
 
 The file is created from the role template on first use and is injected by the
-role `context` hook. The generated `.opencode/agents/*.md` body stays empty, so
-the OpenCode base harness prompt still applies; `prompt.md` only adds the role
-responsibilities and team collaboration rules.
+role `context` hook. OpenCode's base harness prompt still applies; `prompt.md`
+only adds the role responsibilities and team collaboration rules.
 
 `team_spawn` with `instructions` writes the override to this file, so the role
 keeps its own prompt across restarts. Delete the file to regenerate it from the

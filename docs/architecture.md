@@ -23,34 +23,38 @@ Future hosts implement the same core operations:
 | `.oh-my-team/state.json` | oh-my-team |
 | `.oh-my-team/SESSION_STATE.md` | oh-my-team |
 | `.oh-my-team/worktrees/` | oh-my-team |
-| `.opencode/agents/team-*.md` | oh-my-team (generated role agents) |
 | `AGENTS.md` / `harness/**` | harness-evolver or user |
 
 The plugin never writes `AGENTS.md` or `harness/**`.
 
 ## OpenCode integration
 
-- `ctx.agent.transform` registers `chief` and worker role agents.
-- Worker agents keep an empty system prompt to inherit build's default prompt;
-  role text is appended by `ctx.session.hook("context")`.
+- `ctx.agent.transform` registers `chief` and worker role agents at runtime.
+- Worker agents inherit build's default prompt; role text is appended by
+  `ctx.session.hook("context")` from `.oh-my-team/agents/<role>/prompt.md`.
 - `ctx.tool.transform` registers `team_*`.
-- `ctx.command.transform` registers `/team-*`.
+- `ctx.command.transform` registers `/team-init` and other team commands.
 - `ctx.session.instructions.entry.put` injects the short team state into sessions.
 - `ctx.event.subscribe` updates state on execution/idle/permission/form events.
 - `ctx.session.create/prompt/move/switchAgent/get` manages top-level sessions and
   assigns role agents.
 - Worktrees are created with the core Git helper under `.oh-my-team/worktrees/`.
 
-## Agent files
+## Agent registration
 
-Because agent transforms are server-wide while agent files are location-scoped,
-role agents use both:
+Agents are registered only at runtime:
 
-- `.opencode/agents/team-<project-hash>-<role>.md` for project-level persistence.
-- A matching transform for immediate availability.
-- Project-scoped IDs prevent collisions between open projects.
+- `team-init` writes `.oh-my-team/project.json` and registers project-local Chief.
+- Role agents are registered from `project.json` roles and team state.
+- Worktree locations register the same role agents during their plugin setup.
+- No `.opencode/agents` files are generated; all persistent prompts live under
+  `.oh-my-team/agents/<role>/prompt.md`.
 
-See [compatibility.md](compatibility.md) for the probes behind these decisions.
+OpenCode does not scan `.oh-my-team/` for file-based agents, so Chief and role
+agents exist only while the plugin is loaded. This is the cost of keeping all
+project agent data in one directory.
+
+See [compatibility.md](compatibility.md) for the earlier file-based probes.
 
 ## Next
 

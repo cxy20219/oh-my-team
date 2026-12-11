@@ -20,7 +20,8 @@ import {
   type TeamState,
   type TeamStatus,
 } from "@oh-my-team/core";
-import { agentFile, ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
+import { ensureRoleAgent, MANAGED_AGENT_PREFIX } from "./agents.js";
+import { rolePromptFile } from "./prompts.js";
 import { callerAttachments } from "./attachments.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
@@ -1384,7 +1385,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
     editor.add({
       name: "agents",
       description:
-        "List built-in role agent templates, generated project files, and current role assignments.",
+        "List built-in role agent templates, project prompts, and current role assignments.",
       input: emptySchema,
       options: { codemode: true },
       execute: async () => {
@@ -1396,12 +1397,12 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         } catch {
           sessions = [];
         }
-        const lines = ["| role | agent | file | status |", "|---|---|---|---|"];
+        const lines = ["| role | agent | prompt | status |", "|---|---|---|---|"];
         for (const template of DEFAULT_ROLE_TEMPLATES) {
           const session = sessions.find((item) => item.role === template.role);
           const agentID = session?.agent ?? projectRoleAgent(project, root, template.role);
           lines.push(
-            `| ${template.role} | ${agentID} | ${existsSync(agentFile(root, agentID)) ? "yes" : "no"} | ${session?.status ?? "-"} |`,
+            `| ${template.role} | ${agentID} | ${existsSync(rolePromptFile(root, template.role)) ? "yes" : "no"} | ${session?.status ?? "-"} |`,
           );
         }
         return { content: lines.join("\n") };
@@ -1501,9 +1502,11 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               }
               if (
                 agent.description?.startsWith(MANAGED_AGENT_PREFIX) &&
-                !existsSync(agentFile(root, session.agent))
+                !existsSync(rolePromptFile(root, session.role))
               ) {
-                issues.push(`${session.role}: agent file missing: ${agentFile(root, session.agent)}`);
+                issues.push(
+                  `${session.role}: prompt missing: ${rolePromptFile(root, session.role)}`,
+                );
               }
             } catch (error) {
               issues.push(`${session.role}: agent ${session.agent} check failed: ${String(error)}`);

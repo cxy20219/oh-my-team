@@ -12,7 +12,6 @@ import {
   CHIEF_COLOR,
   CHIEF_DESCRIPTION,
   chiefAgentPermissions,
-  ensureChiefAgentFile,
   ensureRoleAgent,
   getBuildAgent,
   registerRoleHook,
@@ -28,7 +27,7 @@ import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
-import { ensureProjectWorkspace } from "./memory-store.js";
+import { ensureProjectWorkspace, ensureAgentWorkspace } from "./memory-store.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 
@@ -92,8 +91,8 @@ async function initializeProject(
 
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
   const build = await getBuildAgent(ctx);
+  await ensureAgentWorkspace(root, "chief");
   const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
-  await ensureChiefAgentFile(ctx, root);
   await ctx.agent.transform((editor) => {
     editor.update(agentID, (agent) => {
       agent.name = "Chief" as typeof agent.name;
