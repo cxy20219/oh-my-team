@@ -10,7 +10,7 @@ import {
   roleAgentIDForProject,
   writeTeamState,
 } from "@oh-my-team/core";
-import { ensureRoleAgent } from "../src/agents.js";
+import { ensureRoleAgent, normalizeAgentMarkdown } from "../src/agents.js";
 import { ensureProjectWorkspace } from "../src/memory-store.js";
 import {
   ensureProjectInfo,
@@ -197,5 +197,44 @@ describe("project identity", () => {
     expect(transforms).toBe(1);
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
     expect(transforms).toBe(1);
+  });
+
+  it("normalizes permission order when comparing generated agent files", () => {
+    const left = [
+      "---",
+      'description: "x"',
+      "mode: primary",
+      "hidden: false",
+      "permissions:",
+      '  - action: "a"',
+      '    resource: "*"',
+      "    effect: allow",
+      '  - action: "b"',
+      '    resource: "*"',
+      "    effect: deny",
+      "---",
+      "",
+    ].join("\n");
+    const right = [
+      "---",
+      'description: "x"',
+      "mode: primary",
+      "hidden: false",
+      "permissions:",
+      '  - action: "b"',
+      '    resource: "*"',
+      "    effect: deny",
+      '  - action: "a"',
+      '    resource: "*"',
+      "    effect: allow",
+      "---",
+      "",
+    ].join("\n");
+
+    expect(left).not.toBe(right);
+    expect(normalizeAgentMarkdown(left)).toBe(normalizeAgentMarkdown(right));
+    expect(normalizeAgentMarkdown(left.replace("effect: deny", "effect: ask"))).not.toBe(
+      normalizeAgentMarkdown(right),
+    );
   });
 });

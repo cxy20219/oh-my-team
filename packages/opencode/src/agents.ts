@@ -140,6 +140,56 @@ function fileIsManaged(file: string): boolean {
   }
 }
 
+/**
+ * Compare generated agent files without depending on permission rule order.
+ * OpenCode can merge the same rules in a different order for different
+ * locations; treating that as a change causes repeated writes and watcher
+ * churn on every activation.
+ */
+export function normalizeAgentMarkdown(markdown: string): string {
+  const start = markdown.indexOf("---\n");
+  if (start !== 0) return markdown;
+  const end = markdown.indexOf("\n---", 4);
+  if (end === -1) return markdown;
+
+  const head = markdown.slice(4, end).split("\n");
+  const body = markdown.slice(end + 4);
+  const lines: string[] = [];
+  const blocks: string[][] = [];
+  let hasPermissions = false;
+
+  for (let index = 0; index < head.length; index += 1) {
+    const line = head[index]!;
+    if (line === "permissions:") {
+      hasPermissions = true;
+      continue;
+    }
+    if (line.startsWith("  - ")) {
+      const block = [line];
+      while (index + 1 < head.length && head[index + 1]!.startsWith("    ")) {
+        block.push(head[index + 1]!);
+        index += 1;
+      }
+      blocks.push(block);
+      continue;
+    }
+    lines.push(line);
+  }
+
+  if (hasPermissions) {
+    if (blocks.length === 0) {
+      lines.push("permissions: []");
+    } else {
+      lines.push("permissions:");
+      blocks
+        .sort((left, right) => left.join("\n").localeCompare(right.join("\n")))
+        .forEach((block) => lines.push(...block));
+    }
+  }
+
+  return `---\n${lines.join("\n")}\n---${body}`;
+}
+
 async function writeAgentFile(input: {
   projectRoot: string;
   location?: string;
@@ -178,7 +228,12 @@ async function writeAgentFile(input: {
     if (exists) {
       const current = readFileSync(target, "utf8");
       if (!current.includes(MANAGED_AGENT_PREFIX)) continue;
-      if (current === markdown) continue;
+      if (
+        current === markdown ||
+        normalizeAgentMarkdown(current) === normalizeAgentMarkdown(markdown)
+      ) {
+        continue;
+      }
     } else {
       created = true;
     }
@@ -271,17 +326,19 @@ export async function ensureRoleAgent(
   }
 
   await ensureAgentWorkspace(projectRoot, input.role);
-  const written = await writeAgentFile({
-    projectRoot,
-    location: ctx.location?.directory,
-    agentID,
-    description,
-    hidden: input.hidden ?? false,
-    ...(color ? { color } : {}),
-    ...(input.model ? { model: input.model } : {}),
-    permissions,
-    ...(build?.system ? { system: build.system } : {}),
-  });
+  const written = fileManaged
+    ? { file, created: false, changed: false }
+    : await writeAgentFile({
+        projectRoot,
+        location: ctx.location?.directory,
+        agentID,
+        description,
+        hidden: input.hidden ?? false,
+        ...(color ? { color } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        permissions,
+        ...(build?.system ? { system: build.system } : {}),
+      });
   if (written.created || written.changed) {
     log(projectRoot, "INFO", "agent file written", {
       role: input.role,
@@ -308,9 +365,7 @@ export async function ensureRoleAgent(
     existing.mode === "primary" &&
     existing.hidden === (input.hidden ?? false) &&
     (!color || existing.color === color) &&
-    modelMatches &&
-    !build?.request &&
-    build?.steps === undefined;
+    modelMatches;
 
   if (!unchanged) {
     await ctx.agent.transform((editor) => {

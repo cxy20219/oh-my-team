@@ -39,9 +39,13 @@ import 失败。OpenCode 按 location 激活插件；插件激活失败会让该
 - 根因：`opencode reload` 会短暂卸载并重建所有 location；桌面端收到
   `agent.updated` 后刷新 Agent 列表，落在重建窗口内就会 404。Agent 文件和
   会话实际创建成功。
-- 做法：创建 Agent 不依赖 `opencode reload`；优先走运行时 `team_spawn` /
-  `ensureRoleAgent`。必须 reload 时先关闭桌面端，或接受短暂弹窗。插件只写
-  内容发生变化的 Agent 文件，减少 watcher 和 `agent.updated` 次数。
+- 放大因素：插件激活早期读到的 build 权限不完整（缺少 browser deny 规则），
+  后续读到完整权限，于是同一批 Agent 文件在一次激活中被写两次，触发额外
+  watcher 和 `agent.updated`。
+- 做法：已有 managed Agent 文件在后续激活中不再重写，只有文件缺失时创建；
+  删除文件才会按当前 build 权限重建。这样 activation 不再产生 Agent 文件
+  watcher 事件。
+- 必须 reload 时先关闭桌面端，或接受短暂弹窗；创建 Agent 不要依赖 reload。
 
 ## 验证
 

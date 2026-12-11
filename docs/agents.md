@@ -59,7 +59,10 @@ permissions:
 ```
 
 Files are added to `.git/info/exclude` as `.opencode/agents/team-*.md`.
-They are recreated on demand and are safe to delete.
+They are recreated on demand and are safe to delete. An existing managed file is
+kept as-is on later activations so the plugin does not rewrite Agent files and
+trigger OpenCode's file watcher; delete the file to regenerate it with the
+current build permissions.
 
 ## Assignment
 
