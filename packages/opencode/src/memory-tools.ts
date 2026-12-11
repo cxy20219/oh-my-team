@@ -65,18 +65,20 @@ function targetScope(
 }
 
 /**
- * Team memory is injected into every team session, so only the Chief may
- * modify it. Workers keep write access to their own agent memory.
+ * Workers may add team-level facts and remove entries they added themselves.
+ * Bulk maintenance (apply/tidy/undo) stays with the Chief so a worker cannot
+ * rewrite or erase another role's shared memory.
  */
 function assertCanWriteScope(
   role: TeamRole,
   value: "own" | "team" | undefined,
+  action: "remember" | "forget" | "maintenance" = "maintenance",
 ): void {
-  if (value === "team" && role.role !== "chief") {
-    throw new Error(
-      "team memory is maintained by the Chief; workers can only write their own memory",
-    );
-  }
+  if (value !== "team" || role.role === "chief") return;
+  if (action === "remember" || action === "forget") return;
+  throw new Error(
+    "team memory maintenance is Chief-only; workers can remember or forget their own team entries",
+  );
 }
 
 function usageLine(entries: MemoryEntry[], scope: MemoryScope): string {
@@ -145,7 +147,7 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { text: string; scope?: "own" | "team"; pinned?: boolean };
-        assertCanWriteScope(role, value.scope);
+        assertCanWriteScope(role, value.scope, "remember");
         if (!value.text?.trim()) throw new Error("text is required");
         const scope = targetScope(role, value.scope);
         const result = await mutateMemory(
@@ -187,11 +189,18 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { id: string; scope?: "own" | "team" };
-        assertCanWriteScope(role, value.scope);
+        assertCanWriteScope(role, value.scope, "forget");
         const scope = targetScope(role, value.scope);
         const before = await readEntries(root, scope);
-        if (!before.some((entry) => entry.id === value.id)) {
+        const entry = before.find((item) => item.id === value.id);
+        if (!entry) {
           throw new Error(`memory entry ${value.id} not found`);
+        }
+        if (scope.kind === "team" && role.role !== "chief") {
+          const ownSources = new Set([role.role, `instant:${role.role}`]);
+          if (!ownSources.has(entry.source)) {
+            throw new Error("workers can only forget team entries they added");
+          }
         }
         const result = await mutateMemory(
           root,

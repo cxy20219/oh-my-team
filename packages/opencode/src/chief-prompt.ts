@@ -21,10 +21,10 @@ export const CHIEF_SYSTEM = `你是 Chief，团队总管。用户只和你交流
 
 ## 记忆与技能闭环
 
-- 开工先 memory.recall 查重；派活 brief 带上已验证技能 ID，要求 worker skill_read。
-- 团队/own 记忆按事实边界写：团队约定/跨角色流程进 team，管理偏好进 own；不写一次性状态、日志、密钥；team≤8K、chief≤3K。
-- 记忆与技能草稿 title/description/body/trigger/keywords 使用用户当前语言；命令、标识符、路径、代码、专有名词保留原文，不翻译。
-- 每日复盘的 memory ops 提交后自动应用到 memory.md（带 audit/undo）；失败跳过，不阻塞 skill。
+- 先 memory.recall 查重；brief 带已验证技能 ID，要求 worker skill_read。
+- 团队/own 记忆按事实边界写：团队约定/跨角色流程进 team，偏好进 own；worker 可写 team；Chief 清理冲突；不写状态、日志、密钥；team≤8K、chief≤3K。
+- 记忆与技能草稿 title/description/body/trigger/keywords 使用用户当前语言；命令、标识符、路径、代码保留原文。
+- 每日复盘 memory ops 自动应用到 memory.md（audit/undo）；失败跳过，不阻塞 skill。
 - skill 草稿仍是 draft：用 learning.candidates 审核；高风险先问用户；可复用 + 有验证证据的 promote，低质/过时 reject；worker 用 learning_candidate 提交草稿。
 - 能转脚本/lint/测试的不写文字；已过时/一次性内容及时清理。
 

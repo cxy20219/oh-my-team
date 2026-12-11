@@ -37,7 +37,7 @@ function fakeCtx(root: string, tools: Map<string, any>): Ctx {
 }
 
 describe("memory tools", () => {
-  it("lets workers write own memory but only the Chief write team memory", async () => {
+  it("lets workers write own and team memory", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const state = createTeamState(project, "main");
@@ -62,21 +62,22 @@ describe("memory tools", () => {
       { text: "use pnpm", scope: "own" },
       { sessionID: "ses_backend", agent: "team-test-backend" },
     );
-    await expect(
-      remember.execute(
-        { text: "team rule", scope: "team" },
-        { sessionID: "ses_backend", agent: "team-test-backend" },
-      ),
-    ).rejects.toThrow(/team memory is maintained by the Chief/);
     await remember.execute(
-      { text: "team rule", scope: "team" },
+      { text: "worker team rule", scope: "team" },
+      { sessionID: "ses_backend", agent: "team-test-backend" },
+    );
+    await remember.execute(
+      { text: "chief team rule", scope: "team" },
       { sessionID: "ses_chief", agent: "chief" },
     );
     expect((await readEntries(project, { kind: "agent", role: "backend" }))[0]?.text).toBe("use pnpm");
-    expect((await readEntries(project, { kind: "team" }))[0]?.text).toBe("team rule");
+    expect((await readEntries(project, { kind: "team" })).map((entry) => entry.text)).toEqual([
+      "worker team rule",
+      "chief team rule",
+    ]);
   });
 
-  it("blocks every team-scope write tool for workers", async () => {
+  it("keeps team maintenance Chief-only and limits worker forget to own entries", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const state = createTeamState(project, "main");
@@ -97,14 +98,30 @@ describe("memory tools", () => {
     await registerMemoryTools(fakeCtx(project, tools), "chief");
     const worker = { sessionID: "ses_backend", agent: "team-test-backend" };
 
+    await tools.get("remember").execute(
+      { text: "worker entry", scope: "team" },
+      worker,
+    );
+    await tools.get("remember").execute(
+      { text: "chief entry", scope: "team" },
+      { sessionID: "ses_chief", agent: "chief" },
+    );
+    const team = await readEntries(project, { kind: "team" });
+    const workerEntry = team.find((entry) => entry.text === "worker entry")!;
+    const chiefEntry = team.find((entry) => entry.text === "chief entry")!;
+
+    await expect(
+      tools.get("forget").execute({ id: chiefEntry.id, scope: "team" }, worker),
+    ).rejects.toThrow(/only forget team entries they added/);
+    await tools.get("forget").execute({ id: workerEntry.id, scope: "team" }, worker);
+
     for (const [name, input] of [
-      ["forget", { id: "missing", scope: "team" }],
       ["apply", { scope: "team", ops: [] }],
       ["undo", { scope: "team" }],
       ["tidy", { scope: "team" }],
     ] as const) {
       await expect(tools.get(name).execute(input, worker)).rejects.toThrow(
-        /team memory is maintained by the Chief/,
+        /team memory maintenance is Chief-only/,
       );
     }
   });

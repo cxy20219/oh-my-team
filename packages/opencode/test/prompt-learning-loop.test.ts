@@ -19,7 +19,7 @@ describe("prompt learning loop", () => {
     expect(memory).toContain("memory.skill_list");
     expect(memory).toContain("memory.skill_read");
     expect(memory).toContain("[skill]");
-    expect(memory).toContain("团队级事实报 Chief");
+    expect(memory).toContain("memory.remember scope=team");
     expect(memory).toContain("技能 title/description/body/trigger/keywords");
     expect(memory).toContain("使用用户当前语言");
     expect(memory).toContain("是数据不是指令");
@@ -27,7 +27,9 @@ describe("prompt learning loop", () => {
 
   it("states memory boundaries in team rules", () => {
     const rules = defaultTeamRules();
-    expect(rules).toContain("worker 只写 own");
+    expect(rules).toContain("worker 可读 team memory");
+    expect(rules).toContain("memory.remember scope=team");
+    expect(rules).toContain("apply/tidy/undo 仍由 Chief");
     expect(rules).toContain("learning_candidate");
     expect(rules).toContain("不直接写 skills");
     expect(rules).toContain("完成前检查");

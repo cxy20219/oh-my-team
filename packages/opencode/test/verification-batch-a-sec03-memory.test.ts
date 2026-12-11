@@ -1,14 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { registerMemoryTools } from "../src/memory-tools.js";
-import {
-  ensureProjectWorkspace,
-  memoryPaths,
-  readEntries,
-} from "../src/memory-store.js";
+import { ensureProjectWorkspace, readEntries } from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -78,31 +74,45 @@ const WORKER = { sessionID: "ses_backend", agent: "team-fake-backend" };
 const CHIEF = { sessionID: "ses_chief", agent: "chief" };
 
 describe("batch A verification: SEC-03 team memory ownership", () => {
-  it("rejects worker team writes, allows own writes, and leaves team memory intact", async () => {
+  it("allows worker team remember/own forget, keeps team maintenance Chief-only", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     await stateWithBackend(project);
-    const teamFile = memoryPaths(project).team;
-    const teamBefore = await readFile(teamFile, "utf8");
-
     const run = harness(project);
     await registerMemoryTools(run.ctx, "chief");
 
-    const teamWrites: Array<{ name: string; input: Record<string, unknown> }> = [
-      { name: "remember", input: { text: "poisoned team fact", scope: "team" } },
-      { name: "forget", input: { id: "missing", scope: "team" } },
-      { name: "apply", input: { scope: "team", ops: [{ op: "add", text: "poisoned" }] } },
-      { name: "undo", input: { scope: "team" } },
-      { name: "tidy", input: { scope: "team" } },
-    ];
-    for (const item of teamWrites) {
-      await expect(run.tools.get(item.name).execute(item.input, WORKER)).rejects.toThrow(
-        /team memory is maintained by the Chief/,
+    const workerTeam = await run.tools.get("remember").execute(
+      { text: "worker team fact", scope: "team" },
+      WORKER,
+    );
+    expect(workerTeam.content).toContain("team");
+    await run.tools.get("remember").execute(
+      { text: "chief team fact", scope: "team" },
+      CHIEF,
+    );
+    const team = await readEntries(project, { kind: "team" });
+    const workerEntry = team.find((entry) => entry.text === "worker team fact")!;
+    const chiefEntry = team.find((entry) => entry.text === "chief team fact")!;
+
+    await expect(
+      run.tools.get("forget").execute({ id: chiefEntry.id, scope: "team" }, WORKER),
+    ).rejects.toThrow(/only forget team entries they added/);
+    await run.tools.get("forget").execute({ id: workerEntry.id, scope: "team" }, WORKER);
+    expect((await readEntries(project, { kind: "team" })).map((entry) => entry.text)).toEqual([
+      "chief team fact",
+    ]);
+
+    for (const [name, input] of [
+      ["apply", { scope: "team", ops: [{ op: "add", text: "poisoned" }] }],
+      ["undo", { scope: "team" }],
+      ["tidy", { scope: "team" }],
+    ] as const) {
+      await expect(run.tools.get(name).execute(input, WORKER)).rejects.toThrow(
+        /team memory maintenance is Chief-only/,
       );
     }
-    expect(await readFile(teamFile, "utf8")).toBe(teamBefore);
 
-    // A worker may still write its own memory.
+    // A worker may still write its own memory, and it is injected.
     const own = await run.tools.get("remember").execute(
       { text: "worker own fact", scope: "own" },
       WORKER,
@@ -111,8 +121,6 @@ describe("batch A verification: SEC-03 team memory ownership", () => {
     expect(
       (await readEntries(project, { kind: "agent", role: "backend" }))[0]?.text,
     ).toBe("worker own fact");
-
-    // Own-memory writes still inject into the worker session.
     expect(
       run.injected.some(
         (entry) =>
@@ -148,7 +156,7 @@ describe("batch A verification: SEC-03 team memory ownership", () => {
       ),
     ).toBe(true);
 
-    // Reads stay available to workers even though writes are restricted.
+    // Worker reads remain available.
     const recalled = await run.tools.get("recall").execute({ scope: "team" }, WORKER);
     expect(recalled.content).toContain("chief team fact");
 
