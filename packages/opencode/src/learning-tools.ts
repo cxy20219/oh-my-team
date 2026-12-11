@@ -146,10 +146,6 @@ async function markSkipped(root: string, role: string): Promise<void> {
   });
 }
 
-function candidateSummary(candidate: LearningCandidate): string {
-  return `${candidate.id} (${candidate.kind}, ${candidate.scope}) ${candidate.title ?? candidate.proposedSkillID ?? "memory"}`.trim();
-}
-
 async function runReview(
   ctx: Ctx,
   root: string,

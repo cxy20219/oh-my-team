@@ -588,6 +588,13 @@ export async function readCandidate(
       undefined,
     );
     if (!candidate || candidate.version !== 1 || candidate.id !== id) return undefined;
+    if (
+      (candidate.kind !== "skill" && candidate.kind !== "memory") ||
+      !Array.isArray(candidate.evidence) ||
+      typeof candidate.contentHash !== "string"
+    ) {
+      return undefined;
+    }
     return candidate;
   } catch {
     return undefined;
@@ -686,6 +693,13 @@ export async function readAudit(
       undefined,
     );
     if (!audit || audit.version !== 1 || audit.batch !== batch) return undefined;
+    if (
+      !Array.isArray(audit.changes) ||
+      !audit.schedule ||
+      typeof audit.schedule !== "object"
+    ) {
+      return undefined;
+    }
     return audit;
   } catch {
     return undefined;
