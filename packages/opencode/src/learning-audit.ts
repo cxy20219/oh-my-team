@@ -286,6 +286,9 @@ export async function undoBatch(
   if (audit.status !== "committed" || audit.kind !== "review") {
     throw new Error(`audit batch ${batchID} is not a committed review`);
   }
+  if (audit.deviceID !== deviceID) {
+    throw new Error("cannot undo another device's learning batch");
+  }
   const current = new Map<string, string | null>();
   for (const change of audit.changes) {
     const path = join(root, change.path);

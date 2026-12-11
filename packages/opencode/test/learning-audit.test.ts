@@ -116,6 +116,10 @@ describe("learning audit", () => {
     expect(schedule.lastReviewAt).toBe("2026-12-11T10:00:00.000Z");
     expect(schedule.cursor["dev-test"]?.sessions.ses_a?.lastMessageID).toBe("msg_1");
 
+    await expect(
+      undoBatch(project, "backend", committed.audit.batch, "dev-other"),
+    ).rejects.toThrow("another device");
+
     const undone = await undoBatch(project, "backend", committed.audit.batch, "dev-test");
     expect(undone.restored).toHaveLength(2);
     expect(await readCandidate(project, "backend", first.id)).toBeUndefined();

@@ -281,7 +281,7 @@ export function renderSkillCatalog(
 ): string {
   if (skills.length === 0) return "";
   const safe = (value: string): string => escapeBoundaryText(value);
-  const header = `<oh-my-team-skills role="${safe(role)}">`;
+  const header = `<oh-my-team-skills role="${safe(role).replace(/"/g, "&quot;")}">`;
   const footer = "</oh-my-team-skills>";
   const lines: string[] = [];
   let used = Array.from(header).length + Array.from(footer).length + 2;
