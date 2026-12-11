@@ -174,6 +174,28 @@ describe("learning cursor", () => {
     expect(cursor.sessions).toEqual({});
   });
 
+  it("excludes sessions from another project or outside the root", async () => {
+    const project = await seededProject([{ role: "backend", sessionID: "ses_worker" }]);
+    const schedule = { ...(await readSchedule(project, "backend")), timezone: "UTC" };
+    const ctx = {
+      location: { project: { canonical: project, id: "proj_test" } },
+      session: {
+        get: async () => ({
+          projectID: "proj_other",
+          location: { directory: project },
+          agent: "team-test-backend",
+          time: {},
+        }),
+        context: async () => [message("msg_1", "user", "foreign fact", 1)],
+      },
+    } as unknown as Ctx;
+    const batch = await collectLearningBatch(ctx, project, "backend", schedule, "dev-test", {
+      now: new Date("2026-12-11T12:00:00.000Z"),
+    });
+    expect(batch.messages).toEqual([]);
+    expect(batch.warnings.some((warning) => warning.includes("another project"))).toBe(true);
+  });
+
   it("uses the timezone date key", () => {
     const now = new Date("2026-12-11T17:00:00.000Z");
     expect(dateKey(now, "Asia/Shanghai")).toBe("2026-12-12");

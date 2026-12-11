@@ -1,4 +1,5 @@
 import { readTeamState } from "@oh-my-team/core";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   deviceCursor,
   LEARNING_CHAR_BUDGET,
@@ -146,9 +147,26 @@ async function discoverSessions(
     warnings.push(`session limit reached; reviewing ${sessions.length} of ${ids.size}`);
   }
   const missing: string[] = [];
+  const projectID = ctx.location?.project?.id;
   for (const sessionID of [...sessions]) {
     try {
-      await ctx.session.get({ sessionID });
+      const info = (await ctx.session.get({ sessionID })) as {
+        projectID?: string;
+        location?: { directory?: string };
+      };
+      if (projectID && info.projectID && info.projectID !== projectID) {
+        sessions.splice(sessions.indexOf(sessionID), 1);
+        warnings.push(`session ${sessionID} belongs to another project`);
+        continue;
+      }
+      const directory = info.location?.directory;
+      if (directory) {
+        const rel = relative(resolve(root), resolve(directory));
+        if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+          sessions.splice(sessions.indexOf(sessionID), 1);
+          warnings.push(`session ${sessionID} is outside the project`);
+        }
+      }
     } catch {
       missing.push(sessionID);
       sessions.splice(sessions.indexOf(sessionID), 1);
