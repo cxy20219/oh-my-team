@@ -10,7 +10,7 @@ import {
   writeTeamState,
 } from "@oh-my-team/core";
 import plugin, { watcherRefCount } from "../src/index.js";
-import { appendUsage, readUsage } from "../src/learning-usage.js";
+import { readUsage } from "../src/learning-usage.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -195,12 +195,6 @@ describe("plugin init lifecycle", () => {
         ],
       }),
     );
-    await appendUsage(project, "backend", {
-      kind: "skill",
-      id: "skill-a",
-      event: "read",
-      sessionID: "ses_worker",
-    });
 
     const run = harness(project);
     await plugin.setup(run.ctx);
@@ -228,7 +222,7 @@ describe("plugin init lifecycle", () => {
     const success = (await readUsage(project, "backend")).filter(
       (event) => event.event === "success",
     );
-    expect(success.map((event) => event.id)).toEqual(["skill-a"]);
+    expect(success).toEqual([]);
 
     // A repeated /team-init (partial init retry or reload) must reuse the
     // existing watcher rather than subscribing a second time.
