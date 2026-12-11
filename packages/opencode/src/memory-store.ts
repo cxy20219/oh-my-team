@@ -537,6 +537,15 @@ export async function mutateMemory(
     const applied = applyMemoryOps(before, action.ops ?? [], { source: by });
     const limit = memoryLimit(scope);
     const overflow = planOverflow(applied.entries, limit);
+    const usage = memoryUsage(overflow.kept, limit);
+    const beforeUsage = memoryUsage(before, limit);
+    // Reject growth past the hard limit, but still allow reducing an already
+    // over-limit file so users can recover it with forget/apply.
+    if (usage.used > limit && usage.used >= beforeUsage.used) {
+      throw new Error(
+        `memory exceeds ${limit} characters (used ${usage.used}); remove or unpin entries`,
+      );
+    }
     const result = await writeMemoryUnlocked(projectRoot, scope, overflow.kept, {
       by,
       op: action.reason ?? "update",

@@ -11,6 +11,11 @@ import {
 
 export const TEAM_DIR = ".oh-my-team";
 
+export const MARK_LIMITS = {
+  current: 500,
+  blocker: 2_000,
+} as const;
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -215,8 +220,18 @@ export async function markSession(
       }
       session.status = patch.status;
     }
-    if (patch.current !== undefined) session.current = patch.current;
-    if (patch.blocker !== undefined) session.blocker = patch.blocker;
+    if (patch.current !== undefined) {
+      if (patch.current.length > MARK_LIMITS.current) {
+        throw new Error(`current exceeds ${MARK_LIMITS.current} characters`);
+      }
+      session.current = patch.current;
+    }
+    if (patch.blocker !== undefined) {
+      if (patch.blocker.length > MARK_LIMITS.blocker) {
+        throw new Error(`blocker exceeds ${MARK_LIMITS.blocker} characters`);
+      }
+      session.blocker = patch.blocker;
+    }
     if (patch.promptedAt !== undefined) session.promptedAt = patch.promptedAt;
     if (patch.sessionID !== undefined) session.sessionID = patch.sessionID;
     if (patch.directory !== undefined) session.directory = patch.directory;
@@ -229,8 +244,11 @@ export async function markSession(
   return saved;
 }
 
-function mdCell(value: string): string {
-  return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+function mdCell(value: string, limit: number): string {
+  const flat = value.replaceAll("|", "\\|").replaceAll("\n", " ");
+  const chars = Array.from(flat);
+  if (chars.length <= limit) return flat;
+  return `${chars.slice(0, limit).join("")}…[truncated ${chars.length - limit}]`;
 }
 
 export function renderSessionState(state: TeamState): string {
@@ -246,12 +264,15 @@ export function renderSessionState(state: TeamState): string {
   ];
   for (const session of state.sessions) {
     lines.push(
-      `| ${mdCell(session.role)} | ${mdCell(session.title)} | ${mdCell(
+      `| ${mdCell(session.role, 120)} | ${mdCell(session.title, 200)} | ${mdCell(
         session.sessionID ?? "",
-      )} | ${session.status} | ${mdCell(session.current)} | ${mdCell(
+        128,
+      )} | ${session.status} | ${mdCell(session.current, MARK_LIMITS.current)} | ${mdCell(
         session.directory,
-      )} | ${mdCell(session.blocker)} | ${session.updatedAt} | ${mdCell(
+        1_000,
+      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} | ${session.updatedAt} | ${mdCell(
         session.agent ?? "",
+        200,
       )} |`,
     );
   }

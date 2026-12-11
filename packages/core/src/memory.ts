@@ -6,6 +6,8 @@ export const MEMORY_LIMITS = {
   agent: 1_000,
 } as const;
 
+export const MEMORY_ENTRY_LIMIT = 2_000;
+
 export type MemoryScopeKind = "team" | "agent";
 
 export interface MemoryScope {
@@ -139,6 +141,15 @@ export function renderMemory(scope: MemoryScope, entries: MemoryEntry[]): string
   }`;
 }
 
+function assertEntrySize(body: string): void {
+  const size = Array.from(body).length;
+  if (size > MEMORY_ENTRY_LIMIT) {
+    throw new Error(
+      `memory entry exceeds ${MEMORY_ENTRY_LIMIT} characters (got ${size})`,
+    );
+  }
+}
+
 export function applyMemoryOps(
   entries: MemoryEntry[],
   ops: MemoryOp[],
@@ -151,6 +162,7 @@ export function applyMemoryOps(
     if (op.op === "add") {
       const body = cleanEntryText(op.text);
       if (!body) continue;
+      assertEntrySize(body);
       next.push({
         id: newEntryId(next),
         text: body,
@@ -171,6 +183,7 @@ export function applyMemoryOps(
     const entry = next[index]!;
     if (op.text !== undefined) {
       const body = cleanEntryText(op.text);
+      if (body) assertEntrySize(body);
       if (body && body !== entry.text) {
         entry.text = body;
         changed = true;

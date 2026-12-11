@@ -5,6 +5,7 @@ import {
   createProjectWorktree,
   DEFAULT_ROLE_TEMPLATES,
   findSession,
+  MARK_LIMITS,
   markSession,
   migrateLegacyState,
   readPlan,
@@ -58,7 +59,7 @@ const planSchema = {
   properties: {
     base: { type: "string" },
     goal: { type: "string" },
-    acceptance: { type: "array", items: { type: "string" } },
+    acceptance: { type: "array", items: { type: "string" }, maxItems: 20 },
     nonGoals: { type: "array", items: { type: "string" } },
     milestones: { type: "array", items: { type: "string" } },
     communication: { type: "string" },
@@ -78,6 +79,7 @@ const planSchema = {
     },
     workstreams: {
       type: "array",
+      maxItems: 50,
       items: {
         type: "object",
         properties: {
@@ -104,6 +106,7 @@ const spawnSchema = {
     base: { type: "string" },
     sessions: {
       type: "array",
+      maxItems: 20,
       items: {
         type: "object",
         properties: {
@@ -175,8 +178,8 @@ const markSchema = {
       type: "string",
       enum: ["planned", "running", "blocked", "review", "done"],
     },
-    current: { type: "string" },
-    blocker: { type: "string" },
+    current: { type: "string", maxLength: MARK_LIMITS.current },
+    blocker: { type: "string", maxLength: MARK_LIMITS.blocker },
   },
   required: ["role", "status"],
   additionalProperties: false,
@@ -227,7 +230,7 @@ const verifySchema = {
   type: "object",
   properties: {
     roles: { type: "array", items: { type: "string" } },
-    commands: { type: "array", items: { type: "string" } },
+    commands: { type: "array", items: { type: "string" }, maxItems: 50 },
     timeoutMs: { type: "number" },
   },
   required: ["commands"],
@@ -504,6 +507,13 @@ export async function registerTools(
       execute: async (input, context) => {
         requireChief(context, chiefAgentID, "plan");
         const root = projectRoot(ctx);
+        const bounds = input as { acceptance?: unknown; workstreams?: unknown };
+        if (Array.isArray(bounds.acceptance) && bounds.acceptance.length > 20) {
+          throw new Error("acceptance supports at most 20 items");
+        }
+        if (Array.isArray(bounds.workstreams) && bounds.workstreams.length > 50) {
+          throw new Error("workstreams supports at most 50 items");
+        }
         const { validatePlan } = await import("@oh-my-team/core");
         const errors = validatePlan(input);
         if (errors.length > 0) {
@@ -561,6 +571,9 @@ export async function registerTools(
         };
         if (!value.base || !Array.isArray(value.sessions) || value.sessions.length === 0) {
           throw new Error("base and at least one session are required");
+        }
+        if (value.sessions.length > 20) {
+          throw new Error("spawn supports at most 20 sessions");
         }
         const state = await loadOrCreateState(root, value.base);
         if (state.base !== value.base) {
@@ -678,7 +691,10 @@ export async function registerTools(
             directory,
             sessionID,
             status: "planned",
-            current: spec.task ?? spec.prompt.split("\n")[0]?.slice(0, 120) ?? "",
+            current: (spec.task ?? spec.prompt.split("\n")[0] ?? "").slice(
+              0,
+              MARK_LIMITS.current,
+            ),
             blocker: "",
             updatedAt: nowIso(),
           };
@@ -785,7 +801,7 @@ export async function registerTools(
                 const entry = findSession(latest, role);
                 if (!entry) continue;
                 entry.status = "blocked";
-                entry.blocker = blocker;
+                entry.blocker = blocker.slice(0, MARK_LIMITS.blocker);
                 entry.updatedAt = nowIso();
                 changed = true;
               }
@@ -1077,7 +1093,6 @@ export async function registerTools(
       execute: async (input, context) => {
         requireChief(context, chiefAgentID, "verify");
         const root = projectRoot(ctx);
-        const state = await readTeamState(root);
         const value = input as {
           roles?: string[];
           commands: string[];
@@ -1086,6 +1101,10 @@ export async function registerTools(
         if (!Array.isArray(value.commands) || value.commands.length === 0) {
           throw new Error("commands must be a non-empty array");
         }
+        if (value.commands.length > 50) {
+          throw new Error("verify supports at most 50 commands");
+        }
+        const state = await readTeamState(root);
         const selected =
           value.roles && value.roles.length > 0
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
@@ -1577,6 +1596,12 @@ export async function registerTools(
           current?: string;
           blocker?: string;
         };
+        if (value.current !== undefined && value.current.length > MARK_LIMITS.current) {
+          throw new Error(`current exceeds ${MARK_LIMITS.current} characters`);
+        }
+        if (value.blocker !== undefined && value.blocker.length > MARK_LIMITS.blocker) {
+          throw new Error(`blocker exceeds ${MARK_LIMITS.blocker} characters`);
+        }
         const state = await readTeamState(root);
         await markSession(root, state, value.role, {
           status: value.status,
