@@ -34,6 +34,7 @@ Chief chat on the other device. It is not live multi-device collaboration.
 ├── state.json                          # device-local: role -> session bindings
 ├── SESSION_STATE.md                    # device-local: rendered from state.json
 ├── runtime/device.json                 # device-local: this device's ID
+├── logs/oh-my-team.log                 # device-local: plugin diagnostics, 1 MiB rotation
 └── worktrees/<role>/                   # device-local: Git worktrees
 ```
 
@@ -48,6 +49,10 @@ The portable set is exactly:
 
 Copy portable files only. Session bindings, memory metadata, snapshots, queues,
 worktrees, and the device ID are local to each checkout and must not be copied.
+
+Plugin diagnostics go to `.oh-my-team/logs/oh-my-team.log`. The active file
+rotates at 1 MiB and keeps three backups (`oh-my-team.log.1` to `.3`). Logs are
+device-local and never part of the portable set.
 
 The whole `.oh-my-team/` directory is git-ignored. Never commit it; sync it by
 copying files or with an external sync tool.

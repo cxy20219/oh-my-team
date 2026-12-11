@@ -47,4 +47,6 @@ import 失败。OpenCode 按 location 激活插件；插件激活失败会让该
 
 `opencode plugin list` 显示 `oh-my-team`；`opencode api get /api/agent/chief`
 正常返回；日志无新的 `failed to load plugin`；`opencode run --agent team-...`
-正常完成。
+正常完成。插件诊断在 `.oh-my-team/logs/oh-my-team.log`，1 MiB 轮转，保留
+`oh-my-team.log.1` 到 `.3`。日志应只出现一次 `plugin setup` 和实际变化的
+`agent file written`，稳定后的 Chief 请求不应反复重写 Agent 文件。

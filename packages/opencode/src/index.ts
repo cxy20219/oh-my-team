@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { Plugin } from "@opencode/plugin";
 import {
   findSession,
@@ -14,8 +15,10 @@ import {
   registerRoleHook,
   registerRolesFromState,
 } from "./agents.js";
+import { ensureProjectInfo, projectFile, type ProjectInfo } from "./project-store.js";
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
+import { log } from "./logger.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 
@@ -137,15 +140,21 @@ async function watchEvents(ctx: Ctx, root: string, controller: AbortController):
         await handleEvent(ctx, root, typed);
       })
       .catch((error) => {
+        log(root, "ERROR", "event sync failed", undefined, error);
         console.error("[oh-my-team] event sync failed", error);
       });
   }
 }
 
-async function bestEffort(label: string, work: () => Promise<void>): Promise<void> {
+async function bestEffort(
+  root: string,
+  label: string,
+  work: () => Promise<void>,
+): Promise<void> {
   try {
     await work();
   } catch (error) {
+    log(root, "ERROR", `${label} failed`, undefined, error);
     console.error(`[oh-my-team] ${label} failed`, error);
   }
 }
@@ -155,14 +164,15 @@ export default Plugin.define({
   async setup(ctx) {
     const root = projectRoot(ctx);
     const agentID = option(ctx, "agentID", "chief");
+    log(root, "INFO", "plugin setup", { root, agentID });
 
     // One broken registration must not fail plugin activation: a failed setup
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
-    await bestEffort("chief registration", () => registerChief(ctx, agentID));
-    await bestEffort("tool registration", () => registerTools(ctx));
-    await bestEffort("memory tool registration", () => registerMemoryTools(ctx, agentID));
-    await bestEffort("memory hook registration", () => registerMemoryHooks(ctx, agentID));
+    await bestEffort(root, "chief registration", () => registerChief(ctx, agentID));
+    await bestEffort(root, "tool registration", () => registerTools(ctx));
+    await bestEffort(root, "memory tool registration", () => registerMemoryTools(ctx, agentID));
+    await bestEffort(root, "memory hook registration", () => registerMemoryHooks(ctx, agentID));
 
     let state;
     try {
@@ -171,20 +181,45 @@ export default Plugin.define({
     } catch {
       // No team state yet.
     }
+
+    // Project roles are the portable source of role agents. Reconcile them on
+    // load so an agent added to project.json exists before any session uses it.
+    let project: ProjectInfo | undefined;
+    try {
+      if (state || existsSync(projectFile(root))) {
+        project = await ensureProjectInfo(root, state?.base);
+      }
+    } catch (error) {
+      log(root, "ERROR", "project role read failed", undefined, error);
+      console.error("[oh-my-team] project role read failed", error);
+    }
+
+    const roles = new Map<string, { title?: string; agent?: string }>();
+    for (const [role, settings] of Object.entries(project?.roles ?? {})) {
+      roles.set(role, { title: settings.title, agent: settings.agent });
+    }
     for (const session of state?.sessions ?? []) {
-      if (!session.role || session.role === "chief") continue;
-      await bestEffort(`role agent ${session.role}`, async () => {
+      if (!session.role || roles.has(session.role)) continue;
+      roles.set(session.role, {
+        title: session.title,
+        ...(session.agent ? { agent: session.agent } : {}),
+      });
+    }
+    for (const [role, settings] of roles) {
+      if (!role || role === "chief") continue;
+      await bestEffort(root, `role agent ${role}`, async () => {
         await ensureRoleAgent(ctx, root, {
-          role: session.role,
-          title: session.title,
-          ...(session.agent ? { agent: session.agent } : {}),
+          role,
+          ...(settings.title ? { title: settings.title } : {}),
+          ...(settings.agent ? { agent: settings.agent } : {}),
         });
       });
     }
-    await bestEffort("role hook registration", () => registerRoleHook(ctx));
+    await bestEffort(root, "role hook registration", () => registerRoleHook(ctx));
 
     const controller = new AbortController();
     void watchEvents(ctx, root, controller).catch((error) => {
+      log(root, "ERROR", "event watcher failed", undefined, error);
       console.error("[oh-my-team] event watcher failed", error);
     });
     return () => controller.abort();

@@ -13,6 +13,7 @@ import {
 import type { Ctx } from "./state-sync.js";
 import { ensureAgentWorkspace } from "./memory-store.js";
 import { ensureProjectInfo, projectRoleAgent, upsertProjectRole } from "./project-store.js";
+import { log } from "./logger.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
 
@@ -222,6 +223,13 @@ export async function ensureRoleAgent(
 
   if (customFile || customAgent) {
     await upsertProjectRole(projectRoot, input.role, title, agentID);
+    log(projectRoot, "WARN", "agent left unchanged", {
+      role: input.role,
+      agentID,
+      file,
+      customFile,
+      customAgent,
+    });
     return {
       agentID,
       role: input.role,
@@ -245,22 +253,53 @@ export async function ensureRoleAgent(
     permissions,
     ...(build?.system ? { system: build.system } : {}),
   });
-
-  await ctx.agent.transform((editor) => {
-    editor.update(agentID, (agent) => {
-      agent.name = title as typeof agent.name;
-      agent.description = description;
-      agent.mode = "primary";
-      agent.hidden = input.hidden ?? false;
-      if (color) agent.color = color;
-      if (input.model) agent.model = input.model as typeof agent.model;
-      else if (build?.model) agent.model = build.model as typeof agent.model;
-      if (build?.system) agent.system = build.system;
-      agent.permissions = permissions as typeof agent.permissions;
-      if (build?.request) agent.request = build.request;
-      if (build?.steps !== undefined) agent.steps = build.steps;
+  if (written.created || written.changed) {
+    log(projectRoot, "INFO", "agent file written", {
+      role: input.role,
+      agentID,
+      file: written.file,
+      created: written.created,
+      changed: written.changed,
     });
-  });
+  }
+
+  const desiredModel = input.model ?? build?.model;
+  const modelMatches =
+    !desiredModel ||
+    (existing?.model !== undefined &&
+      existing.model.providerID === desiredModel.providerID &&
+      existing.model.id === desiredModel.id &&
+      (existing.model.variant ?? "") === (desiredModel.variant ?? ""));
+  const unchanged =
+    !written.created &&
+    !written.changed &&
+    existing !== undefined &&
+    String(existing.name) === title &&
+    existing.description === description &&
+    existing.mode === "primary" &&
+    existing.hidden === (input.hidden ?? false) &&
+    (!color || existing.color === color) &&
+    modelMatches &&
+    !build?.request &&
+    build?.steps === undefined;
+
+  if (!unchanged) {
+    await ctx.agent.transform((editor) => {
+      editor.update(agentID, (agent) => {
+        agent.name = title as typeof agent.name;
+        agent.description = description;
+        agent.mode = "primary";
+        agent.hidden = input.hidden ?? false;
+        if (color) agent.color = color;
+        if (input.model) agent.model = input.model as typeof agent.model;
+        else if (build?.model) agent.model = build.model as typeof agent.model;
+        if (build?.system) agent.system = build.system;
+        agent.permissions = permissions as typeof agent.permissions;
+        if (build?.request) agent.request = build.request;
+        if (build?.steps !== undefined) agent.steps = build.steps;
+      });
+    });
+  }
 
   registry.set(agentID, {
     role: input.role,

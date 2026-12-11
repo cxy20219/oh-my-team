@@ -10,6 +10,7 @@ import {
 import { ensureDeviceID, ensureProjectInfo, projectRoleAgent, type ProjectInfo } from "./project-store.js";
 import { loadOrCreateState, type Ctx } from "./state-sync.js";
 import { ensureRoleAgent } from "./agents.js";
+import { log } from "./logger.js";
 
 const BOOTSTRAP_EXCLUDED = new Set(["build", "plan", "general"]);
 const locks = new Map<string, Promise<void>>();
@@ -178,6 +179,7 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
       : undefined;
 
     if (!info) {
+      const replaced = bound?.sessionID;
       sessionID = undefined;
       const created = await ctx.session.create({
         title,
@@ -191,6 +193,13 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
             deviceID,
           },
         },
+      });
+      log(projectRoot, replaced ? "WARN" : "INFO", "role session created", {
+        role,
+        sessionID: created.id,
+        agent,
+        directory: projectRoot,
+        ...(replaced ? { replaced } : {}),
       });
       upsertSession(
         state,

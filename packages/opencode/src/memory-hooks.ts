@@ -25,6 +25,7 @@ import {
 import { runMaintenance } from "./memory-maintenance.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import type { Ctx } from "./state-sync.js";
+import { log } from "./logger.js";
 
 export interface TeamRole {
   role: string;
@@ -178,6 +179,7 @@ export async function injectMemory(
           value: text,
         });
       } catch (error) {
+        log(root, "ERROR", "memory injection failed", { sessionID }, error);
         console.error(`[oh-my-team] memory injection failed for ${sessionID}`, error);
         return;
       }
@@ -224,6 +226,7 @@ export async function registerMemoryHooks(
           sessionID: event.sessionID,
         });
       } catch (error) {
+        log(root, "ERROR", "role session bootstrap failed", undefined, error);
         console.error("[oh-my-team] role session bootstrap failed", error);
       }
     } else {
@@ -232,6 +235,7 @@ export async function registerMemoryHooks(
     try {
       await injectMemory(ctx, root, event.sessionID, role, event.system);
     } catch (error) {
+      log(root, "ERROR", "memory injection skipped", { sessionID: event.sessionID }, error);
       console.error(`[oh-my-team] memory injection skipped for ${event.sessionID}`, error);
     }
   });

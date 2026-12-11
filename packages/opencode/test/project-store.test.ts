@@ -166,4 +166,36 @@ describe("project identity", () => {
     expect(explicit.agentID).toBe("custom-docs");
     expect((await ensureProjectInfo(project)).roles.docs?.agent).toBe("custom-docs");
   });
+
+  it("skips agent transform when the managed agent and file are unchanged", async () => {
+    const project = await root();
+    let transforms = 0;
+    const ctx = {
+      location: { directory: project },
+      agent: {
+        get: async ({ agentID }: { agentID: string }) => {
+          if (agentID === "build") throw new Error("agent not found");
+          return {
+            data: {
+              name: "后端开发",
+              description: "[oh-my-team] 负责 API、服务、数据层和后端测试",
+              mode: "primary",
+              hidden: false,
+              color: "#3b82f6",
+              permissions: [],
+            },
+          };
+        },
+        transform: async (callback: (editor: any) => void) => {
+          transforms += 1;
+          callback({ update: () => undefined });
+        },
+      },
+    } as unknown as Ctx;
+
+    await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
+    expect(transforms).toBe(1);
+    await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
+    expect(transforms).toBe(1);
+  });
 });

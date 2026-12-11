@@ -7,6 +7,7 @@ import {
   type TeamState,
 } from "@oh-my-team/core";
 import { Plugin } from "@opencode/plugin";
+import { log } from "./logger.js";
 
 type PluginDefinition = Parameters<typeof Plugin.define>[0];
 export type Ctx = Parameters<PluginDefinition["setup"]>[0];
@@ -47,6 +48,7 @@ export async function saveAndPublish(
         value: markdown,
       });
     } catch (error) {
+      log(projectRoot, "ERROR", "state injection failed", { sessionID }, error);
       console.error(`[oh-my-team] failed to inject state into ${sessionID}`, error);
     }
   }
