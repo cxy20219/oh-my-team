@@ -60,6 +60,7 @@ async function registerCommands(
   ctx: Ctx,
   root: string,
   explicitAgentID?: string,
+  acquireWatcher?: () => void,
 ): Promise<void> {
   await ctx.command.transform((editor) => {
     editor.add({
@@ -73,6 +74,7 @@ async function registerCommands(
           explicitAgentID,
           input.sessionID,
         );
+        acquireWatcher?.();
         try {
           await ctx.session.switchAgent({ sessionID: input.sessionID, agent: agentID });
         } catch (error) {
@@ -179,27 +181,65 @@ async function reconcileRoleAgents(
   }
 }
 
-const watchers = new Map<string, AbortController>();
+interface WatcherEntry {
+  controller: AbortController;
+  refs: number;
+}
 
-function startEventWatcher(ctx: Ctx, root: string): void {
+const watchers = new Map<string, WatcherEntry>();
+
+/**
+ * Location-level event subscriptions share one controller per canonical root.
+ * A watcher started this way has no owner and is kept until an explicit
+ * acquire or an uninitialized location cleanup.
+ */
+function ensureEventWatcher(ctx: Ctx, root: string): void {
   if (watchers.has(root)) return;
   const controller = new AbortController();
-  watchers.set(root, controller);
+  const entry: WatcherEntry = { controller, refs: 0 };
+  watchers.set(root, entry);
   void watchEvents(ctx, root, controller)
     .catch((error) => {
       log(root, "ERROR", "event watcher failed", undefined, error);
       console.error("[oh-my-team] event watcher failed", error);
     })
     .finally(() => {
-      if (watchers.get(root) === controller) watchers.delete(root);
+      if (watchers.get(root) === entry) watchers.delete(root);
     });
 }
 
-function stopEventWatcher(root: string): void {
-  const controller = watchers.get(root);
-  if (!controller) return;
-  watchers.delete(root);
-  controller.abort();
+function releaseWatcher(root: string, entry: WatcherEntry): void {
+  if (watchers.get(root) !== entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs === 0) {
+    watchers.delete(root);
+    entry.controller.abort();
+  }
+}
+
+/** Acquire one setup-owned reference; release is idempotent. */
+function acquireEventWatcher(ctx: Ctx, root: string): () => void {
+  ensureEventWatcher(ctx, root);
+  const entry = watchers.get(root);
+  if (!entry) return () => undefined;
+  entry.refs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseWatcher(root, entry);
+  };
+}
+
+/** A setup that never initialized owns no ref; stop only an unowned watcher. */
+function releaseUnownedEventWatcher(root: string): void {
+  const entry = watchers.get(root);
+  if (entry && entry.refs === 0) releaseWatcher(root, entry);
+}
+
+/** Test/diagnostic helper for the shared watcher refcount. */
+export function watcherRefCount(root: string): number {
+  return watchers.get(root)?.refs ?? 0;
 }
 
 /**
@@ -213,7 +253,7 @@ async function installRuntime(
   agentID: string,
   options: { logEnabled: boolean; strict: boolean },
 ): Promise<void> {
-  startEventWatcher(ctx, root);
+  ensureEventWatcher(ctx, root);
   const errors: string[] = [];
   const run = async (label: string, work: () => Promise<void>): Promise<void> => {
     try {
@@ -483,21 +523,35 @@ export default Plugin.define({
     const explicitAgentID = optionalOption(ctx, "agentID");
     const initialized = isProjectInitialized(root);
 
+    let releaseWatcher: (() => void) | undefined;
+    const acquireWatcher = (): void => {
+      if (!releaseWatcher) releaseWatcher = acquireEventWatcher(ctx, root);
+    };
+    const cleanup = (): void => {
+      if (releaseWatcher) {
+        releaseWatcher();
+        releaseWatcher = undefined;
+      } else {
+        releaseUnownedEventWatcher(root);
+      }
+    };
+
     // One broken registration must not fail plugin activation: a failed setup
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
     await bestEffort(
       root,
       "command registration",
-      () => registerCommands(ctx, root, explicitAgentID),
+      () => registerCommands(ctx, root, explicitAgentID, acquireWatcher),
       initialized,
     );
 
     if (!initialized) {
       // Never remove agents for an uninitialized location: the server-wide
       // registry may hold another project's Chief, and without project.json
-      // this project cannot prove ownership of any id.
-      return () => stopEventWatcher(root);
+      // this project cannot prove ownership of any id. A /team-init command
+      // later acquires a watcher reference through acquireWatcher.
+      return cleanup;
     }
 
     // Resolve the project-owned Chief id (explicit option > project.json >
@@ -515,7 +569,8 @@ export default Plugin.define({
     }
     log(root, "INFO", "plugin setup", { root, agentID });
 
+    acquireWatcher();
     await installRuntime(ctx, root, agentID, { logEnabled: true, strict: false });
-    return () => stopEventWatcher(root);
+    return cleanup;
   },
 });

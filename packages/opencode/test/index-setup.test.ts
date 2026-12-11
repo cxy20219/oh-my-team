@@ -9,7 +9,7 @@ import {
   roleAgentIDForProject,
   writeTeamState,
 } from "@oh-my-team/core";
-import plugin from "../src/index.js";
+import plugin, { watcherRefCount } from "../src/index.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -53,8 +53,8 @@ function eventBus() {
         },
         async next() {
           while (true) {
-            if (queue.length > 0) return { value: queue.shift(), done: false };
             if (closed) return { value: undefined, done: true };
+            if (queue.length > 0) return { value: queue.shift(), done: false };
             await new Promise<void>((resolve) => {
               wake = resolve;
             });
@@ -235,6 +235,62 @@ describe("plugin init lifecycle", () => {
     await writeFile(snapshot, "{}", "utf8");
     run.bus.push({ type: "session.deleted", data: { sessionID: "ses_worker" } });
     await waitFor(() => !existsSync(snapshot));
+  });
+
+  it("shares one watcher across locations and keeps it alive until the last cleanup (INC-01)", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push({
+      role: "backend",
+      title: "后端开发",
+      agent: "team-test-backend",
+      branch: "team/backend",
+      directory: join(project, ".oh-my-team", "worktrees", "backend"),
+      sessionID: "ses_worker",
+      status: "running",
+      current: "work",
+      blocker: "",
+      promptedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await writeTeamState(project, state);
+
+    const first = harness(project);
+    const cleanupFirst = await plugin.setup(first.ctx);
+    expect(first.bus.subscribeCount).toBe(0);
+
+    const command = first.commands.get("team-init");
+    await command.execute({ sessionID: "ses_chief" });
+    expect(first.bus.subscribeCount).toBe(1);
+    expect(watcherRefCount(project)).toBe(1);
+
+    const second = harness(project);
+    const cleanupSecond = await plugin.setup(second.ctx);
+    expect(second.bus.subscribeCount).toBe(0);
+    expect(watcherRefCount(project)).toBe(2);
+
+    // Cleaning one location must not stop the shared subscription.
+    cleanupFirst();
+    expect(watcherRefCount(project)).toBe(1);
+    first.bus.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_worker" },
+    });
+    await waitFor(async () => {
+      const saved = await readTeamState(project);
+      return saved.sessions.find((entry) => entry.role === "backend")?.status === "review";
+    });
+
+    // The last release stops the watcher; later events must not change state.
+    cleanupSecond();
+    expect(watcherRefCount(project)).toBe(0);
+    first.bus.push({
+      type: "session.execution.started",
+      data: { sessionID: "ses_worker" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const saved = await readTeamState(project);
+    expect(saved.sessions.find((entry) => entry.role === "backend")?.status).toBe("review");
   });
 
   it("retries a partially completed initialization instead of returning early (P1-1)", async () => {
