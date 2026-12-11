@@ -273,17 +273,9 @@ describe("batch B verification: SEC-06 state path/session trust", () => {
     const status = await run.tools.get("status").execute({}, CHIEF);
     expect(status.content).toContain("session error");
     expect(status.content).toContain("belongs to project");
-
-    // wait validates IDs up front and rejects.
-    await expect(
-      run.tools.get("wait").execute(
-        { roles: ["backend"], timeoutMs: 1_000, pollMs: 250 },
-        CHIEF,
-      ),
-    ).rejects.toThrow(/belongs to project/);
   });
 
-  it("keeps planned roles without a sessionID working in status/wait", async () => {
+  it("keeps planned roles without a sessionID working in status", async () => {
     const project = await gitProject();
     const state = createTeamState(project, "master");
     state.sessions.push(
@@ -298,13 +290,6 @@ describe("batch B verification: SEC-06 state path/session trust", () => {
 
     const status = await run.tools.get("status").execute({}, CHIEF);
     expect(status.content).toContain("backend: no sessionID");
-
-    const waited = await run.tools.get("wait").execute(
-      { roles: ["backend"], timeoutMs: 1_000, pollMs: 250 },
-      CHIEF,
-    );
-    expect(waited.content).toContain("backend: no sessionID");
-    expect(waited.metadata.timedOut).toBe(true);
     expect(run.calls.move).toHaveLength(0);
   });
 });

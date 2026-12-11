@@ -202,7 +202,7 @@ describe("batch A verification: SEC-02 management tool authorization", () => {
     expect((await readTeamState(project)).sessions[0]?.status).toBe("running");
   });
 
-  it("keeps status, collect and wait available to workers", async () => {
+  it("keeps status and collect available to workers", async () => {
     const project = await root();
     await stateWith(project, "done");
     const run = harness(project);
@@ -214,13 +214,6 @@ describe("batch A verification: SEC-02 management tool authorization", () => {
 
     const collected = await run.tools.get("collect").execute({ roles: ["backend"] }, WORKER);
     expect(collected.content).toContain("worker summary");
-
-    const waited = await run.tools.get("wait").execute(
-      { roles: ["backend"], timeoutMs: 1_000, pollMs: 250 },
-      WORKER,
-    );
-    expect(waited.content).toContain("wait: done");
-    expect(waited.content).toContain("backend");
   });
 
   it("allows the Chief to run management tools", async () => {

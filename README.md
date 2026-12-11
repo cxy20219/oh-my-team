@@ -4,7 +4,7 @@ OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-
 
 > Status: alpha. The plugin registers `chief`, project-level worker role
 > agents, `team_*` tools, commands, project-local worktrees, event-driven state
-> injection, and a plan → spawn → wait → collect → merge → cleanup loop.
+> injection, and a plan → spawn → collect → merge → cleanup loop.
 
 ## Why a plugin
 
@@ -75,7 +75,6 @@ not inherit the build prompt. See [docs/agents.md](docs/agents.md).
 | `team_plan` | Validate and save goal, acceptance, workstreams, agent mappings, boundaries, and duplicate roles |
 | `team_spawn` | Create/reuse project-local worktrees and role agents, create/reuse top-level sessions, send prompts |
 | `team_status` | Read state and live session status; inject state into the current session |
-| `team_wait` | Wait for selected roles with timeout; no shell watcher |
 | `team_collect` | Read the latest assistant text and tool finishes per role |
 | `team_report` | Build a final markdown report with live status, commits, diffstat, and blockers |
 | `team_verify` | Run acceptance commands in role worktrees and mark review/blocked |
