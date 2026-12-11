@@ -236,7 +236,6 @@ describe("memory store", () => {
       join(project, ".oh-my-team", "agents", "backend", "skills.json"),
       JSON.stringify({ skills: [{ id: "api", title: "API", path: "skills/api/SKILL.md" }] }),
     );
-    const { mkdir } = await import("node:fs/promises");
     await mkdir(join(project, ".oh-my-team", "agents", "backend", "skills", "api"), { recursive: true });
     await writeFile(
       join(project, ".oh-my-team", "agents", "backend", "skills", "api", "SKILL.md"),
@@ -245,5 +244,32 @@ describe("memory store", () => {
     expect((await listSkills(project, "backend"))[0]?.id).toBe("api");
     expect((await readSkill(project, "backend", "api"))?.content).toContain("API");
     expect(await readSkill(project, "frontend", "api")).toBeUndefined();
+  });
+
+  it("reads skill resources by relative path and rejects escapes", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await ensureAgentWorkspace(project, "backend");
+    const skillDir = join(project, ".oh-my-team", "agents", "backend", "skills", "api");
+    await mkdir(join(skillDir, "references"), { recursive: true });
+    await mkdir(join(skillDir, "scripts"), { recursive: true });
+    await writeFile(join(skillDir, "SKILL.md"), "# API\n\nRead [notes](references/notes.md).\n");
+    await writeFile(join(skillDir, "references", "notes.md"), "# Notes\n\nStable cursor.\n");
+    await writeFile(join(skillDir, "scripts", "run.sh"), "#!/bin/sh\necho ok\n");
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      JSON.stringify({ skills: [{ id: "api", title: "API", path: "skills/api/SKILL.md" }] }),
+    );
+
+    const defaultRead = await readSkill(project, "backend", "api");
+    expect(defaultRead?.path).toBe("SKILL.md");
+    expect(defaultRead?.content).toContain("API");
+    const note = await readSkill(project, "backend", "api", "references/notes.md");
+    expect(note?.path).toBe("references/notes.md");
+    expect(note?.content).toContain("Stable cursor");
+    expect(await readSkill(project, "backend", "api", "../secret.md")).toBeUndefined();
+    expect(await readSkill(project, "backend", "api", "references/../SKILL.md")).toBeUndefined();
+    expect(await readSkill(project, "backend", "api", "/etc/passwd")).toBeUndefined();
+    expect(await readSkill(project, "backend", "api", "references/.hidden.md")).toBeUndefined();
   });
 });

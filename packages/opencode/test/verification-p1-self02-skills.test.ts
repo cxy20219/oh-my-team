@@ -206,6 +206,25 @@ describe("self-improve P1 verification: SELF-02 skill hardening", () => {
       { id: "large" },
       { sessionID: "ses_backend", agent: "team-test-backend" },
     );
+    await mkdir(join(project, ".oh-my-team", "agents", "backend", "skills", "large", "references"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills", "large", "references", "note.md"),
+      "# Note\n\nResource body.\n",
+    );
+    const resource = await tools.get("skill_read").execute(
+      { id: "large", path: "references/note.md" },
+      { sessionID: "ses_backend", agent: "team-test-backend" },
+    );
+    expect(resource.content).toContain('path="references/note.md"');
+    expect(resource.content).toContain("Resource body.");
+    await expect(
+      tools.get("skill_read").execute(
+        { id: "large", path: "../secret.md" },
+        { sessionID: "ses_backend", agent: "team-test-backend" },
+      ),
+    ).rejects.toThrow("skill not found");
     expect(result.content).toContain("<oh-my-team-skill-file");
     expect(result.content).toContain("truncated at 256 KiB");
     expect(result.content).toContain("&lt;/oh-my-team-skill-file&gt;");

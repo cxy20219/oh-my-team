@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,10 +6,13 @@ import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { registerLearningTools } from "../src/learning-tools.js";
 import {
   ensureLearningWorkspace,
+  learningDeviceID,
+  readAudit,
   readCandidate,
   writeCandidate,
   type LearningCandidate,
 } from "../src/learning-store.js";
+import { undoBatch } from "../src/learning-audit.js";
 import { ensureAgentWorkspace, ensureProjectWorkspace, listSkills } from "../src/memory-store.js";
 import { appendUsage, readUsage } from "../src/learning-usage.js";
 import { registerTools } from "../src/tools.js";
@@ -179,6 +182,51 @@ describe("learning promote/reject (P1)", () => {
     expect(
       usage.some((event) => event.id === "auto-harmful" && event.event === "harmful"),
     ).toBe(true);
+  });
+
+  it("writes skill resources, frontmatter and audit, and undo restores them", async () => {
+    const { project, tools } = await setup();
+    const draft: LearningCandidate = {
+      ...candidate("cand-eeeeeeeeeeee", "resource-skill"),
+      description: 'Description "resource" skill',
+      body:
+        "Use references/notes.md for the contract and run scripts/check.sh before release.",
+      files: [
+        { path: "references/notes.md", content: "# Notes\n\nUse stable cursors.\n" },
+        { path: "scripts/check.sh", content: "#!/bin/sh\nset -eu\necho ok\n" },
+      ],
+    };
+    await writeCandidate(project, "backend", draft);
+    const result = await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(result.content).toContain("learning_promote: committed");
+    const skillDir = join(
+      project,
+      ".oh-my-team",
+      "agents",
+      "backend",
+      "skills",
+      "resource-skill",
+    );
+    const markdown = await readFile(join(skillDir, "SKILL.md"), "utf8");
+    expect(
+      markdown.startsWith(
+        '---\nname: "resource-skill"\ndescription: "Description \\"resource\\" skill"\n---\n',
+      ),
+    ).toBe(true);
+    expect(markdown).toContain("# Skill resource-skill");
+    expect(await readFile(join(skillDir, "references", "notes.md"), "utf8")).toContain("stable cursors");
+    expect(await readFile(join(skillDir, "scripts", "check.sh"), "utf8")).toContain("echo ok");
+
+    const audit = await readAudit(project, "backend", result.metadata.audit as string);
+    expect(audit?.changes.some((change) => change.path.endsWith("references/notes.md"))).toBe(true);
+    expect(audit?.changes.some((change) => change.path.endsWith("scripts/check.sh"))).toBe(true);
+    const deviceID = await learningDeviceID(project);
+    await undoBatch(project, "backend", result.metadata.audit as string, deviceID);
+    await expect(readFile(join(skillDir, "references", "notes.md"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(skillDir, "scripts", "check.sh"), "utf8")).rejects.toThrow();
   });
 
   it("rejects worker callers and records rejected candidates", async () => {

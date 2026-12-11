@@ -17,6 +17,7 @@ import {
   validateLearningOps,
 } from "./learning-extract.js";
 import { notifyLearningCandidates, type LearningNotice } from "./learning-notify.js";
+import { validateSkillFiles, type SkillFile } from "./skill-files.js";
 import {
   commitReview,
   reconcileAudits,
@@ -74,6 +75,7 @@ interface CandidateInput {
   trigger: string[];
   keywords: string[];
   body: string;
+  files: SkillFile[];
   evidence: string[];
   confidence: number;
 }
@@ -212,9 +214,11 @@ function validateCandidateInput(input: unknown): CandidateInput {
       ? []
       : candidateList(value.keywords, "keywords", 0, 20, 2, CANDIDATE_TRIGGER_MAX);
   const body = candidateText(value.body, "body", CANDIDATE_BODY_MIN, CANDIDATE_BODY_MAX, false);
+  const validatedFiles = validateSkillFiles(value.files, body);
+  if (validatedFiles.error) throw new Error(validatedFiles.error);
   const evidence = candidateEvidence(value.evidence);
   const confidence = candidateConfidence(value.confidence);
-  return { title, description, trigger, keywords, body, evidence, confidence };
+  return { title, description, trigger, keywords, body, files: validatedFiles.files, evidence, confidence };
 }
 
 function candidateNotice(candidate: LearningCandidate) {
@@ -243,6 +247,7 @@ async function createSkillCandidate(
     trigger: input.trigger,
     keywords: input.keywords,
     body: input.body,
+    ...(input.files.length > 0 ? { files: input.files } : {}),
   });
   const id = candidateID(hash);
   await ensureLearningWorkspace(root, role.role);
@@ -273,6 +278,7 @@ async function createSkillCandidate(
       trigger: input.trigger,
       keywords: input.keywords,
       body: input.body,
+      ...(input.files.length > 0 ? { files: input.files } : {}),
       evidence: input.evidence,
       confidence: input.confidence,
       createdBy: deviceID,
@@ -744,7 +750,7 @@ export async function registerLearningTools(
     editor.add({
       name: "candidate",
       description:
-        "Create a draft skill candidate (learning_candidate / learning.candidate) after a task. Use it to record a reusable workflow; never write skills/ or SKILL.md directly. The Chief reviews with learning.candidates, then learning.promote or learning.reject.",
+        "Create a draft skill candidate (learning_candidate / learning.candidate) after a task. Use it to record a reusable workflow; never write skills/ or SKILL.md directly. Optional files create real references/scripts/assets: reference files must be linked from the body and scripts must be runnable, not pseudocode. The Chief reviews with learning.candidates, then learning.promote or learning.reject.",
       input: {
         type: "object",
         properties: {
@@ -762,6 +768,19 @@ export async function registerLearningTools(
             maxItems: 20,
           },
           body: { type: "string", minLength: 40, maxLength: 4_000 },
+          files: {
+            type: "array",
+            maxItems: 8,
+            items: {
+              type: "object",
+              properties: {
+                path: { type: "string" },
+                content: { type: "string" },
+              },
+              required: ["path", "content"],
+              additionalProperties: false,
+            },
+          },
           evidence: {
             type: "array",
             items: { type: "string" },
@@ -781,6 +800,7 @@ export async function registerLearningTools(
           "trigger",
           "keywords",
           "body",
+          "files",
           "evidence",
           "confidence",
         ]);

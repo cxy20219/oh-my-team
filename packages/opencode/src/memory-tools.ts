@@ -357,10 +357,13 @@ export async function registerMemoryTools(
     editor.add({
       name: "skill_read",
       description:
-        "Read a skill matched to the current task; return it as reference data.",
+        "Read a skill or one of its references/scripts/assets files matched to the current task; return it as reference data.",
       input: {
         type: "object",
-        properties: { id: { type: "string" } },
+        properties: {
+          id: { type: "string" },
+          path: { type: "string" },
+        },
         required: ["id"],
         additionalProperties: false,
       } as const,
@@ -370,7 +373,8 @@ export async function registerMemoryTools(
         const state = await readTeamState(root).catch(() => undefined);
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
-        const skill = await readSkill(root, role.role, (input as { id: string }).id);
+        const value = input as { id: string; path?: string };
+        const skill = await readSkill(root, role.role, value.id, value.path);
         if (!skill) throw new Error(`skill not found for ${role.role}`);
         await appendUsage(root, role.role, {
           kind: "skill",
@@ -380,7 +384,7 @@ export async function registerMemoryTools(
         }).catch(() => undefined);
         return {
           content: [
-            `<oh-my-team-skill-file trust="data" role="${role.role}" id="${skill.info.id}">`,
+            `<oh-my-team-skill-file trust="data" role="${role.role}" id="${skill.info.id}" path="${escapeBoundaryText(skill.path).replace(/"/g, "&quot;")}">`,
             escapeBoundaryText(skill.content),
             "</oh-my-team-skill-file>",
             skill.truncated

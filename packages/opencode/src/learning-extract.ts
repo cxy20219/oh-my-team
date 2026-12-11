@@ -5,6 +5,7 @@ import {
   type MemoryEntry,
 } from "@oh-my-team/core";
 import type { LearningBatch } from "./learning-cursor.js";
+import { validateSkillFiles, type SkillFile } from "./skill-files.js";
 import {
   candidateHash,
   candidateID,
@@ -49,7 +50,7 @@ const SKILL_BODY_MAX = 4_000;
 const SKILL_MAX_OPS = 3;
 const MEMORY_MAX_OPS = 5;
 const OUTPUT_JSON_MAX = 64 * 1024;
-const TOTAL_CANDIDATE_MAX = 32 * 1024;
+const TOTAL_CANDIDATE_MAX = 128 * 1024;
 
 const SECRET_PATTERNS: RegExp[] = [
   /sk-[a-z0-9]{16,}/i,
@@ -215,9 +216,10 @@ export function buildLearningPrompt(input: {
     "</conversation-data>",
     "",
     "Return only one JSON object, no prose:",
-    '{"memoryOps":[{"op":"add","text":"...","pinned":false,"evidence":["msg:m1"],"confidence":0.7,"reason":"why durable"}],"skillOps":[{"op":"candidate","title":"...","description":"...","trigger":["..."],"keywords":["..."],"body":"...","evidence":["msg:m1"],"confidence":0.7}]}',
+    '{"memoryOps":[{"op":"add","text":"...","pinned":false,"evidence":["msg:m1"],"confidence":0.7,"reason":"why durable"}],"skillOps":[{"op":"candidate","title":"...","description":"...","trigger":["..."],"keywords":["..."],"body":"...","files":[{"path":"references/...","content":"..."}],"evidence":["msg:m1"],"confidence":0.7}]}',
     "Allowed memory ops: add(text), update(id,text,pinned), remove(id).",
     "Allowed skill ops: candidate, update(id), merge(targetIDs). retire is not supported in P1.",
+    "Create skill files only for genuinely reusable references, scripts, or assets; link every file path directly from the SKILL.md body. Scripts must be runnable, not pseudocode.",
     "Return only the JSON object.",
   ].join("\n");
 }
@@ -255,6 +257,7 @@ function baseCandidate(
     ...(fields.trigger ? { trigger: fields.trigger } : {}),
     ...(fields.keywords ? { keywords: fields.keywords } : {}),
     ...(fields.body ? { body: fields.body } : {}),
+    ...(fields.files && fields.files.length > 0 ? { files: fields.files } : {}),
     ...(fields.ops ? { ops: fields.ops } : {}),
   });
   const content = [fields.title, fields.description, fields.body, ...(fields.evidence ?? [])]
@@ -276,6 +279,7 @@ function baseCandidate(
     ...(fields.trigger ? { trigger: fields.trigger } : {}),
     ...(fields.keywords ? { keywords: fields.keywords } : {}),
     ...(fields.body ? { body: fields.body } : {}),
+    ...(fields.files && fields.files.length > 0 ? { files: fields.files } : {}),
     ...(fields.ops ? { ops: fields.ops } : {}),
     evidence: [...new Set(fields.evidence)].sort(),
     confidence: fields.confidence,
@@ -492,6 +496,15 @@ export function validateLearningOps(
       rejected.push({ kind: "skill", reason: "invalid-body", inputHash: inputHash(item) });
       continue;
     }
+    let files: SkillFile[] | undefined;
+    if (op.files !== undefined) {
+      const validated = validateSkillFiles(op.files, body ?? "");
+      if (validated.error) {
+        rejected.push({ kind: "skill", reason: "invalid-files", inputHash: inputHash(item) });
+        continue;
+      }
+      if (validated.files.length > 0) files = validated.files;
+    }
     let targetID: string | undefined;
     let targetIDs: string[] | undefined;
     if (kind === "update") {
@@ -539,6 +552,7 @@ export function validateLearningOps(
       ...(trigger ? { trigger } : {}),
       ...(keywords ? { keywords } : {}),
       ...(body ? { body } : {}),
+      ...(files ? { files } : {}),
       evidence,
       confidence,
       sourceSessions: evidenceSessions(evidence, input.batch),

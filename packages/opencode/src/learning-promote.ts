@@ -28,6 +28,11 @@ import {
 } from "./learning-store.js";
 import { scheduleSnapshot, sha256 } from "./learning-audit.js";
 import { appendUsage } from "./learning-usage.js";
+import {
+  assertNoSymlinkPath,
+  validateSkillFiles,
+  type SkillFile,
+} from "./skill-files.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -56,6 +61,7 @@ async function readText(path: string): Promise<string | null> {
 
 async function writeAtomic(root: string, path: string, text: string): Promise<void> {
   assertProjectLocal(root, path);
+  await assertNoSymlinkPath(root, path);
   await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${nowIso().replace(/[^0-9]/g, "")}.tmp`;
   try {
@@ -90,10 +96,17 @@ function skillBody(candidate: LearningCandidate): string {
   return body;
 }
 
-function skillMarkdown(candidate: LearningCandidate, body: string): string {
+function skillMarkdown(candidate: LearningCandidate, body: string, name: string): string {
   const title = candidate.title?.trim() || candidate.proposedSkillID || candidate.id;
   const description = candidate.description?.trim() || "";
-  const parts = [`# ${title}`, "", description];
+  const parts = [
+    "---",
+    `name: ${JSON.stringify(name)}`,
+    `description: ${JSON.stringify(description)}`,
+    "---",
+    "",
+    `# ${title}`,
+  ];
   if (candidate.trigger?.length) parts.push("", `Trigger: ${candidate.trigger.join(", ")}`);
   if (candidate.keywords?.length) parts.push(`Keywords: ${candidate.keywords.join(", ")}`);
   parts.push("", body, "");
@@ -177,10 +190,23 @@ export async function promoteSkillCandidate(
     throw new Error(`active skill character limit reached (${SKILL_ACTIVE_CHARS.agent})`);
   }
 
-  const skillFile = join(roleDir(root, role), "skills", proposed, "SKILL.md");
+  const validatedFiles = validateSkillFiles(candidate.files, body);
+  if (validatedFiles.error) {
+    throw new Error(`candidate ${candidate.id} has invalid skill files: ${validatedFiles.error}`);
+  }
+  const skillRoot = join(roleDir(root, role), "skills", proposed);
+  const skillFile = join(skillRoot, "SKILL.md");
   assertProjectLocal(root, skillFile);
+  await assertNoSymlinkPath(root, skillFile);
   const beforeSkill = await readText(skillFile);
-  const afterSkill = skillMarkdown(candidate, body);
+  const afterSkill = skillMarkdown(candidate, body, proposed);
+  const resources: Array<{ file: SkillFile; path: string; before: string | null }> = [];
+  for (const file of validatedFiles.files) {
+    const path = join(skillRoot, file.path);
+    assertProjectLocal(root, path);
+    await assertNoSymlinkPath(root, path);
+    resources.push({ file, path, before: await readText(path) });
+  }
   const nextSkills: SkillIndexEntry[] = [
     ...index.skills,
     {
@@ -195,60 +221,100 @@ export async function promoteSkillCandidate(
     throw new Error(`skills.json would exceed ${SKILLS_FILE_MAX_BYTES} bytes`);
   }
 
-  await writeAtomic(root, skillFile, afterSkill);
-  await writeAtomic(root, index.path, afterSkills);
+  const changes: LearningAudit["changes"] = [
+    ...resources.map((resource) => ({
+      path: relativePath(root, resource.path),
+      before: resource.before,
+      after: resource.file.content,
+      beforeHash: resource.before === null ? null : sha(resource.before),
+      afterHash: sha(resource.file.content),
+    })),
+    {
+      path: relativePath(root, skillFile),
+      before: beforeSkill,
+      after: afterSkill,
+      beforeHash: beforeSkill === null ? null : sha(beforeSkill),
+      afterHash: sha(afterSkill),
+    },
+    {
+      path: relativePath(root, index.path),
+      before: index.before,
+      after: afterSkills,
+      beforeHash: index.before === null ? null : sha(index.before),
+      afterHash: sha(afterSkills),
+    },
+  ];
 
-  const deviceID = await learningDeviceID(root);
-  const batch = newBatchID(deviceID);
-  const updatedCandidate: LearningCandidate = {
-    ...candidate,
-    status: "promoted",
-    promotedSkillID: proposed,
-    auditBatch: batch,
-    updatedAt: nowIso(),
-  };
-  await writeCandidate(root, role, updatedCandidate);
+  const written: Array<{ path: string; before: string | null }> = [];
+  let candidateFile: string | undefined;
+  let beforeCandidate: string | null = null;
+  let candidateWritten = false;
+  try {
+    for (const resource of resources) {
+      await writeAtomic(root, resource.path, resource.file.content);
+      written.push({ path: resource.path, before: resource.before });
+    }
+    await writeAtomic(root, skillFile, afterSkill);
+    written.push({ path: skillFile, before: beforeSkill });
+    await writeAtomic(root, index.path, afterSkills);
+    written.push({ path: index.path, before: index.before });
 
-  const schedule = await readSchedule(root, role);
-  const snapshot = scheduleSnapshot(schedule, deviceID);
-  const audit: LearningAudit = {
-    version: 1,
-    batch,
-    kind: "promote",
-    agent: role,
-    scope: `agent:${role}`,
-    deviceID,
-    trigger: "promote",
-    status: "committed",
-    startedAt: nowIso(),
-    finishedAt: nowIso(),
-    changes: [
-      {
-        path: relativePath(root, skillFile),
-        before: beforeSkill,
-        after: afterSkill,
-        beforeHash: beforeSkill === null ? null : sha(beforeSkill),
-        afterHash: sha(afterSkill),
-      },
-      {
-        path: relativePath(root, index.path),
-        before: index.before,
-        after: afterSkills,
-        beforeHash: index.before === null ? null : sha(index.before),
-        afterHash: sha(afterSkills),
-      },
-    ],
-    schedule: { before: snapshot, after: snapshot },
-    rejected: [],
-    of: candidate.id,
-  };
-  await writeAudit(root, role, audit);
-  await appendUsage(root, role, {
-    kind: "skill",
-    id: proposed,
-    event: "promote",
-  }).catch(() => undefined);
-  return { candidate: candidate.id, skillID: proposed, audit: batch };
+    candidateFile = candidateFilePath(root, role, candidate.id);
+    beforeCandidate = await readText(candidateFile);
+    const deviceID = await learningDeviceID(root);
+    const batch = newBatchID(deviceID);
+    const updatedCandidate: LearningCandidate = {
+      ...candidate,
+      status: "promoted",
+      promotedSkillID: proposed,
+      auditBatch: batch,
+      updatedAt: nowIso(),
+    };
+    await writeCandidate(root, role, updatedCandidate);
+    candidateWritten = true;
+
+    const schedule = await readSchedule(root, role);
+    const snapshot = scheduleSnapshot(schedule, deviceID);
+    const audit: LearningAudit = {
+      version: 1,
+      batch,
+      kind: "promote",
+      agent: role,
+      scope: `agent:${role}`,
+      deviceID,
+      trigger: "promote",
+      status: "committed",
+      startedAt: nowIso(),
+      finishedAt: nowIso(),
+      changes,
+      schedule: { before: snapshot, after: snapshot },
+      rejected: [],
+      of: candidate.id,
+    };
+    await writeAudit(root, role, audit);
+    await appendUsage(root, role, {
+      kind: "skill",
+      id: proposed,
+      event: "promote",
+    }).catch(() => undefined);
+    return { candidate: candidate.id, skillID: proposed, audit: batch };
+  } catch (error) {
+    for (const item of written.reverse()) {
+      if (item.before === null) {
+        await rm(item.path, { force: true }).catch(() => undefined);
+      } else {
+        await writeAtomic(root, item.path, item.before).catch(() => undefined);
+      }
+    }
+    if (candidateFile && candidateWritten) {
+      if (beforeCandidate === null) {
+        await rm(candidateFile, { force: true }).catch(() => undefined);
+      } else {
+        await writeAtomic(root, candidateFile, beforeCandidate).catch(() => undefined);
+      }
+    }
+    throw error;
+  }
 }
 
 export async function rejectLearningCandidate(

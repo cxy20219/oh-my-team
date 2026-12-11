@@ -9,7 +9,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   defaultBasePrompt,
@@ -43,6 +43,7 @@ import {
 } from "@oh-my-team/core";
 import { currentBranch } from "./git.js";
 import { ensureProjectInfo } from "./project-store.js";
+import { assertNoSymlinkPath, parseSkillResourcePath } from "./skill-files.js";
 import { log } from "./logger.js";
 
 export const TEAM_MEMORY_FILE = "memory/team.md";
@@ -1066,17 +1067,23 @@ export async function readSkill(
   root: string,
   role: string,
   skillID: string,
-): Promise<{ info: SkillInfo; content: string; truncated: boolean } | undefined> {
+  relativePath = "SKILL.md",
+): Promise<{ info: SkillInfo; content: string; truncated: boolean; path: string } | undefined> {
   if (!SKILL_ID_PATTERN.test(skillID)) return undefined;
+  if (relativePath !== "SKILL.md" && !parseSkillResourcePath(relativePath)) return undefined;
   const skills = await listSkills(root, role);
   const info = skills.find((skill) => skill.id === skillID);
   if (!info) return undefined;
   const base = roleDir(root, role);
-  const path = resolve(join(base, info.path));
+  const skillDir = dirname(resolve(join(base, info.path)));
+  const path = resolve(join(skillDir, relativePath));
+  const rel = relative(skillDir, path);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
   let handle;
   try {
     checkRoot(root, path);
     assertProjectLocal(base, path);
+    await assertNoSymlinkPath(root, path);
     const link = await stat(path);
     if (!link.isFile()) return undefined;
     handle = await open(path, "r");
@@ -1087,6 +1094,7 @@ export async function readSkill(
       info,
       content: buffer.subarray(0, Math.min(bytesRead, SKILL_READ_MAX_BYTES)).toString("utf8"),
       truncated,
+      path: relativePath,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {

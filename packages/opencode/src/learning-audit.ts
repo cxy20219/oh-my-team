@@ -38,11 +38,12 @@ import {
   type LearningSchedule,
 } from "./learning-store.js";
 import { log } from "./logger.js";
+import { parseSkillResourcePath } from "./skill-files.js";
 
-const SNAPSHOT_MAX = 32 * 1024;
+const SNAPSHOT_MAX = 64 * 1024;
 const BATCH_SNAPSHOT_MAX = 128 * 1024;
 const CANDIDATE_FILE_PATTERN = /^cand-[0-9a-f]{12}\.json$/;
-const SKILL_FILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}\/SKILL\.md$/;
+const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface ScheduleSnapshot {
   deviceID: string;
@@ -178,10 +179,15 @@ async function auditChangePath(
   const roleRoot = dirname(resolve(paths.learning));
   if (resolved === join(roleRoot, "skills.json")) return resolved;
   const rel = relative(join(roleRoot, "skills"), resolved).split(sep).join("/");
-  if (isOutside(rel) || !SKILL_FILE_PATTERN.test(rel)) {
+  if (isOutside(rel) || !rel) {
     throw new Error(`audit change is outside learning skills: ${value}`);
   }
-  return resolved;
+  const slash = rel.indexOf("/");
+  if (slash > 0 && SKILL_ID_PATTERN.test(rel.slice(0, slash))) {
+    const inner = rel.slice(slash + 1);
+    if (inner === "SKILL.md" || parseSkillResourcePath(inner)) return resolved;
+  }
+  throw new Error(`audit change is outside learning skills: ${value}`);
 }
 
 async function auditChangePaths(
@@ -511,7 +517,7 @@ export async function undoBatch(
 ): Promise<UndoResult> {
   const audit = await readAudit(root, role, batchID);
   if (!audit) throw new Error(`audit batch ${batchID} not found`);
-  if (audit.status !== "committed" || audit.kind !== "review") {
+  if (audit.status !== "committed" || (audit.kind !== "review" && audit.kind !== "promote")) {
     throw new Error(`audit batch ${batchID} is not a committed review`);
   }
   if (audit.deviceID !== deviceID) {

@@ -118,6 +118,60 @@ describe("learning extract", () => {
     expect(skill?.proposedSkillID).toMatch(/^skill-[0-9a-f]{8}$/);
   });
 
+  it("validates and keeps optional skill files", () => {
+    const result = validateLearningOps(
+      {
+        memoryOps: [],
+        skillOps: [
+          {
+            ...valid.skillOps[0],
+            body:
+              "Read references/notes.md and run scripts/check.sh before release.",
+            files: [
+              { path: "references/notes.md", content: "# Notes\n" },
+              { path: "scripts/check.sh", content: "#!/bin/sh\necho ok\n" },
+            ],
+          },
+        ],
+      },
+      input(),
+    );
+    expect(result.rejected).toEqual([]);
+    const skill = result.candidates.find((candidate) => candidate.kind === "skill");
+    expect(skill?.files).toHaveLength(2);
+  });
+
+  it("rejects skill files that are unlinked, unsafe or empty scripts", () => {
+    const cases = [
+      {
+        files: [{ path: "references/notes.md", content: "# Notes\n" }],
+      },
+      {
+        body: "Use references/../secret.md only for the test but this must be rejected.",
+        files: [{ path: "references/../secret.md", content: "secret" }],
+      },
+      {
+        body: "Run scripts/check.sh before release to verify the complete workflow.",
+        files: [{ path: "scripts/check.sh", content: " \n" }],
+      },
+      {
+        body: "Read references/notes.md before release and never expose credentials.",
+        files: [{ path: "references/notes.md", content: "password = supersecret" }],
+      },
+    ];
+    for (const patch of cases) {
+      const result = validateLearningOps(
+        {
+          memoryOps: [],
+          skillOps: [{ ...valid.skillOps[0], ...patch }],
+        },
+        input(),
+      );
+      expect(result.candidates).toHaveLength(0);
+      expect(result.rejected.some((item) => item.reason === "invalid-files")).toBe(true);
+    }
+  });
+
   it("drops ops without valid evidence and rejects retire/unknown refs", () => {
     const result = validateLearningOps(
       {

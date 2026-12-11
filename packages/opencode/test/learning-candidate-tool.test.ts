@@ -273,6 +273,28 @@ describe("learning.candidate tool", () => {
     expect(candidate?.proposedSkillID).toMatch(/^skill-[0-9a-f]{8}$/);
   });
 
+  it("creates a skill candidate with references and scripts", async () => {
+    const project = await projectWithManager();
+    const run = harness(project);
+    await registerLearningTools(run.ctx, chief);
+    const result = await run.tools.get("candidate").execute(
+      validCandidate({
+        body: "Use cursor pagination. Read references/notes.md and run scripts/check.sh before release.",
+        files: [
+          { path: "references/notes.md", content: "# Notes\n\nUse stable cursors.\n" },
+          { path: "scripts/check.sh", content: "#!/bin/sh\nset -eu\necho ok\n" },
+        ],
+      }),
+      { sessionID: "ses_backend", agent: backendAgent },
+    );
+    expect(result.content).toContain("learning_candidate: committed");
+    const candidate = await readCandidate(project, "backend", result.metadata.id as string);
+    expect(candidate?.files).toEqual([
+      { path: "references/notes.md", content: "# Notes\n\nUse stable cursors.\n" },
+      { path: "scripts/check.sh", content: "#!/bin/sh\nset -eu\necho ok\n" },
+    ]);
+  });
+
   it("returns duplicate without writing or notifying twice", async () => {
     const project = await projectWithManager();
     const run = harness(project);
