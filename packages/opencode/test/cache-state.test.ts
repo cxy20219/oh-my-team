@@ -153,7 +153,7 @@ describe("CACHE-STATE event injection", () => {
       });
       await waitFor(async () => {
         const saved = await readTeamState(project);
-        return saved.sessions[0]?.status === "review";
+        return saved.sessions[0]?.status === "review" && run.injected.length === 1;
       });
       expect(run.injected).toHaveLength(1);
       expect(run.injected[0]?.sessionID).toBe("ses_backend");
@@ -177,7 +177,7 @@ describe("CACHE-STATE event injection", () => {
       });
       await waitFor(async () => {
         const saved = await readTeamState(project);
-        return saved.sessions[0]?.status === "blocked";
+        return saved.sessions[0]?.status === "blocked" && run.injected.length === 2;
       });
       expect(run.injected).toHaveLength(2);
       expect(run.injected[1]?.value).toContain("| backend | blocked |");
@@ -196,7 +196,10 @@ describe("CACHE-STATE event injection", () => {
       run.bus.push({ type: "permission.asked", data: { sessionID: "ses_backend" } });
       await waitFor(async () => {
         const saved = await readTeamState(project);
-        return saved.sessions[0]?.blocker === "permission pending";
+        return (
+          saved.sessions[0]?.blocker === "permission pending" &&
+          run.injected.length === 1
+        );
       });
       expect(run.injected).toHaveLength(1);
       expect(run.injected[0]?.value).toContain("blocked");
@@ -204,7 +207,7 @@ describe("CACHE-STATE event injection", () => {
       run.bus.push({ type: "form.created", data: { sessionID: "ses_backend" } });
       await waitFor(async () => {
         const saved = await readTeamState(project);
-        return saved.sessions[0]?.blocker === "form pending";
+        return saved.sessions[0]?.blocker === "form pending" && run.injected.length === 2;
       });
       expect(run.injected).toHaveLength(2);
       expect(run.injected[1]?.value).toContain("blocked");
@@ -227,7 +230,11 @@ describe("CACHE-STATE event injection", () => {
       });
       await waitFor(async () => {
         const saved = await readTeamState(project);
-        return saved.sessions[0]?.status === "running";
+        return (
+          saved.sessions[0]?.status === "running" &&
+          saved.sessions[0]?.role === "chief" &&
+          run.injected.length === 1
+        );
       });
       expect(run.injected).toHaveLength(1);
       expect(run.injected[0]?.value).toContain("| role | title | sessionID |");

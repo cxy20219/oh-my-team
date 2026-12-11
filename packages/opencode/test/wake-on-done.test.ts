@@ -233,7 +233,9 @@ describe("batch D: wake Chief when workers finish", () => {
       "ses_chief",
     );
     const run = harness(project);
-    const stop = startWatcher(project, run, 25);
+    // Leave enough headroom for the first event's fs/RPC work under a loaded
+    // test runner; 25ms occasionally split the batch into two prompts.
+    const stop = startWatcher(project, run, 300);
     try {
       run.bus.push({
         type: "session.execution.succeeded",
@@ -244,7 +246,7 @@ describe("batch D: wake Chief when workers finish", () => {
         data: { sessionID: "ses_frontend" },
       });
       await waitFor(() => run.prompts.length === 1);
-      await sleep(60);
+      await sleep(400);
 
       expect(run.prompts).toHaveLength(1);
       expect(run.prompts[0]?.text).toContain("backend");
