@@ -38,7 +38,11 @@ import {
   mutateMemory,
   readEntries,
 } from "./memory-store.js";
-import { invalidateRoleSessionCache } from "./cross-device.js";
+import {
+  ensureRoleSessions,
+  invalidateRoleSessionCache,
+  type EnsureRoleSessionsResult,
+} from "./cross-device.js";
 import { forgetAssistantSnapshot } from "./session-latest.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
@@ -56,6 +60,11 @@ function optionalOption(ctx: Ctx, key: string): string | undefined {
     : undefined;
 }
 
+export interface TeamInitResult {
+  agentID: string;
+  roles: EnsureRoleSessionsResult;
+}
+
 async function registerCommands(
   ctx: Ctx,
   root: string,
@@ -68,18 +77,14 @@ async function registerCommands(
       description:
         "Initialize oh-my-team in this project and register the project-local Chief agent.",
       execute: async (input) => {
-        const agentID = await initializeProject(
-          ctx,
-          root,
-          explicitAgentID,
-          input.sessionID,
-        );
+        const result = await runTeamInit(ctx, root, explicitAgentID, input.sessionID);
         acquireWatcher?.();
-        try {
-          await ctx.session.switchAgent({ sessionID: input.sessionID, agent: agentID });
-        } catch (error) {
-          console.error("[oh-my-team] team-init agent switch failed", error);
-        }
+        log(root, "INFO", "team-init completed", {
+          agentID: result.agentID,
+          created: result.roles.created,
+          reused: result.roles.reused,
+          warnings: result.roles.warnings.length,
+        });
       },
     });
   });
@@ -318,6 +323,36 @@ export async function initializeProject(
   await installRuntime(ctx, root, agentID, { logEnabled: true, strict: true });
   log(root, "INFO", "project initialized", { root, agentID });
   return agentID;
+}
+
+export async function runTeamInit(
+  ctx: Ctx,
+  root: string,
+  explicitAgentID?: string,
+  sessionID?: string,
+): Promise<TeamInitResult> {
+  const agentID = await initializeProject(ctx, root, explicitAgentID, sessionID);
+  let roles: EnsureRoleSessionsResult = { created: 0, reused: 0, warnings: [], roles: [] };
+  try {
+    roles = await ensureRoleSessions(ctx, root, {
+      agent: agentID,
+      chiefAgentID: agentID,
+      ...(sessionID ? { sessionID } : {}),
+    });
+  } catch (error) {
+    const warning = String(error);
+    roles.warnings.push(warning);
+    log(root, "WARN", "role session bootstrap failed during team-init", undefined, error);
+  }
+  if (sessionID) {
+    try {
+      await ctx.session.switchAgent({ sessionID, agent: agentID });
+    } catch (error) {
+      roles.warnings.push(`chief switch: ${String(error)}`);
+      console.error("[oh-my-team] team-init agent switch failed", error);
+    }
+  }
+  return { agentID, roles };
 }
 
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {

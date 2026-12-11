@@ -44,8 +44,9 @@ Chief available in that project. Uninitialized projects do not get a Chief.
 ### Command
 
 `/team-init` — initialize the current project: create `.oh-my-team/`, register
-the project-local Chief agent, and switch the current session to Chief. It runs
-without a model turn. Projects that were not initialized do not get a Chief.
+the project-local Chief agent, create or reuse a local session for every
+`project.json` role, and switch the current session to Chief. It runs without a
+model turn. Projects that were not initialized do not get a Chief.
 
 ### Agent
 

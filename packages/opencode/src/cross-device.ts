@@ -1,10 +1,13 @@
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import {
   assertProjectLocal,
   getRoleTemplate,
   nowIso,
   readTeamState,
+  stateFile,
+  writeTeamState,
   type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
@@ -177,14 +180,26 @@ function upsertSession(state: TeamState, entry: TeamSession): void {
   else state.sessions[index] = entry;
 }
 
+export interface EnsureRoleSessionsResult {
+  created: number;
+  reused: number;
+  warnings: string[];
+  roles: Array<{ role: string; sessionID: string; created: boolean }>;
+}
+
+function emptySessionResult(): EnsureRoleSessionsResult {
+  return { created: 0, reused: 0, warnings: [], roles: [] };
+}
+
 async function bootstrap(
   ctx: Ctx,
   root: string,
   sessionID?: string,
   skipAgentSetup = false,
-): Promise<void> {
+): Promise<EnsureRoleSessionsResult> {
   const projectRoot = resolve(root);
   const project = await ensureProjectInfo(projectRoot);
+  const result = emptySessionResult();
   let inheritedModel: SessionInfo["model"] | undefined;
   if (sessionID) {
     try {
@@ -196,10 +211,13 @@ async function bootstrap(
   const roles = Object.entries(project.roles).filter(
     ([role]) => role && role !== "chief" && !BOOTSTRAP_EXCLUDED.has(role),
   );
-  if (roles.length === 0) return;
+  if (roles.length === 0) return result;
 
   const deviceID = await ensureDeviceID(projectRoot);
   const state = await loadOrCreateState(projectRoot, project.base);
+  if (!existsSync(stateFile(projectRoot))) {
+    await writeTeamState(projectRoot, state);
+  }
   const currentProjectID = ctx.location?.project?.id;
   const createdEntries: TeamSession[] = [];
   const roleUpdates: ProjectRoleUpdate[] = [];
@@ -216,14 +234,20 @@ async function bootstrap(
       // prompt reads and agent transforms.
       agent = projectRoleAgent(project, projectRoot, role);
     } else {
-      const ensured = await ensureRoleAgent(ctx, projectRoot, {
-        role,
-        title,
-        agent: projectRoleAgent(project, projectRoot, role),
-        updateProjectRole: false,
-      });
-      agent = ensured.agentID;
-      roleUpdates.push({ role, title, agent });
+      try {
+        const ensured = await ensureRoleAgent(ctx, projectRoot, {
+          role,
+          title,
+          agent: projectRoleAgent(project, projectRoot, role),
+          updateProjectRole: false,
+        });
+        agent = ensured.agentID;
+        roleUpdates.push({ role, title, agent });
+      } catch (error) {
+        result.warnings.push(`${role}: ${String(error)}`);
+        log(projectRoot, "WARN", "role agent setup failed", { role }, error);
+        continue;
+      }
     }
     const bound = state.sessions.find((session) => session.role === role);
     const boundSessionID = bound?.sessionID;
@@ -233,19 +257,26 @@ async function bootstrap(
 
     if (!info) {
       const replaced = bound?.sessionID;
-      const created = await ctx.session.create({
-        title,
-        location: { directory: projectRoot },
-        agent,
-        ...(inheritedModel ? { model: inheritedModel } : {}),
-        metadata: {
-          "oh-my-team": {
-            projectID: project.projectID,
-            role,
-            deviceID,
+      let created: { id: string };
+      try {
+        created = await ctx.session.create({
+          title,
+          location: { directory: projectRoot },
+          agent,
+          ...(inheritedModel ? { model: inheritedModel } : {}),
+          metadata: {
+            "oh-my-team": {
+              projectID: project.projectID,
+              role,
+              deviceID,
+            },
           },
-        },
-      });
+        });
+      } catch (error) {
+        result.warnings.push(`${role}: ${String(error)}`);
+        log(projectRoot, "WARN", "role session creation failed", { role }, error);
+        continue;
+      }
       log(projectRoot, replaced ? "WARN" : "INFO", "role session created", {
         role,
         sessionID: created.id,
@@ -263,9 +294,13 @@ async function bootstrap(
       });
       upsertSession(state, entry);
       createdEntries.push(entry);
+      result.created += 1;
+      result.roles.push({ role, sessionID: created.id, created: true });
       continue;
     }
 
+    result.reused += 1;
+    result.roles.push({ role, sessionID: boundSessionID ?? "", created: false });
     if (!bound || !boundSessionID) continue;
     let entryChanged = false;
     if (bound.title !== title) {
@@ -301,7 +336,7 @@ async function bootstrap(
   }
 
   if (createdEntries.length === 0 && patches.size === 0 && state.base === project.base && resolve(state.projectRoot) === projectRoot) {
-    return;
+    return result;
   }
   const saved = await updateTeamState(projectRoot, (latest) => {
     let changed = false;
@@ -332,10 +367,12 @@ async function bootstrap(
     return changed;
   });
   if (!saved) {
+    result.warnings.push("state write failed");
     log(projectRoot, "ERROR", "role session bootstrap could not persist state", {
       root: projectRoot,
     });
   }
+  return result;
 }
 
 /**
@@ -348,15 +385,16 @@ export async function ensureRoleSessions(
   ctx: Ctx,
   root: string,
   input?: string | EnsureRoleSessionsOptions,
-): Promise<void> {
-  if (!shouldBootstrap(ctx, input)) return;
+): Promise<EnsureRoleSessionsResult> {
+  if (!shouldBootstrap(ctx, input)) return emptySessionResult();
   const projectRoot = resolve(root);
   const sessionID =
     input && typeof input === "object" ? input.sessionID : undefined;
+  let result: EnsureRoleSessionsResult = emptySessionResult();
   await withProjectLock(projectRoot, async () => {
     const signature = await bootstrapSignature(projectRoot);
     const cached = bootstrapped.get(projectRoot) === signature;
-    await bootstrap(ctx, projectRoot, sessionID, cached);
+    result = await bootstrap(ctx, projectRoot, sessionID, cached);
     bootstrapped.delete(projectRoot);
     bootstrapped.set(projectRoot, await bootstrapSignature(projectRoot));
     if (bootstrapped.size > MAX_BOOTSTRAP_CACHE) {
@@ -364,4 +402,5 @@ export async function ensureRoleSessions(
       if (oldest !== undefined) bootstrapped.delete(oldest);
     }
   });
+  return result;
 }
