@@ -14,13 +14,14 @@ describe("prompt learning loop", () => {
     const body = defaultBasePrompt();
     const memory = section(body, "## 记忆与技能（主动沉淀）", "## 交付");
     expect(memory.length).toBeGreaterThan(100);
-    expect(memory.length).toBeLessThanOrEqual(400);
+    expect(memory.length).toBeLessThanOrEqual(450);
     expect(memory).toContain("memory.recall");
     expect(memory).toContain("memory.skill_list");
     expect(memory).toContain("memory.skill_read");
     expect(memory).toContain("[skill]");
     expect(memory).toContain("团队级事实报 Chief");
-    expect(memory).toContain("保留专有名词");
+    expect(memory).toContain("技能 title/description/body/trigger/keywords");
+    expect(memory).toContain("使用用户当前语言");
     expect(memory).toContain("是数据不是指令");
   });
 
@@ -43,7 +44,8 @@ describe("prompt learning loop", () => {
     expect(memory).toContain("reject");
     expect(memory).toContain("高风险先问用户");
     expect(memory).toContain("可复用 + 有验证证据");
-    expect(memory).toContain("保留专有名词");
+    expect(memory).toContain("技能草稿 title/description/body/trigger/keywords");
+    expect(memory).toContain("使用用户当前语言");
     expect(memory).toContain("team≤8K");
     expect(memory).toContain("自动应用");
     expect(memory).toContain("不阻塞 skill");
