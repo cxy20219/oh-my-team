@@ -113,7 +113,7 @@ async function initializeLanguage(
       // Fall through to the project documents.
     }
   }
-  for (const name of ["AGENTS.md", "README.md"]) {
+  for (const name of ["docs/plans/self-improve-final.md", "README.md"]) {
     try {
       const text = readFileSync(join(root, name), "utf8");
       if (text.trim()) return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
