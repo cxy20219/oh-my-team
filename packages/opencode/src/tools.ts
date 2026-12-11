@@ -1135,6 +1135,13 @@ export async function registerTools(
             ? value.order
             : state.sessions.map((session) => session.role);
         if (roles.length === 0) throw new Error("no roles to merge");
+        const checkedOut = await currentBranch(root);
+        if (checkedOut !== state.base) {
+          throw new Error(
+            `project root is on branch ${checkedOut}, expected base ${state.base}; ` +
+              `switch back with \`git switch ${state.base}\` before team_merge`,
+          );
+        }
         await ctx.permission.assert({
           sessionID: context.sessionID,
           agent: context.agent,
