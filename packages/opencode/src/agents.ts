@@ -93,16 +93,6 @@ export function registerRolesFromState(state: TeamState): void {
   }
 }
 
-/** Remove the plugin-managed Chief from a location that is not initialized. */
-export async function removeChiefAgent(ctx: Ctx): Promise<void> {
-  await ctx.agent.transform((editor) => {
-    const chief = editor.get("chief");
-    if (chief && String(chief.description).startsWith("Chief 团队总管")) {
-      editor.remove("chief");
-    }
-  });
-}
-
 export function managedAgentDescription(description: string): string {
   return `${MANAGED_AGENT_PREFIX} ${description}`.trim();
 }

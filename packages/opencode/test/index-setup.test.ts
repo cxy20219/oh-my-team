@@ -1,8 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTeamState, readTeamState, writeTeamState } from "@oh-my-team/core";
+import {
+  createTeamState,
+  readTeamState,
+  roleAgentIDForProject,
+  writeTeamState,
+} from "@oh-my-team/core";
 import plugin from "../src/index.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -186,7 +191,12 @@ describe("plugin init lifecycle", () => {
     expect(command).toBeTruthy();
     await command.execute({ sessionID: "ses_chief" });
     expect(run.bus.subscribeCount).toBe(1);
-    expect(run.switched).toContain("chief");
+    const projectInfo = JSON.parse(
+      await readFile(join(project, ".oh-my-team", "project.json"), "utf8"),
+    ) as { projectID: string; chiefAgent?: string };
+    const chiefAgentID = roleAgentIDForProject(projectInfo.projectID, "chief");
+    expect(projectInfo.chiefAgent).toBe(chiefAgentID);
+    expect(run.switched).toContain(chiefAgentID);
 
     run.bus.push({
       type: "session.execution.succeeded",

@@ -15,8 +15,8 @@ import {
   chiefAgentPermissions,
   ensureRoleAgent,
   registerRolesFromState,
-  removeChiefAgent,
 } from "./agents.js";
+import { LEGACY_CHIEF_AGENT_ID, resolveChiefAgentID } from "./chief-id.js";
 import {
   ensureProjectInfo,
   isProjectInitialized,
@@ -39,15 +39,17 @@ function projectRoot(ctx: Ctx): string {
   return ctx.location.project.canonical;
 }
 
-function option(ctx: Ctx, key: string, fallback: string): string {
+function optionalOption(ctx: Ctx, key: string): string | undefined {
   const value = ctx.options[key];
-  return typeof value === "string" && value.length > 0 ? value : fallback;
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : undefined;
 }
 
 async function registerCommands(
   ctx: Ctx,
   root: string,
-  agentID: string,
+  explicitAgentID?: string,
 ): Promise<void> {
   await ctx.command.transform((editor) => {
     editor.add({
@@ -55,7 +57,12 @@ async function registerCommands(
       description:
         "Initialize oh-my-team in this project and register the project-local Chief agent.",
       execute: async (input) => {
-        await initializeProject(ctx, root, agentID, input.sessionID);
+        const agentID = await initializeProject(
+          ctx,
+          root,
+          explicitAgentID,
+          input.sessionID,
+        );
         try {
           await ctx.session.switchAgent({ sessionID: input.sessionID, agent: agentID });
         } catch (error) {
@@ -223,16 +230,20 @@ async function installRuntime(
 export async function initializeProject(
   ctx: Ctx,
   root: string,
-  agentID: string,
+  explicitAgentID?: string,
   sessionID?: string,
 ): Promise<string> {
   if (isProjectInitialized(root)) {
-    // project.json can exist after a partial init. Re-run the runtime assembly
-    // (including the watcher) instead of returning early.
+    // Resolve first: an old project.json may need the Chief id migration, and
+    // an explicit option may change the canonical id. project.json can exist
+    // after a partial init; re-run the runtime assembly (including the
+    // watcher) instead of returning early.
+    const { agentID } = await resolveChiefAgentID(root, explicitAgentID);
     await installRuntime(ctx, root, agentID, { logEnabled: true, strict: false });
-    return "oh-my-team is already initialized in this project; switching this session to Chief.";
+    return agentID;
   }
   await ensureProjectWorkspace(root);
+  const { agentID } = await resolveChiefAgentID(root, explicitAgentID);
   const state = await readTeamState(root).catch(() => undefined);
   if (state) await publishSessionState(root, state);
   const teamEntries = await readEntries(root, { kind: "team" });
@@ -253,26 +264,29 @@ export async function initializeProject(
   // retry. The watcher starts first and survives a failed later step.
   await installRuntime(ctx, root, agentID, { logEnabled: true, strict: true });
   log(root, "INFO", "project initialized", { root, agentID });
-  return [
-    "oh-my-team initialized.",
-    "Created .oh-my-team/ and the project-local Chief agent.",
-    "This session now uses Chief; enter the goal and acceptance criteria.",
-  ].join("\n");
+  return agentID;
 }
 
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
   await ensureAgentWorkspace(root, "chief");
   const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
   await ctx.agent.transform((editor) => {
-    editor.update(agentID, (agent) => {
-      agent.name = "Chief" as typeof agent.name;
-      agent.description = CHIEF_DESCRIPTION;
-      agent.mode = "primary";
-      agent.system = system;
-      agent.hidden = false;
-      agent.color = CHIEF_COLOR;
-      agent.permissions = chiefAgentPermissions() as typeof agent.permissions;
-    });
+    const applyChief = (id: string): void => {
+      editor.update(id, (agent) => {
+        agent.name = "Chief" as typeof agent.name;
+        agent.description = CHIEF_DESCRIPTION;
+        agent.mode = "primary";
+        agent.system = system;
+        agent.hidden = false;
+        agent.color = CHIEF_COLOR;
+        agent.permissions = chiefAgentPermissions() as typeof agent.permissions;
+      });
+    };
+    applyChief(agentID);
+    // @deprecated Legacy compatibility alias for sessions created before
+    // P2-4. On a shared server it points at the most recently loaded project;
+    // canonical project-scoped ids are the isolation boundary.
+    if (agentID !== LEGACY_CHIEF_AGENT_ID) applyChief(LEGACY_CHIEF_AGENT_ID);
   });
 }
 
@@ -382,19 +396,37 @@ export default Plugin.define({
   id: "oh-my-team",
   async setup(ctx) {
     const root = projectRoot(ctx);
-    const agentID = option(ctx, "agentID", "chief");
+    const explicitAgentID = optionalOption(ctx, "agentID");
     const initialized = isProjectInitialized(root);
-    if (initialized) log(root, "INFO", "plugin setup", { root, agentID });
 
     // One broken registration must not fail plugin activation: a failed setup
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
-    await bestEffort(root, "command registration", () => registerCommands(ctx, root, agentID), initialized);
+    await bestEffort(
+      root,
+      "command registration",
+      () => registerCommands(ctx, root, explicitAgentID),
+      initialized,
+    );
 
     if (!initialized) {
-      await bestEffort(root, "chief removal", () => removeChiefAgent(ctx), false);
+      // Never remove agents for an uninitialized location: the server-wide
+      // registry may hold another project's Chief, and without project.json
+      // this project cannot prove ownership of any id.
       return () => stopEventWatcher(root);
     }
+
+    // Resolve the project-owned Chief id (explicit option > project.json >
+    // derived). Keep setup best-effort: a failed resolution falls back to the
+    // legacy id instead of failing the whole location.
+    let agentID = explicitAgentID ?? LEGACY_CHIEF_AGENT_ID;
+    try {
+      agentID = (await resolveChiefAgentID(root, explicitAgentID)).agentID;
+    } catch (error) {
+      log(root, "ERROR", "chief id resolution failed", { root, explicitAgentID }, error);
+      console.error("[oh-my-team] chief id resolution failed", error);
+    }
+    log(root, "INFO", "plugin setup", { root, agentID });
 
     await installRuntime(ctx, root, agentID, { logEnabled: true, strict: false });
     return () => stopEventWatcher(root);

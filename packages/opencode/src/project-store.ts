@@ -26,6 +26,12 @@ export interface ProjectInfo {
   projectID: string;
   base: string;
   roles: Record<string, ProjectRole>;
+  /**
+   * Canonical project-owned Chief agent id. Portable: it travels with
+   * project.json so other devices resolve the same agent. Added for P2-4;
+   * older project.json files omit it and are migrated on first setup.
+   */
+  chiefAgent?: string;
 }
 
 export function projectFile(root: string): string {
@@ -69,6 +75,9 @@ async function readProject(root: string): Promise<ProjectInfo | undefined> {
       projectID: value.projectID,
       base: typeof value.base === "string" ? value.base : "main",
       roles,
+      ...(typeof value.chiefAgent === "string" && value.chiefAgent.trim()
+        ? { chiefAgent: value.chiefAgent.trim() }
+        : {}),
     };
   } catch {
     return undefined;
@@ -125,6 +134,7 @@ function compact(info: ProjectInfo): ProjectInfo {
     version: 1,
     projectID: info.projectID,
     base: info.base,
+    ...(info.chiefAgent ? { chiefAgent: info.chiefAgent } : {}),
     roles: Object.fromEntries(
       Object.entries(info.roles).map(([role, value]) => [
         role,
@@ -137,6 +147,15 @@ function compact(info: ProjectInfo): ProjectInfo {
       ]),
     ),
   };
+}
+
+async function writeProjectInfo(root: string, info: ProjectInfo): Promise<void> {
+  const path = projectFile(root);
+  assertProjectLocal(root, path);
+  await ensurePrivateDir(dirname(path));
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
+  await rename(tmp, path);
 }
 
 export async function ensureProjectInfo(
@@ -191,17 +210,11 @@ export async function ensureProjectInfo(
     projectID,
     base: existing?.base ?? base ?? (await currentBranch(root).catch(() => "main")),
     roles,
+    ...(existing?.chiefAgent ? { chiefAgent: existing.chiefAgent } : {}),
   };
   const before = existing ? JSON.stringify(compact(existing)) : "";
   const after = JSON.stringify(compact(info));
-  if (before !== after) {
-    const path = projectFile(root);
-    assertProjectLocal(root, path);
-    await ensurePrivateDir(dirname(path));
-    const tmp = `${path}.${randomUUID()}.tmp`;
-    await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
-    await rename(tmp, path);
-  }
+  if (before !== after) await writeProjectInfo(root, info);
   return info;
 }
 
@@ -219,12 +232,24 @@ export async function upsertProjectRole(
     ...(current?.skills ? { skills: current.skills } : {}),
     ...(current?.instructions ? { instructions: current.instructions } : {}),
   };
-  const path = projectFile(root);
-  assertProjectLocal(root, path);
-  await ensurePrivateDir(dirname(path));
-  const tmp = `${path}.${randomUUID()}.tmp`;
-  await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
-  await rename(tmp, path);
+  await writeProjectInfo(root, info);
+  return info;
+}
+
+/**
+ * Persist the canonical Chief id in project.json. No-op when unchanged so
+ * repeated plugin setup does not rewrite the file. The id is portable and
+ * shared with other devices through project.json.
+ */
+export async function upsertProjectChiefAgent(
+  root: string,
+  agentID: string,
+): Promise<ProjectInfo> {
+  const info = await ensureProjectInfo(root);
+  const value = agentID.trim();
+  if (!value || info.chiefAgent === value) return info;
+  info.chiefAgent = value;
+  await writeProjectInfo(root, info);
   return info;
 }
 
