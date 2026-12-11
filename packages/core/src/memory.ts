@@ -8,6 +8,18 @@ export const MEMORY_LIMITS = {
 
 export const MEMORY_ENTRY_LIMIT = 2_000;
 
+/** Maximum size of a rendered skill catalog injected into a prompt. */
+export const SKILL_CATALOG_LIMIT = 12_000;
+
+/**
+ * Escape characters that could close an injected data boundary. The rendered
+ * memory/skill blocks are plain prompt text, so entities are sufficient and do
+ * not change the underlying stored files.
+ */
+export function escapeBoundaryText(text: string): string {
+  return text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 export type MemoryScopeKind = "team" | "agent";
 
 export interface MemoryScope {
@@ -131,14 +143,27 @@ export function parseMemory(text: string): MemoryEntry[] {
   return entries;
 }
 
-export function renderMemory(scope: MemoryScope, entries: MemoryEntry[]): string {
+export interface RenderOptions {
+  /**
+   * Escape boundary-closing `<`/`>` characters. Enabled for prompt injection;
+   * pass false when rendering the canonical on-disk memory file.
+   */
+  escape?: boolean;
+}
+
+export function renderMemory(
+  scope: MemoryScope,
+  entries: MemoryEntry[],
+  options: RenderOptions = {},
+): string {
   const title =
     scope.kind === "team"
       ? "# Team Memory"
       : `# Agent Memory: ${scope.role ?? "agent"}`;
-  return `${title}\n\n${entries.map(formatEntry).join("\n")}${
+  const text = `${title}\n\n${entries.map(formatEntry).join("\n")}${
     entries.length > 0 ? "\n" : ""
   }`;
+  return options.escape === false ? text : escapeBoundaryText(text);
 }
 
 function assertEntrySize(body: string): void {
@@ -224,6 +249,7 @@ export function renderMemoryDelta(
   before: MemoryEntry[],
   after: MemoryEntry[],
   maxChars = 1_500,
+  options: RenderOptions = {},
 ): string {
   const previous = new Map(before.map((entry) => [entry.id, entry]));
   const next = new Map(after.map((entry) => [entry.id, entry]));
@@ -241,11 +267,12 @@ export function renderMemoryDelta(
   let result = "";
   for (const line of lines) {
     if (Array.from(result).length + Array.from(line).length + 1 > maxChars) {
-      return `${result}${result ? "\n" : ""}... (${lines.length - result.split("\n").length + 1} more changes; use memory_status)`;
+      const text = `${result}${result ? "\n" : ""}... (${lines.length - result.split("\n").length + 1} more changes; use memory_status)`;
+      return options.escape === false ? text : escapeBoundaryText(text);
     }
     result += `${result ? "\n" : ""}${line}`;
   }
-  return result;
+  return options.escape === false ? result : escapeBoundaryText(result);
 }
 
 export function renderSkillCatalog(
@@ -253,14 +280,26 @@ export function renderSkillCatalog(
   skills: Array<{ id: string; title?: string; description?: string; path: string }>,
 ): string {
   if (skills.length === 0) return "";
-  const lines = [`<oh-my-team-skills role="${role}">`];
+  const safe = (value: string): string => escapeBoundaryText(value);
+  const header = `<oh-my-team-skills role="${safe(role)}">`;
+  const footer = "</oh-my-team-skills>";
+  const lines: string[] = [];
+  let used = Array.from(header).length + Array.from(footer).length + 2;
+  let truncated = false;
   for (const skill of skills) {
-    lines.push(
-      `- ${skill.id}: ${skill.title ?? skill.id}${skill.description ? ` — ${skill.description}` : ""} (${skill.path})`,
-    );
+    const line = `- ${safe(skill.id)}: ${safe(skill.title ?? skill.id)}${
+      skill.description ? ` — ${safe(skill.description)}` : ""
+    } (${safe(skill.path)})`;
+    const size = Array.from(line).length + 1;
+    if (used + size > SKILL_CATALOG_LIMIT) {
+      truncated = true;
+      break;
+    }
+    lines.push(line);
+    used += size;
   }
-  lines.push("</oh-my-team-skills>");
-  return lines.join("\n");
+  if (truncated) lines.push("…[truncated]");
+  return [header, ...lines, footer].join("\n");
 }
 
 export function parseOps(value: unknown): MemoryOp[] {
