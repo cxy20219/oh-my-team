@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerMemoryHooks } from "../src/memory-hooks.js";
+import { ensureProjectInfo } from "../src/project-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -46,6 +47,10 @@ describe("chief memory bootstrap", () => {
     const hooks: Record<string, Function> = {};
     const entries: string[] = [];
     await registerMemoryHooks(hookCtx(project, hooks, entries), "chief");
+    await hooks.context({ agent: "chief", sessionID: "ses_chief", system: [] });
+    expect(existsSync(join(project, ".oh-my-team"))).toBe(false);
+
+    await ensureProjectInfo(project, "main");
     await hooks.context({ agent: "chief", sessionID: "ses_chief", system: [] });
     expect(existsSync(join(project, ".oh-my-team", "agents", "chief", "memory.md"))).toBe(true);
     expect(existsSync(join(project, ".oh-my-team", "memory", "team.md"))).toBe(true);

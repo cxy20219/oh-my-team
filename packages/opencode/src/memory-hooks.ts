@@ -26,6 +26,7 @@ import { runMaintenance } from "./memory-maintenance.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
+import { isProjectInitialized } from "./project-store.js";
 
 export interface TeamRole {
   role: string;
@@ -215,6 +216,7 @@ export async function registerMemoryHooks(
 ): Promise<void> {
   await ctx.session.hook("context", async (event) => {
     const root = ctx.location.project.canonical;
+    if (!isProjectInitialized(root)) return;
     const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
     if (!role) return;
     await ensureProjectWorkspace(root);
@@ -243,6 +245,7 @@ export async function registerMemoryHooks(
   await ctx.session.hook("experimental.idle", async (event) => {
     if (event.background.length > 0) return;
     const root = ctx.location.project.canonical;
+    if (!isProjectInitialized(root)) return;
     const info = await ctx.session.get({ sessionID: event.sessionID });
     const role = await roleFor(ctx, root, event.sessionID, info.agent ?? "", chiefAgentID);
     if (!role) return;
