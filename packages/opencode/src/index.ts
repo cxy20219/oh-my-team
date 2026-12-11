@@ -474,7 +474,10 @@ async function handleEvent(
   if (outcome) {
     const session = saved.sessions.find((item) => item.sessionID === sessionID);
     if (session) {
-      await recordSkillOutcome(root, session.role, outcome, { sessionID }).catch((error) => {
+      await recordSkillOutcome(root, session.role, outcome, {
+        sessionID,
+        onlyRead: true,
+      }).catch((error) => {
         log(root, "WARN", "skill outcome record failed", { sessionID, outcome }, error);
       });
     }

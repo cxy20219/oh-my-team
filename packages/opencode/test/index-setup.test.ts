@@ -10,6 +10,7 @@ import {
   writeTeamState,
 } from "@oh-my-team/core";
 import plugin, { watcherRefCount } from "../src/index.js";
+import { readUsage } from "../src/learning-usage.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -183,6 +184,17 @@ describe("plugin init lifecycle", () => {
       updatedAt: new Date().toISOString(),
     });
     await writeTeamState(project, state);
+    const roleDir = join(project, ".oh-my-team", "agents", "backend");
+    await mkdir(roleDir, { recursive: true });
+    await writeFile(
+      join(roleDir, "skills.json"),
+      JSON.stringify({
+        skills: [
+          { id: "skill-a", path: "skills/skill-a/SKILL.md" },
+          { id: "skill-b", path: "skills/skill-b/SKILL.md" },
+        ],
+      }),
+    );
 
     const run = harness(project);
     await plugin.setup(run.ctx);
@@ -207,6 +219,10 @@ describe("plugin init lifecycle", () => {
       const saved = await readTeamState(project);
       return saved.sessions.find((entry) => entry.role === "backend")?.status === "review";
     });
+    const success = (await readUsage(project, "backend")).filter(
+      (event) => event.event === "success",
+    );
+    expect(success).toEqual([]);
 
     // A repeated /team-init (partial init retry or reload) must reuse the
     // existing watcher rather than subscribing a second time.
