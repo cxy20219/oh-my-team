@@ -54,6 +54,18 @@ async function waitFor(check: () => boolean, timeoutMs = 2_000): Promise<void> {
   throw new Error("timed out waiting for condition");
 }
 
+async function waitForAsync(
+  check: () => Promise<boolean>,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for async condition");
+}
+
 const notice = { role: "backend", id: "cand-000000000001", title: "Pagination workflow" };
 
 afterEach(async () => {
@@ -96,6 +108,10 @@ describe("persistent learning notifications", () => {
     expect((await readLearningNotifyState(projectRoot)).pending[notice.id]?.attempts).toBe(1);
 
     await waitFor(() => run.prompts.length === 1);
+    await waitForAsync(async () => {
+      const state = await readLearningNotifyState(projectRoot);
+      return state.sent.includes(notice.id) && !state.pending[notice.id];
+    });
     expect(run.attempts()).toBe(2);
     expect(run.prompts).toHaveLength(1);
     expect((await readLearningNotifyState(projectRoot)).pending).toEqual({});
@@ -117,7 +133,11 @@ describe("persistent learning notifications", () => {
     await notifier.record([notice]);
     await notifier.flush();
     await waitFor(() => run.attempts() === LEARNING_NOTIFY_MAX_ATTEMPTS);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitForAsync(async () => {
+      const state = await readLearningNotifyState(projectRoot);
+      return Object.keys(state.pending).length === 0;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
     expect(run.attempts()).toBe(LEARNING_NOTIFY_MAX_ATTEMPTS);
     expect((await readLearningNotifyState(projectRoot)).pending).toEqual({});
     await notifier.flush();
