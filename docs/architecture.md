@@ -23,7 +23,6 @@ Future hosts implement the same core operations:
 | `.oh-my-team/state.json` | oh-my-team |
 | `.oh-my-team/SESSION_STATE.md` | oh-my-team |
 | `.oh-my-team/worktrees/` | oh-my-team |
-| `harness/**` (legacy) | user |
 
 The plugin does not write project docs; durable project knowledge lives in agent memory and skills.
 

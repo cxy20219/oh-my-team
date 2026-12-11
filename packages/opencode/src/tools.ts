@@ -359,38 +359,54 @@ function files(value: unknown): Array<{ uri: string; name?: string }> {
     .filter((item) => item.uri.length > 0);
 }
 
+const LIVE_STALE_MS = 5 * 60 * 1000;
+
 interface LiveStatus {
   running: boolean;
+  /** Prompted but no idle/final event yet: the worker is still working. */
+  awaiting: boolean;
   final: boolean;
   blocked: boolean;
+  /** Not running and no state update for LIVE_STALE_MS. Never true while running. */
   stale: boolean;
   outcome?: string;
   idle?: number;
   busy?: number;
+  updatedAt?: number;
 }
 
 async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
   if (!session.sessionID) {
-    return { running: false, final: false, blocked: false, stale: false };
+    return {
+      running: false,
+      awaiting: false,
+      final: false,
+      blocked: false,
+      stale: false,
+    };
   }
   const info = await ctx.session.get({ sessionID: session.sessionID });
   const busy = info.time.busy;
   const idle = info.time.idle;
   const promptedAt = session.promptedAt ? Date.parse(session.promptedAt) : 0;
+  const updatedAt = session.updatedAt ? Date.parse(session.updatedAt) : 0;
   const busyActive = busy !== undefined && (idle === undefined || idle < busy);
-  const stale = promptedAt > 0 && (idle === undefined || idle < promptedAt);
+  const awaiting = promptedAt > 0 && (idle === undefined || idle < promptedAt);
+  const running = busyActive || awaiting;
+  const stale = !running && updatedAt > 0 && Date.now() - updatedAt > LIVE_STALE_MS;
   if (session.status === "done") {
     return {
       running: false,
+      awaiting: false,
       final: true,
       blocked: false,
       stale: false,
       ...(info.outcome ? { outcome: info.outcome } : {}),
       ...(idle !== undefined ? { idle } : {}),
       ...(busy !== undefined ? { busy } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
     };
   }
-  const running = busyActive || stale;
   const final =
     !running &&
     Boolean(info.outcome) &&
@@ -398,12 +414,14 @@ async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
   const blocked = session.status === "blocked" && !running;
   return {
     running,
+    awaiting,
     final,
     blocked,
     stale,
     ...(info.outcome ? { outcome: info.outcome } : {}),
     ...(idle !== undefined ? { idle } : {}),
     ...(busy !== undefined ? { busy } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
   };
 }
 
@@ -863,8 +881,15 @@ export async function registerTools(
           try {
             await ensureProjectSession(ctx, session.sessionID, root);
             const live = await liveStatus(ctx, session);
+            const liveLabel = live.running
+              ? "running"
+              : live.blocked
+                ? "blocked"
+                : live.final
+                  ? "done"
+                  : "idle";
             lines.push(
-              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} running=${live.running} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"}`,
+              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} live=${liveLabel} running=${live.running} awaiting=${live.awaiting} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"} updated=${session.updatedAt}`,
             );
           } catch (error) {
             lines.push(`${session.role}: session error: ${String(error)}`);
