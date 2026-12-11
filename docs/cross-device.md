@@ -33,7 +33,13 @@ Chief chat on the other device. It is not live multi-device collaboration.
 │   ├── prompt.md                       # portable: per-agent role prompt
 │   ├── skills.json                     # portable
 │   ├── skills/<skill-id>/SKILL.md      # portable
-│   └── archive/                        # device-local
+│   ├── archive/                        # device-local
+│   └── learning/                       # P1 self-improvement workspace
+│       ├── schedule.json               # portable: daily marker + per-device cursor
+│       ├── candidates/                 # portable: draft memory/skill candidates
+│       ├── audit/                      # portable: review before/after snapshots
+│       ├── queue.json                  # device-local: daily claim queue
+│       └── inject/                     # device-local: P3 hint cache
 ├── state.json                          # device-local: role -> session bindings
 ├── SESSION_STATE.md                    # device-local: rendered from state.json
 ├── runtime/device.json                 # device-local: this device's ID
