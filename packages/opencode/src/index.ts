@@ -34,6 +34,7 @@ import {
 } from "./memory-store.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
+import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 
 function projectRoot(ctx: Ctx): string {
   return ctx.location.project.canonical;
@@ -299,45 +300,63 @@ async function handleEvent(
   ctx: Ctx,
   root: string,
   event: EventLike,
+  wake?: WakeNotifier,
 ): Promise<void> {
   const sessionID = event.data?.sessionID;
   if (!sessionID) return;
+  let notify = false;
   const saved = await updateTeamState(root, (state) => {
     const session = state.sessions.find((item) => item.sessionID === sessionID);
     if (!session) return false;
     if (!session.promptedAt) return false;
     if (session.status === "done") return false;
 
+    const previous = session.status;
     switch (event.type) {
       case "session.execution.started":
         session.status = "running";
         session.blocker = "";
+        // A new run is a new wake episode.
+        delete session.notifiedAt;
+        delete session.notifiedStatus;
         break;
       case "session.execution.succeeded":
         session.status = "review";
         session.blocker = "";
+        notify = previous === "running" || session.notifiedStatus !== "review";
         break;
       case "session.execution.failed":
         session.status = "blocked";
         session.blocker = "execution failed";
+        notify = previous === "running" || session.notifiedStatus !== "blocked";
         break;
       case "session.execution.interrupted":
         session.status = "blocked";
         session.blocker = "execution interrupted";
+        notify = previous === "running" || session.notifiedStatus !== "blocked";
         break;
       case "session.idle":
-        if (session.status === "running") session.status = "review";
+        if (session.status === "running") {
+          session.status = "review";
+          notify = true;
+        }
         break;
       case "permission.asked":
         session.status = "blocked";
         session.blocker = "permission pending";
+        notify = previous === "running" || session.notifiedStatus !== "blocked";
         break;
       case "form.created":
         session.status = "blocked";
         session.blocker = "form pending";
+        notify = previous === "running" || session.notifiedStatus !== "blocked";
         break;
       default:
         return false;
+    }
+    if (notify) {
+      session.notifiedStatus = session.status === "blocked" ? "blocked" : "review";
+      session.notifiedAt = nowIso();
     }
     session.updatedAt = nowIso();
     return true;
@@ -349,10 +368,44 @@ async function handleEvent(
     key: STATE_KEY,
     value: renderSessionState(saved),
   });
+  if (!notify || !wake) return;
+  const updated = saved.sessions.find((item) => item.sessionID === sessionID);
+  if (!updated) return;
+  try {
+    wake.record([updated], saved.managerSessionID);
+  } catch (error) {
+    log(root, "ERROR", "wake notification enqueue failed", { sessionID }, error);
+  }
 }
 
-async function watchEvents(ctx: Ctx, root: string, controller: AbortController): Promise<void> {
+export function createWakeNotifier(
+  ctx: Ctx,
+  root: string,
+  windowMs?: number,
+): WakeNotifier | undefined {
+  if (!wakeOnDoneEnabled(ctx.options as Record<string, unknown>)) return undefined;
+  return new WakeNotifier({
+    root,
+    ...(windowMs !== undefined ? { windowMs } : {}),
+    send: async ({ managerSessionID, text }) => {
+      await ctx.session.prompt({
+        sessionID: managerSessionID,
+        text,
+        delivery: "queue",
+        metadata: { "oh-my-team": { wake: true } },
+      });
+    },
+  });
+}
+
+export async function watchEvents(
+  ctx: Ctx,
+  root: string,
+  controller: AbortController,
+  wake?: WakeNotifier,
+): Promise<void> {
   let queue: Promise<void> = Promise.resolve();
+  const notifier = wake ?? createWakeNotifier(ctx, root);
   const events = ctx.event.subscribe({
     types: [
       "session.execution.started",
@@ -365,16 +418,20 @@ async function watchEvents(ctx: Ctx, root: string, controller: AbortController):
     ],
     signal: controller.signal,
   });
-  for await (const event of events) {
-    const typed = event as EventLike;
-    queue = queue
-      .then(async () => {
-        await handleEvent(ctx, root, typed);
-      })
-      .catch((error) => {
-        log(root, "ERROR", "event sync failed", undefined, error);
-        console.error("[oh-my-team] event sync failed", error);
-      });
+  try {
+    for await (const event of events) {
+      const typed = event as EventLike;
+      queue = queue
+        .then(async () => {
+          await handleEvent(ctx, root, typed, notifier);
+        })
+        .catch((error) => {
+          log(root, "ERROR", "event sync failed", undefined, error);
+          console.error("[oh-my-team] event sync failed", error);
+        });
+    }
+  } finally {
+    notifier?.dispose();
   }
 }
 

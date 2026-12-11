@@ -719,6 +719,8 @@ export async function registerTools(
             if (latest.base !== value.base) {
               throw new Error(`state base ${latest.base} != ${value.base}`);
             }
+            // Wake the session that spawned the workers when they finish.
+            latest.managerSessionID = context.sessionID;
             for (const entry of plannedEntries.values()) {
               const index = latest.sessions.findIndex((item) => item.role === entry.role);
               if (index === -1) latest.sessions.push(entry);

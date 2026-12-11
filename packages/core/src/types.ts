@@ -47,6 +47,9 @@ export interface TeamSession {
   updatedAt: string;
   prompted?: boolean;
   attachmentCount?: number;
+  /** Last wake notification decided for this session (dedupe across events). */
+  notifiedAt?: string;
+  notifiedStatus?: "review" | "blocked";
 }
 
 export interface TeamState {
@@ -56,6 +59,8 @@ export interface TeamState {
   updatedAt: string;
   sessions: TeamSession[];
   decisions?: Array<Record<string, unknown>>;
+  /** Chief session that spawned the workers; wake notifications go here. */
+  managerSessionID?: string;
 }
 
 export interface WorkstreamPlan {
