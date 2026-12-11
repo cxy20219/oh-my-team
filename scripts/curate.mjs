@@ -143,7 +143,7 @@ for (const role of await roles()) {
         id: skill.id,
         failure: item.failure,
         harmful: item.harmful,
-        reason: "repeated failures/harmful feedback: add a regression test or lint rule",
+        reason: "repeated failures/harmful feedback: add packages/opencode/test/regressions/<role>-<id>.test.ts",
       });
       if (!dryRun) {
         await appendFile(
@@ -156,6 +156,7 @@ for (const role of await roles()) {
             failure: item.failure,
             harmful: item.harmful,
             action: "needs-regression",
+            test: "packages/opencode/test/regressions/" + role + "-" + skill.id + ".test.ts",
           }) + "\n",
         );
       }

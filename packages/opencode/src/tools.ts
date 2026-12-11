@@ -1659,6 +1659,18 @@ export async function registerTools(
               : { blocker: "" }),
         });
         const markdown = await sync(ctx, root, false, context.sessionID);
+        if (value.status === "done") {
+          const latest = await readTeamState(root).catch(() => undefined);
+          const session = latest?.sessions.find((item) => item.role === value.role);
+          if (session?.sessionID) {
+            await recordSkillOutcome(root, value.role, "helpful", {
+              sessionID: session.sessionID,
+              onlyRead: true,
+            }).catch((error) => {
+              log(root, "WARN", "automatic helpful feedback failed", { role: value.role }, error);
+            });
+          }
+        }
         return { content: `marked: ${value.role} -> ${value.status}\n\n${markdown}` };
       },
     });

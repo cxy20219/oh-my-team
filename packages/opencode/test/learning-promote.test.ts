@@ -11,7 +11,8 @@ import {
   type LearningCandidate,
 } from "../src/learning-store.js";
 import { ensureAgentWorkspace, ensureProjectWorkspace, listSkills } from "../src/memory-store.js";
-import { readUsage } from "../src/learning-usage.js";
+import { appendUsage, readUsage } from "../src/learning-usage.js";
+import { registerTools } from "../src/tools.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -128,6 +129,31 @@ describe("learning promote/reject (P1)", () => {
     expect(feedback.content).toContain("helpful");
     const usage = await readUsage(project, "backend");
     expect(usage.some((event) => event.event === "helpful")).toBe(true);
+  });
+
+  it("records helpful automatically when the Chief marks a role done", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-cccccccccccc", "auto-helpful");
+    await writeCandidate(project, "backend", draft);
+    await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    await appendUsage(project, "backend", {
+      kind: "skill",
+      id: "auto-helpful",
+      event: "read",
+      sessionID: "ses_backend",
+    });
+    await registerTools(fakeCtx(project, tools), "team-fake-chief");
+    await tools.get("mark").execute(
+      { role: "backend", status: "done" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    const usage = await readUsage(project, "backend");
+    expect(
+      usage.some((event) => event.id === "auto-helpful" && event.event === "helpful"),
+    ).toBe(true);
   });
 
   it("rejects worker callers and records rejected candidates", async () => {

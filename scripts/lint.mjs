@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const root = process.cwd();
@@ -67,6 +67,27 @@ for (const rule of rules) {
     if (rule.pattern.test(text)) {
       failures += 1;
       console.error(`FAIL ${rule.name}: ${rel} (${rule.hint})`);
+    }
+  }
+}
+
+// A needs-regression entry must have a matching runnable test. The curator
+// writes this file; lint fails until the test role adds the regression.
+for (const file of walk(root).filter((path) => path.endsWith("/learning/regression.jsonl"))) {
+  const rel = relative(root, file);
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entry.action !== "needs-regression") continue;
+    const expected = `packages/opencode/test/regressions/${entry.role}-${entry.id}.test.ts`;
+    if (!existsSync(join(root, expected))) {
+      failures += 1;
+      console.error(`FAIL needs-regression ${rel}: missing ${expected}`);
     }
   }
 }

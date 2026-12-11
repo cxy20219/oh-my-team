@@ -42,7 +42,7 @@ export async function recordSkillOutcome(
   root: string,
   role: string,
   event: "success" | "failure" | "helpful" | "harmful",
-  options: { skillID?: string; sessionID?: string } = {},
+  options: { skillID?: string; sessionID?: string; onlyRead?: boolean } = {},
 ): Promise<string[]> {
   let skills = await listSkills(root, role);
   if (options.skillID) skills = skills.filter((skill) => skill.id === options.skillID);
@@ -52,7 +52,10 @@ export async function recordSkillOutcome(
         .filter((item) => item.event === "read" && item.sessionID === options.sessionID)
         .map((item) => item.id),
     );
+    if (used.size === 0 && options.onlyRead) return [];
     if (used.size > 0) skills = skills.filter((skill) => used.has(skill.id));
+  } else if (options.onlyRead) {
+    return [];
   }
   for (const skill of skills) {
     await appendUsage(root, role, {
