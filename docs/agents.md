@@ -72,10 +72,6 @@ agent at registration, not appended per request.
 keeps its own prompt across restarts. Delete the file to regenerate it from the
 template. Edit `base.md` or `team-rules.md` to change all worker agents at once.
 
-For comparison, the original OpenCode build/general definitions are recorded in
-[harness/res/opencode-build-general-prompts.md](../harness/res/opencode-build-general-prompts.md).
-They are no longer the worker base.
-
 ## Memory language
 
 Memory entries are written in the language the user used in the conversation.

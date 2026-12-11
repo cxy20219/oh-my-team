@@ -14,7 +14,9 @@
     "install:opencode": "node scripts/install-opencode.mjs",
     "audit:docs": "node scripts/audit-dead-text.mjs",
     "validate:resources": "node scripts/validate-resources.mjs",
-    "docs:index": "node scripts/docs-index.mjs"
+    "docs:index": "node scripts/docs-index.mjs",
+    "lint": "node scripts/lint.mjs",
+    "verify:plugin": "node scripts/verify-plugin.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

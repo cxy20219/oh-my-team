@@ -55,11 +55,7 @@ OpenCode does not scan `.oh-my-team/` for file-based agents, so Chief and role
 agents exist only while the plugin is loaded. This is the cost of keeping all
 project agent data in one directory.
 
-See [compatibility.md](compatibility.md) for the earlier file-based probes.
 
-## Next
-
-- Custom OpenCode worktree strategy.
 - Project-family resolver for worktree locations.
 - Integration tests against a live OpenCode server.
 - Codex/DSH adapters.

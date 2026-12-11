@@ -15,8 +15,6 @@ import {
   resolveTarget,
 } from "./lib/docs-utils.mjs";
 
-const HARNESS_MAX_CHARS = 3_000;
-const HARNESS_ENTRY = "harness/harness.md";
 const ROOT = repoRoot(import.meta.url);
 
 function inside(root, path) {
@@ -52,7 +50,7 @@ async function main() {
   if (existsSync(agentsFile)) {
     errors.push("root AGENTS.md exists; project docs must not depend on a root AGENTS index");
   }
-  for (const rel of ["README.md", HARNESS_ENTRY, "docs/INDEX.md"]) {
+  for (const rel of ["README.md", "docs/INDEX.md"]) {
     const file = join(root, rel);
     if (!existsSync(file)) continue;
     const text = await readText(file);
@@ -61,18 +59,6 @@ async function main() {
       if (target === "AGENTS.md" || target === "./AGENTS.md") {
         errors.push(`${rel}:${link.line} must not link the root AGENTS.md index`);
       }
-    }
-  }
-
-  const harness = join(root, HARNESS_ENTRY);
-  if (!existsSync(harness)) {
-    errors.push(`missing ${HARNESS_ENTRY}`);
-  } else {
-    const text = await readText(harness);
-    if (Array.from(text).length > HARNESS_MAX_CHARS) {
-      errors.push(
-        `${HARNESS_ENTRY} is ${Array.from(text).length} chars (max ${HARNESS_MAX_CHARS})`,
-      );
     }
   }
 

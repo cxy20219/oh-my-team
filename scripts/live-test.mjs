@@ -240,8 +240,7 @@ async function e2e() {
     if (!git(root, "log", "--oneline", "-5").includes("backend")) {
       fail("merge commit missing");
     }
-    const agentFile = join(root, ".opencode", "agents", `${session.agent}.md`);
-    if (!existsSync(agentFile)) fail(`agent file missing: ${agentFile}`);
+    if (!session.agent) fail("session agent missing from state");
     log("e2e ok: spawn -> wait -> verify -> merge -> cleanup -> report");
   } finally {
     cleanup(server, root);

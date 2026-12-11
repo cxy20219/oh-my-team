@@ -20,22 +20,17 @@ A skill can describe a workflow, but an OpenCode plugin can own it:
 
 ## Install
 
-Published package (planned):
-
-```sh
-opencode plugin add @oh-my-team/opencode@latest
-```
-
 Local development:
 
-```jsonc
-// .opencode/opencode.jsonc
-{
-  "plugins": ["./.opencode/plugins/oh-my-team"]
-}
+```sh
+pnpm install
+pnpm build
+pnpm install:opencode
 ```
 
-Then initialize a project from its TUI:
+The install script prints the global `plugins` entry; add it to
+`~/.config/opencode/opencode.jsonc` and reload OpenCode. Then initialize a
+project from its TUI:
 
 ```text
 /team-init
@@ -90,7 +85,7 @@ not inherit the build prompt. See [docs/agents.md](docs/agents.md).
 | `team_cleanup` | Move sessions to the project root and remove worktrees; sessions are retained |
 | `team_permission` | List or answer pending worker permission requests |
 | `team_form` | List, answer, or cancel pending worker forms (when supported) |
-| `team_agents` | List role templates, generated agent files, and current assignments |
+| `team_agents` | List role templates, registered agents, and current assignments |
 | `team_migrate` | Import legacy `.opencode-team.json` state without deleting it |
 | `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
@@ -185,7 +180,7 @@ or create worktrees; `team_spawn` does that. See
 
 ## Compatibility
 
-- OpenCode `2.3.2`
+- OpenCode Desktop `2.5.1` (CLI and server share the same build)
 - `@opencode/plugin` `2.5.1` (pinned exactly)
 
 ## Development
@@ -205,13 +200,10 @@ pnpm test
 
 - [Architecture](docs/architecture.md)
 - [Agent roles](docs/agents.md)
-- [OpenCode compatibility notes](docs/compatibility.md)
 - [Cross-device use](docs/cross-device.md)
-- [Memory v1 plan](docs/plans/memory-v1.md)
-- [Migration from opencode-team](docs/migration.md)
-- [Release](docs/release.md)
 - [Install in OpenCode](docs/install.md)
-- [Live server test](docs/live-test.md)
+- [Final plan](docs/plans/final-plan-v2.md)
+- [Cleanup inventory](docs/audits/p0-inventory.md)
 
 ## License
 

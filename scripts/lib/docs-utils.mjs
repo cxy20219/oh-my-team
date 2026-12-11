@@ -95,7 +95,11 @@ export function relativePath(root, path) {
 }
 
 export function markdownFiles(root) {
-  return walkFiles(root, ["docs", "harness"], (path) => extname(path) === ".md");
+  return walkFiles(
+    root,
+    ["docs", "harness"],
+    (path) => extname(path) === ".md" && !path.includes("/docs/archive/"),
+  );
 }
 
 const LINK = /!?\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+["'][^)]*["'])?\s*\)/g;
