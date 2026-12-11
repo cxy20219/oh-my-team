@@ -212,10 +212,11 @@ memory travel through `.oh-my-team/agents/<role>/`.
       first Chief chat.
 - [ ] Start OpenCode at the project root.
 - [ ] If this checkout has no `.oh-my-team/project.json` or Chief is not in the
-      agent selector, run `/team-init` once to initialize the project and the
-      project-local Chief agent.
-- [ ] Open a Chief chat and send the first message. Wait for bootstrap to
-      finish.
+      agent selector, run `/team-init` once. It initializes the project, creates
+      or reuses a local session for each `project.json` role, and switches the
+      current session to Chief.
+- [ ] Open a Chief chat and send the first message. Memory hooks inject the
+      portable memory and skills; no extra bootstrap prompt is needed.
 - [ ] Run `team_status` or `team_doctor` to confirm the roles and bindings.
 - [ ] Run `memory_usage` or `memory_recall` to confirm team and agent memory.
 - [ ] Start work with `team_spawn`. Worktrees and role agents are created on
