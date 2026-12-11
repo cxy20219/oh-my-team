@@ -13,6 +13,7 @@ import { registerMemoryTools } from "../src/memory-tools.js";
 import {
   ensureAgentWorkspace,
   ensureProjectWorkspace,
+  enqueue,
   readQueue,
   writeQueue,
 } from "../src/memory-store.js";
@@ -119,7 +120,9 @@ describe("P1-3 verification: maintenance retry loop", () => {
 
     const owner = { role: "backend", scope: { kind: "agent" as const, role: "backend" } };
 
-    // First idle enqueues review, generate fails, one fallback prompt is sent.
+    // P1 no longer enqueues review on idle; enqueue explicitly and let the
+    // idle maintenance pass handle the failure backoff.
+    await enqueue(project, owner.scope, "review", 50);
     await idle({ sessionID: "ses_backend", background: [] });
     expect(run.generateCalls()).toBe(1);
     expect(run.prompts()).toHaveLength(1);
