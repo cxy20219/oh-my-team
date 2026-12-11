@@ -246,8 +246,8 @@ export async function promoteSkillCandidate(
   ];
 
   const written: Array<{ path: string; before: string | null }> = [];
-  let candidateFile: string | undefined;
-  let beforeCandidate: string | null = null;
+  const candidateFile = candidateFilePath(root, role, candidate.id);
+  const beforeCandidate = await readText(candidateFile);
   let candidateWritten = false;
   try {
     for (const resource of resources) {
@@ -259,8 +259,6 @@ export async function promoteSkillCandidate(
     await writeAtomic(root, index.path, afterSkills);
     written.push({ path: index.path, before: index.before });
 
-    candidateFile = candidateFilePath(root, role, candidate.id);
-    beforeCandidate = await readText(candidateFile);
     const deviceID = await learningDeviceID(root);
     const batch = newBatchID(deviceID);
     const updatedCandidate: LearningCandidate = {
@@ -270,8 +268,16 @@ export async function promoteSkillCandidate(
       auditBatch: batch,
       updatedAt: nowIso(),
     };
-    await writeCandidate(root, role, updatedCandidate);
+    const writtenCandidate = await writeCandidate(root, role, updatedCandidate);
     candidateWritten = true;
+    const afterCandidate = `${JSON.stringify(writtenCandidate, null, 2)}\n`;
+    changes.push({
+      path: relativePath(root, candidateFile),
+      before: beforeCandidate,
+      after: afterCandidate,
+      beforeHash: beforeCandidate === null ? null : sha(beforeCandidate),
+      afterHash: sha(afterCandidate),
+    });
 
     const schedule = await readSchedule(root, role);
     const snapshot = scheduleSnapshot(schedule, deviceID);
@@ -306,7 +312,7 @@ export async function promoteSkillCandidate(
         await writeAtomic(root, item.path, item.before).catch(() => undefined);
       }
     }
-    if (candidateFile && candidateWritten) {
+    if (candidateWritten) {
       if (beforeCandidate === null) {
         await rm(candidateFile, { force: true }).catch(() => undefined);
       } else {

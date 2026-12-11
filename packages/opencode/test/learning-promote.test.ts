@@ -223,10 +223,17 @@ describe("learning promote/reject (P1)", () => {
     const audit = await readAudit(project, "backend", result.metadata.audit as string);
     expect(audit?.changes.some((change) => change.path.endsWith("references/notes.md"))).toBe(true);
     expect(audit?.changes.some((change) => change.path.endsWith("scripts/check.sh"))).toBe(true);
+    expect(audit?.changes.some((change) => change.path.endsWith(`${draft.id}.json`))).toBe(true);
     const deviceID = await learningDeviceID(project);
     await undoBatch(project, "backend", result.metadata.audit as string, deviceID);
     await expect(readFile(join(skillDir, "references", "notes.md"), "utf8")).rejects.toThrow();
     await expect(readFile(join(skillDir, "scripts", "check.sh"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(skillDir, "SKILL.md"), "utf8")).rejects.toThrow();
+    expect(await listSkills(project, "backend")).toEqual([]);
+    const restored = await readCandidate(project, "backend", draft.id);
+    expect(restored?.status).toBe("draft");
+    expect(restored?.promotedSkillID).toBeNull();
+    expect(restored?.auditBatch).toBeNull();
   });
 
   it("rejects worker callers and records rejected candidates", async () => {

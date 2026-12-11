@@ -144,7 +144,9 @@ async function assertNoSymlinkSegments(root: string, target: string): Promise<vo
  * Audit changes may only touch learning-owned state:
  * - review batches: one candidate JSON directly under this role's candidates,
  *   this role's memory.md, or team memory.md;
- * - promote batches: this role's skills.json or skills/<id>/SKILL.md.
+ * - promote batches: this role's skills.json, skills/<id>/SKILL.md or
+ *   skills/<id>/(references|scripts|assets)/<file>, plus the promoted
+ *   candidate JSON so undo can restore its draft status.
  * Anything else (README, source, state, project.json, other roles) is refused.
  */
 async function auditChangePath(
@@ -178,6 +180,15 @@ async function auditChangePath(
 
   const roleRoot = dirname(resolve(paths.learning));
   if (resolved === join(roleRoot, "skills.json")) return resolved;
+  const candidateRel = relative(resolve(paths.candidates), resolved).split(sep).join("/");
+  if (
+    !isOutside(candidateRel) &&
+    candidateRel &&
+    !candidateRel.includes("/") &&
+    CANDIDATE_FILE_PATTERN.test(candidateRel)
+  ) {
+    return resolved;
+  }
   const rel = relative(join(roleRoot, "skills"), resolved).split(sep).join("/");
   if (isOutside(rel) || !rel) {
     throw new Error(`audit change is outside learning skills: ${value}`);
