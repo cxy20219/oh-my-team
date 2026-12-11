@@ -9,7 +9,7 @@ export interface TeamRole {
 export const RESERVED_AGENT_IDS = new Set(["build", "plan", "general"]);
 
 export function isReservedAgentID(agentID: string | undefined): boolean {
-  return Boolean(agentID && RESERVED_AGENT_IDS.has(agentID));
+  return Boolean(agentID && RESERVED_AGENT_IDS.has(agentID.toLowerCase()));
 }
 
 export function isCanonicalChiefAgentID(agentID: string | undefined): boolean {
@@ -25,6 +25,7 @@ export function isChiefAgent(
   chiefAgentID: string,
 ): boolean {
   if (!agentID) return false;
+  if (isReservedAgentID(agentID) || isReservedAgentID(chiefAgentID)) return false;
   return (
     agentID === chiefAgentID ||
     (agentID === "chief" && isCanonicalChiefAgentID(chiefAgentID))

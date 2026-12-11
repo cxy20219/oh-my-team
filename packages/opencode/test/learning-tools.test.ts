@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { registerLearningTools, maybeRunDailyLearning } from "../src/learning-tools.js";
+import { isChiefAgent, resolveTeamRoleFromState } from "../src/team-role.js";
 import { learningPaths } from "../src/learning-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -310,5 +311,9 @@ describe("learning tools", () => {
     } as unknown as Ctx;
     await expect(registerLearningTools(ctx, "build")).rejects.toThrow("reserved agent id");
     expect(tools.size).toBe(0);
+    expect(isChiefAgent("build", "build")).toBe(false);
+    expect(
+      resolveTeamRoleFromState(undefined, "ses_x", "build", "build"),
+    ).toBeUndefined();
   });
 });
