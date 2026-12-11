@@ -34,8 +34,10 @@ import {
   mergeSchedule,
   readAudit,
   readCandidate,
+  readCandidateLimit,
   readSchedule,
   writeCandidate,
+  writeCandidateLimit,
   type LearningCandidate,
   type LearningManual,
 } from "./learning-store.js";
@@ -65,7 +67,6 @@ const CANDIDATE_INJECTION_PATTERN =
 
 const dailyAttempts = new Map<string, string>();
 const dailyInFlight = new Set<string>();
-const candidateDaily = new Map<string, { date: string; count: number }>();
 
 interface CandidateInput {
   title: string;
@@ -251,9 +252,8 @@ async function createSkillCandidate(
     if (existing) return { duplicate: true as const, candidate: existing };
     const schedule = await readSchedule(root, role.role);
     const today = dateKey(new Date(), schedule.timezone);
-    const key = `${root}:${role.role}`;
-    const used = candidateDaily.get(key);
-    const count = used?.date === today ? used.count : 0;
+    const limit = await readCandidateLimit(root, role.role);
+    const count = limit.date === today ? limit.count : 0;
     if (count >= CANDIDATE_DAILY_LIMIT) {
       throw new Error(`learning candidate daily limit reached (${CANDIDATE_DAILY_LIMIT}/day)`);
     }
@@ -284,7 +284,14 @@ async function createSkillCandidate(
       promotedSkillID: null,
     };
     const written = await writeCandidate(root, role.role, created);
-    candidateDaily.set(key, { date: today, count: count + 1 });
+    await writeCandidateLimit(root, role.role, {
+      version: 1,
+      role: role.role,
+      date: today,
+      count: count + 1,
+      timezone: schedule.timezone,
+      updatedAt: now,
+    });
     return { duplicate: false as const, candidate: written };
   });
 

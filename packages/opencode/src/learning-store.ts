@@ -601,11 +601,87 @@ export async function readCandidate(
   }
 }
 
+export interface LearningCandidateLimit {
+  version: 1;
+  role: string;
+  /** Local project date for which count applies. */
+  date: string;
+  count: number;
+  timezone: string;
+  updatedAt: string;
+}
+
+export function candidateLimitPath(root: string, role: string): string {
+  return join(learningPaths(root, role).learning, "candidate-limit.json");
+}
+
+/** Corrupt or unknown-version limit state safely falls back to count 0. */
+export async function readCandidateLimit(
+  root: string,
+  role: string,
+): Promise<LearningCandidateLimit> {
+  const value = checkRole(root, role);
+  const empty: LearningCandidateLimit = {
+    version: 1,
+    role: value,
+    date: "",
+    count: 0,
+    timezone: "UTC",
+    updatedAt: nowIso(),
+  };
+  try {
+    const raw = await readJson<Partial<LearningCandidateLimit> | undefined>(
+      root,
+      candidateLimitPath(root, value),
+      undefined,
+    );
+    if (
+      !raw ||
+      raw.version !== 1 ||
+      typeof raw.date !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(raw.date) ||
+      typeof raw.count !== "number" ||
+      !Number.isFinite(raw.count) ||
+      raw.count < 0 ||
+      typeof raw.timezone !== "string" ||
+      !raw.timezone
+    ) {
+      if (raw !== undefined) {
+        log(root, "WARN", "candidate limit state rejected", { role: value });
+      }
+      return empty;
+    }
+    return {
+      version: 1,
+      role: value,
+      date: raw.date,
+      count: Math.floor(raw.count),
+      timezone: raw.timezone,
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso(),
+    };
+  } catch (error) {
+    log(root, "WARN", "candidate limit state corrupt; resetting", { role: value }, error);
+    return empty;
+  }
+}
+
+export async function writeCandidateLimit(
+  root: string,
+  role: string,
+  limit: LearningCandidateLimit,
+): Promise<void> {
+  const value = checkRole(root, role);
+  await atomicWriteJson(root, candidateLimitPath(root, value), {
+    ...limit,
+    version: 1,
+    role: value,
+  });
+}
+
 export async function listCandidates(
   root: string,
   role: string,
-): Promise<LearningCandidate[]> {
-  const value = checkRole(root, role);
+): Promise<LearningCandidate[]> {  const value = checkRole(root, role);
   const dir = learningPaths(root, value).candidates;
   let files: string[];
   try {

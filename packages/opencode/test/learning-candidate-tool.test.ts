@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,8 +9,10 @@ import {
 } from "@oh-my-team/core";
 import { registerLearningTools } from "../src/learning-tools.js";
 import {
+  candidateLimitPath,
   listCandidates,
   readCandidate,
+  readCandidateLimit,
 } from "../src/learning-store.js";
 import { resetLearningNotifiers } from "../src/learning-notify.js";
 import type { Ctx } from "../src/state-sync.js";
@@ -175,7 +177,11 @@ async function waitFor(check: () => boolean, timeoutMs = 1_000): Promise<void> {
 
 afterEach(async () => {
   resetLearningNotifiers();
-  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+  await Promise.all(
+    roots.splice(0).map((value) =>
+      rm(value, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }),
+    ),
+  );
 });
 
 describe("learning.candidate tool", () => {
@@ -338,6 +344,75 @@ describe("learning.candidate tool", () => {
       ),
     ).rejects.toThrow(/daily limit/);
     expect(await listCandidates(project, "backend")).toHaveLength(5);
+
+    // A new tool instance (reload) reads the persisted limit.
+    const reloaded = harness(project);
+    await registerLearningTools(reloaded.ctx, chief);
+    await expect(
+      reloaded.tools.get("candidate").execute(
+        validCandidate({
+          title: "Pagination workflow seven",
+          description: "Useful pagination workflow number seven for large endpoints.",
+          body: "Prefer cursor pagination for large list endpoints instead of offset pagination (variant seven).",
+        }),
+        context,
+      ),
+    ).rejects.toThrow(/daily limit/);
+    expect((await readCandidateLimit(project, "backend")).count).toBe(5);
+  });
+
+  it("does not consume the candidate quota for duplicate candidates", async () => {
+    const project = await projectWithManager();
+    const run = harness(project);
+    await registerLearningTools(run.ctx, chief);
+    const tool = run.tools.get("candidate");
+    const context = { sessionID: "ses_backend", agent: backendAgent };
+    const first = validCandidate();
+    await tool.execute(first, context);
+    for (let i = 1; i < 4; i += 1) {
+      await tool.execute(
+        validCandidate({
+          title: `Pagination workflow ${i}`,
+          description: `Useful pagination workflow number ${i} for large endpoints.`,
+          body: `Prefer cursor pagination for large list endpoints instead of offset pagination (variant ${i}).`,
+        }),
+        context,
+      );
+    }
+    await tool.execute(first, context);
+    expect((await readCandidateLimit(project, "backend")).count).toBe(4);
+    await tool.execute(
+      validCandidate({
+        title: "Pagination workflow five",
+        description: "Useful pagination workflow number five for large endpoints.",
+        body: "Prefer cursor pagination for large list endpoints instead of offset pagination (variant five).",
+      }),
+      context,
+    );
+    expect((await readCandidateLimit(project, "backend")).count).toBe(5);
+  });
+
+  it("resets a corrupt candidate limit state instead of throwing", async () => {
+    const project = await projectWithManager();
+    const path = candidateLimitPath(project, "backend");
+    await mkdir(join(project, ".oh-my-team", "agents", "backend", "learning"), {
+      recursive: true,
+    });
+    await writeFile(path, "{not json", "utf8");
+    const run = harness(project);
+    await registerLearningTools(run.ctx, chief);
+    const result = await run.tools.get("candidate").execute(validCandidate(), {
+      sessionID: "ses_backend",
+      agent: backendAgent,
+    });
+    expect(result.content).toContain("learning_candidate: committed");
+    const limit = await readCandidateLimit(project, "backend");
+    expect(limit.count).toBe(1);
+    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+      version: 1,
+      role: "backend",
+      count: 1,
+    });
   });
 
   it("aggregates two candidates into one notification", async () => {
