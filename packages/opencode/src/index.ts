@@ -16,7 +16,11 @@ import {
   ensureRoleAgent,
   registerRolesFromState,
 } from "./agents.js";
-import { LEGACY_CHIEF_AGENT_ID, resolveChiefAgentID } from "./chief-id.js";
+import {
+  isValidChiefAgentID,
+  LEGACY_CHIEF_AGENT_ID,
+  resolveChiefAgentID,
+} from "./chief-id.js";
 import {
   ensureProjectInfo,
   isProjectInitialized,
@@ -277,6 +281,12 @@ export async function initializeProject(
 }
 
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
+  if (!isValidChiefAgentID(agentID)) {
+    log(root, "WARN", "refused to register chief under an invalid agent id", {
+      agentID,
+    });
+    return;
+  }
   await ensureAgentWorkspace(root, "chief");
   const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
   await ctx.agent.transform((editor) => {
@@ -493,7 +503,10 @@ export default Plugin.define({
     // Resolve the project-owned Chief id (explicit option > project.json >
     // derived). Keep setup best-effort: a failed resolution falls back to the
     // legacy id instead of failing the whole location.
-    let agentID = explicitAgentID ?? LEGACY_CHIEF_AGENT_ID;
+    let agentID =
+      explicitAgentID && isValidChiefAgentID(explicitAgentID)
+        ? explicitAgentID
+        : LEGACY_CHIEF_AGENT_ID;
     try {
       agentID = (await resolveChiefAgentID(root, explicitAgentID)).agentID;
     } catch (error) {
