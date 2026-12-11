@@ -31,6 +31,10 @@ import {
   type LearningCandidate,
   type LearningManual,
 } from "./learning-store.js";
+import {
+  promoteSkillCandidate,
+  rejectLearningCandidate,
+} from "./learning-promote.js";
 import { listSkills, readEntries, withMemoryProjectLock } from "./memory-store.js";
 import { log } from "./logger.js";
 import type { Ctx } from "./state-sync.js";
@@ -82,6 +86,12 @@ async function callerRole(
   const role = await resolveTeamRole(root, context.sessionID, context.agent ?? "", chiefAgentID);
   if (!role) throw new Error("learning tools are only available to team agents");
   return role;
+}
+
+function chiefOnly(caller: TeamRole): void {
+  if (caller.role !== "chief") {
+    throw new Error("learning_promote/learning_reject are only available to the Chief");
+  }
 }
 
 function targetRole(caller: TeamRole, requested: string | undefined): string {
@@ -371,6 +381,63 @@ export async function registerLearningTools(
     });
 
     editor.add({
+      name: "promote",
+      description:
+        "Promote a draft skill candidate to active skills.json + SKILL.md (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string };
+        const role = targetRole(caller, value.role);
+        const result = await promoteSkillCandidate(root, role, value.id);
+        return {
+          content: `learning_promote: committed ${result.skillID} candidate=${result.candidate} audit=${result.audit}`,
+          metadata: result,
+        };
+      },
+    });
+
+    editor.add({
+      name: "reject",
+      description: "Reject a draft learning candidate (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string };
+        const role = targetRole(caller, value.role);
+        const candidate = await rejectLearningCandidate(root, role, value.id);
+        return {
+          content: `learning_reject: rejected ${candidate.id}`,
+          metadata: { candidate: candidate.id, status: candidate.status },
+        };
+      },
+    });
+
+    editor.add({
       name: "candidates",
       description: "List learning candidates; bodies are returned only with includeBody.",
       input: {
@@ -463,6 +530,67 @@ export async function registerLearningTools(
                   )
                   .join("\n"),
           metadata: { role, count: audits.length },
+        };
+      },
+    });
+
+    editor.add({
+      name: "promote",
+      description: "Promote one draft skill candidate into active skills (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string };
+        const role = targetRole(caller, value.role);
+        const result = await promoteSkillCandidate(root, role, value.id);
+        return {
+          content: [
+            "learning_promote: committed",
+            `candidate=${result.candidate}`,
+            `skill=${result.skillID}`,
+            `audit=${result.audit}`,
+          ].join("\n"),
+          metadata: result,
+        };
+      },
+    });
+
+    editor.add({
+      name: "reject",
+      description: "Reject one draft learning candidate (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string };
+        const role = targetRole(caller, value.role);
+        const candidate = await rejectLearningCandidate(root, role, value.id);
+        return {
+          content: `learning_reject: ${candidate.id} -> ${candidate.status}`,
+          metadata: { id: candidate.id, role, status: candidate.status },
         };
       },
     });

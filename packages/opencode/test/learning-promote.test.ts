@@ -1,0 +1,146 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTeamState, writeTeamState } from "@oh-my-team/core";
+import { registerLearningTools } from "../src/learning-tools.js";
+import {
+  ensureLearningWorkspace,
+  readCandidate,
+  writeCandidate,
+  type LearningCandidate,
+} from "../src/learning-store.js";
+import { ensureAgentWorkspace, ensureProjectWorkspace, listSkills } from "../src/memory-store.js";
+import type { Ctx } from "../src/state-sync.js";
+
+const roots: string[] = [];
+
+async function root(): Promise<string> {
+  const value = await mkdtemp(join(tmpdir(), "oh-my-team-promote-"));
+  roots.push(value);
+  return value;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+});
+
+function fakeCtx(projectRoot: string, tools: Map<string, any>): Ctx {
+  return {
+    location: { project: { canonical: projectRoot, id: "proj_test" } },
+    options: {},
+    tool: {
+      transform: async (callback: (editor: any) => void) => {
+        callback({
+          namespace: () => undefined,
+          add: (tool: any) => tools.set(tool.name, tool),
+        });
+      },
+    },
+    session: {
+      get: async () => ({
+        projectID: "proj_test",
+        location: { directory: projectRoot },
+        agent: "chief",
+        time: {},
+      }),
+      context: async () => [],
+      instructions: { entry: { put: async () => undefined } },
+    },
+  } as unknown as Ctx;
+}
+
+function candidate(id: string, skillID: string): LearningCandidate {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    id,
+    kind: "skill",
+    scope: "agent:backend",
+    role: "backend",
+    status: "draft",
+    op: "candidate",
+    proposedSkillID: skillID,
+    title: `Skill ${skillID}`,
+    description: `Description ${skillID}`,
+    trigger: ["test"],
+    keywords: ["test"],
+    body: "Do the test.",
+    evidence: ["msg:1"],
+    confidence: 0.8,
+    createdBy: "backend",
+    createdAt: now,
+    updatedAt: now,
+    sourceSessions: ["ses_backend"],
+    contentHash: "hash",
+    auditBatch: null,
+    promotedSkillID: null,
+  };
+}
+
+async function setup(): Promise<{ project: string; tools: Map<string, any> }> {
+  const project = await root();
+  await ensureProjectWorkspace(project, "main");
+  await ensureAgentWorkspace(project, "backend");
+  await ensureLearningWorkspace(project, "backend");
+  const state = createTeamState(project, "main");
+  state.sessions.push({
+    role: "backend",
+    title: "后端开发",
+    agent: "team-fake-backend",
+    branch: "team/backend",
+    directory: project,
+    sessionID: "ses_backend",
+    status: "done",
+    current: "",
+    blocker: "",
+    updatedAt: new Date().toISOString(),
+  });
+  await writeTeamState(project, state);
+  const tools = new Map<string, any>();
+  await registerLearningTools(fakeCtx(project, tools), "team-fake-chief");
+  return { project, tools };
+}
+
+describe("learning promote/reject (P1)", () => {
+  it("promotes a draft skill candidate into active skills", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-aaaaaaaaaaaa", "promote-test");
+    await writeCandidate(project, "backend", draft);
+
+    const result = await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(result.content).toContain("learning_promote: committed");
+    expect(result.content).toContain("promote-test");
+    const skills = await listSkills(project, "backend");
+    expect(skills.some((skill) => skill.id === "promote-test")).toBe(true);
+    const updated = await readCandidate(project, "backend", draft.id);
+    expect(updated?.status).toBe("promoted");
+    expect(updated?.promotedSkillID).toBe("promote-test");
+  });
+
+  it("rejects worker callers and records rejected candidates", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-bbbbbbbbbbbb", "reject-test");
+    await writeCandidate(project, "backend", draft);
+
+    await expect(
+      tools.get("promote").execute(
+        { id: draft.id, role: "backend" },
+        { sessionID: "ses_backend", agent: "team-fake-backend" },
+      ),
+    ).rejects.toThrow(/only available to the Chief/);
+
+    const rejected = await tools.get("reject").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(rejected.content).toContain("rejected");
+    const updated = await readCandidate(project, "backend", draft.id);
+    expect(updated?.status).toBe("rejected");
+    const skills = await listSkills(project, "backend");
+    expect(skills.some((skill) => skill.id === "reject-test")).toBe(false);
+  });
+});
