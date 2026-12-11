@@ -38,6 +38,7 @@ import { invalidateRoleSessionCache } from "./cross-device.js";
 import { forgetAssistantSnapshot } from "./session-latest.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
+import { registerLearningTools } from "./learning-tools.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 
 function projectRoot(ctx: Ctx): string {
@@ -222,6 +223,7 @@ async function installRuntime(
 
   await run("tool registration", () => registerTools(ctx, agentID));
   await run("memory tool registration", () => registerMemoryTools(ctx, agentID));
+  await run("learning tool registration", () => registerLearningTools(ctx, agentID));
   await run("memory hook registration", () => registerMemoryHooks(ctx, agentID));
   await run("chief registration", () => registerChief(ctx, root, agentID));
   await run("role agent registration", () =>

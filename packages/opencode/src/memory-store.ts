@@ -933,7 +933,12 @@ async function readSkillIndex(
   role: string,
 ): Promise<SkillInfo[] | undefined> {
   const path = join(roleDir(root, role), "skills.json");
-  checkRoot(root, path);
+  try {
+    checkRoot(root, path);
+  } catch (error) {
+    log(root, "WARN", "skills.json rejected: unsafe path", { role, path }, error);
+    return undefined;
+  }
   let raw: Buffer;
   try {
     raw = await readFile(path);
