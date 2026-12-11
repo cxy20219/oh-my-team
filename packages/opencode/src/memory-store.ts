@@ -297,14 +297,18 @@ export async function ensureProjectWorkspace(
       }
     }
     await ensureAgentWorkspace(projectRoot, "chief");
+    let state;
     try {
-      const state = await readTeamState(projectRoot).catch(() => undefined);
-      if (!state) {
-        const branch = await currentBranch(projectRoot).catch(() => "main");
-        await writeTeamState(projectRoot, createTeamState(projectRoot, branch));
+      state = await readTeamState(projectRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        log(projectRoot, "ERROR", "team state read failed", undefined, error);
+        throw error;
       }
-    } catch {
-      // A project without git still gets its memory workspace.
+    }
+    if (!state) {
+      const branch = await currentBranch(projectRoot).catch(() => "main");
+      await writeTeamState(projectRoot, createTeamState(projectRoot, branch));
     }
     await ensureProjectInfo(projectRoot, base);
     try {
