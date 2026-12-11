@@ -3,6 +3,7 @@ import {
   publishSessionState,
   readTeamState,
   renderSessionStateFor,
+  type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
 import { Plugin } from "@opencode/plugin";
@@ -30,9 +31,40 @@ export async function loadOrCreateState(
 }
 
 /**
+ * Sessions whose coordination fields changed. `updatedAt`/`notifiedAt` are
+ * deliberately ignored: rewriting an instruction for those would only break
+ * the prompt cache without changing what the model needs to know.
+ */
+function changedSessionIDs(before: TeamState | undefined, after: TeamState): string[] {
+  const previous = new Map<string, TeamSession>();
+  for (const session of before?.sessions ?? []) {
+    if (session.sessionID) previous.set(session.sessionID, session);
+  }
+  const ids: string[] = [];
+  for (const session of after.sessions) {
+    if (!session.sessionID) continue;
+    const old = previous.get(session.sessionID);
+    if (
+      !before ||
+      !old ||
+      old.status !== session.status ||
+      old.current !== session.current ||
+      old.blocker !== session.blocker
+    ) {
+      ids.push(session.sessionID);
+    }
+  }
+  return ids;
+}
+
+/**
  * Serialize state changes through the project mutator, then publish the saved
  * state to sessions. Passing `false` publishes the latest state without a
  * write, which is useful for tools that only need to refresh SESSION_STATE.
+ *
+ * Instructions are written only for the caller IDs plus sessions whose
+ * status/current/blocker actually changed. Unchanged sessions keep their old
+ * instruction entry so the prompt prefix stays cacheable.
  */
 export async function saveAndPublish(
   ctx: Ctx,
@@ -40,6 +72,8 @@ export async function saveAndPublish(
   update: ((state: TeamState) => boolean | void | Promise<boolean | void>) | false,
   sessionIDs: Array<string | undefined> = [],
 ): Promise<TeamState | undefined> {
+  const before =
+    update === false ? undefined : await readTeamState(projectRoot).catch(() => undefined);
   let saved =
     update === false
       ? await readTeamState(projectRoot).catch(() => undefined)
@@ -54,8 +88,8 @@ export async function saveAndPublish(
   const ids = new Set(
     sessionIDs.filter((id): id is string => Boolean(id)),
   );
-  for (const session of saved.sessions) {
-    if (session.sessionID) ids.add(session.sessionID);
+  if (update !== false) {
+    for (const sessionID of changedSessionIDs(before, saved)) ids.add(sessionID);
   }
   for (const sessionID of ids) {
     try {

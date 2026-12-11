@@ -82,7 +82,9 @@ describe("state sync", () => {
     const injected: string[] = [];
     const ctx = fakeCtx(injected);
 
-    await expect(saveAndPublish(ctx, project, () => true)).resolves.toBeTruthy();
+    await expect(
+      saveAndPublish(ctx, project, () => true, ["ses_ok", "ses_gone"]),
+    ).resolves.toBeTruthy();
     expect(injected).toEqual(["ses_ok"]);
   });
 
@@ -97,7 +99,12 @@ describe("state sync", () => {
     await writeTeamState(project, state);
     const values: Array<{ sessionID: string; key: string; value: string }> = [];
 
-    await saveAndPublish(fakeCtx([], values), project, () => true, ["ses_chief"]);
+    await saveAndPublish(fakeCtx([], values), project, () => true, [
+      "ses_chief",
+      "ses_backend",
+      "ses_frontend",
+      "ses_test",
+    ]);
     const bySession = new Map(values.map((entry) => [entry.sessionID, entry.value]));
 
     const chief = bySession.get("ses_chief");
@@ -120,6 +127,75 @@ describe("state sync", () => {
     );
     expect(published).toContain("| role | title | sessionID |");
     expect(published).toContain("| test | test |");
+  });
+
+  it("injects the caller plus only sessions whose status/current/blocker changed", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    for (const role of ["backend", "frontend", "test", "docs", "review", "arch"]) {
+      state.sessions.push(session(role, `ses_${role}`));
+    }
+    await writeTeamState(project, state);
+    const values: Array<{ sessionID: string; key: string; value: string }> = [];
+    const ctx = fakeCtx([], values);
+
+    await saveAndPublish(
+      ctx,
+      project,
+      (latest) => {
+        const backend = latest.sessions.find((entry) => entry.role === "backend")!;
+        backend.status = "review";
+        backend.current = "done";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    // Before this change all 6 workers plus the caller were rewritten: 7 puts.
+    expect(values.map((entry) => entry.sessionID).sort()).toEqual([
+      "ses_backend",
+      "ses_chief",
+    ]);
+    const first = new Map(values.map((entry) => [entry.sessionID, entry.value]));
+    expect(first.get("ses_chief")).toContain("| role | title | sessionID |");
+    expect(first.get("ses_backend")).not.toContain("sessionID");
+
+    // updatedAt/notifiedAt alone must not invalidate worker instructions.
+    values.length = 0;
+    await saveAndPublish(
+      ctx,
+      project,
+      (latest) => {
+        for (const entry of latest.sessions) {
+          entry.updatedAt = new Date().toISOString();
+          entry.notifiedAt = new Date().toISOString();
+        }
+        return true;
+      },
+      ["ses_chief"],
+    );
+    expect(values.map((entry) => entry.sessionID)).toEqual(["ses_chief"]);
+  });
+
+  it("injects only the caller or explicit IDs when update is false", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    for (const role of ["backend", "frontend", "test"]) {
+      state.sessions.push(session(role, `ses_${role}`));
+    }
+    await writeTeamState(project, state);
+    const values: Array<{ sessionID: string; key: string; value: string }> = [];
+    const ctx = fakeCtx([], values);
+
+    await saveAndPublish(ctx, project, false, ["ses_chief"]);
+    // Before this change all 3 workers plus the caller were rewritten: 4 puts.
+    expect(values.map((entry) => entry.sessionID)).toEqual(["ses_chief"]);
+
+    values.length = 0;
+    await saveAndPublish(ctx, project, false, ["ses_chief", "ses_frontend"]);
+    expect(values.map((entry) => entry.sessionID).sort()).toEqual([
+      "ses_chief",
+      "ses_frontend",
+    ]);
   });
 
   it("applies tool writes to the latest state instead of a stale snapshot (P1-2)", async () => {

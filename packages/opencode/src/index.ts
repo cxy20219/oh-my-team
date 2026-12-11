@@ -483,14 +483,20 @@ async function handleEvent(
     }
   }
   await publishSessionState(root, saved);
-  await ctx.session.instructions.entry.put({
-    sessionID,
-    key: STATE_KEY,
-    value: renderSessionStateFor(saved, sessionID),
-  });
-  if (!notify || !wake) return;
   const updated = saved.sessions.find((item) => item.sessionID === sessionID);
   if (!updated) return;
+  // Worker timers flip running→review/blocked, and each write busts the
+  // prompt prefix cache. `execution.started` only updates state and the
+  // published file; review/blocked/done still refresh the instruction.
+  // A chief-role session (legacy state) keeps every status write.
+  if (updated.role === "chief" || updated.status !== "running") {
+    await ctx.session.instructions.entry.put({
+      sessionID,
+      key: STATE_KEY,
+      value: renderSessionStateFor(saved, sessionID),
+    });
+  }
+  if (!notify || !wake) return;
   try {
     wake.record([updated], saved.managerSessionID);
   } catch (error) {
