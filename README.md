@@ -190,6 +190,17 @@ or create worktrees; `team_spawn` does that. See
 pnpm install
 pnpm typecheck
 pnpm test
+pnpm lint
+pnpm audit:docs
+pnpm validate:resources
+pnpm verify:plugin
+```
+
+Learning usage and curation:
+
+```sh
+pnpm learning:report
+pnpm curate --dry-run   # default applies; --dry-run previews
 ```
 
 ## Packages
