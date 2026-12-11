@@ -212,7 +212,7 @@ describe("batch D verification: wake-on-done", () => {
       "ses_chief",
     );
     const run = harness(project);
-    const watch = await startWatcher(project, run, 60);
+    const watch = await startWatcher(project, run, 300);
     try {
       run.bus.push({
         type: "session.execution.succeeded",

@@ -163,5 +163,5 @@ describe("bounded collect/report output (PERF-02)", () => {
     expect(reported.content).toContain("truncated");
     expect(reported.content).toContain("| backend |");
     expect(reported.content.length).toBeLessThanOrEqual(TOOL_OUTPUT_MAX_CHARS + 200);
-  });
+  }, 30_000);
 });

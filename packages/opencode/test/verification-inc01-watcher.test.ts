@@ -159,7 +159,11 @@ function sleep(ms: number): Promise<void> {
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+  await Promise.all(
+    roots.splice(0).map((value) =>
+      rm(value, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+    ),
+  );
 });
 
 describe("INC-01 verification: shared watcher refcount", () => {
