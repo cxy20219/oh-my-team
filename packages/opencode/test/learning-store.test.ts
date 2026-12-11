@@ -176,6 +176,37 @@ describe("learning store", () => {
     expect(saved?.confidence).toBe(0.9);
   });
 
+  it("ignores a queue copied from another device", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const path = learningPaths(project, "backend").queue;
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        deviceID: "dev-otheros",
+        items: [
+          {
+            id: "learn-daily-backend-2026-12-11",
+            agent: "backend",
+            reason: "daily",
+            status: "running",
+            attempts: 0,
+            nextRunAt: "2026-12-11T00:00:00.000Z",
+            createdAt: "2026-12-11T00:00:00.000Z",
+            updatedAt: "2026-12-11T00:00:00.000Z",
+            claim: "stale",
+          },
+        ],
+      }),
+    );
+    expect((await readQueue(project, "backend")).items).toEqual([]);
+    await ensureLearningWorkspace(project, "backend");
+    const saved = JSON.parse(await readFile(path, "utf8")) as { deviceID: string; items: unknown[] };
+    expect(saved.deviceID).not.toBe("dev-otheros");
+    expect(saved.items).toEqual([]);
+  });
+
   it("claims one daily (agent,date) item and bumps the schedule revision", async () => {
     const project = await root();
     await ensureLearningWorkspace(project, "backend");

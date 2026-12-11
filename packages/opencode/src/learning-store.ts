@@ -468,11 +468,7 @@ export async function readQueue(root: string, role: string): Promise<LearningQue
   }
   const deviceID = await learningDeviceID(root);
   if (queue.deviceID !== deviceID) {
-    return {
-      version: 1,
-      deviceID,
-      items: queue.items.filter((item) => item && typeof item.agent === "string"),
-    };
+    return { version: 1, deviceID, items: [] };
   }
   return queue;
 }
@@ -495,6 +491,7 @@ export async function claimDailyLearning(
 ): Promise<{ claimed: boolean; item?: LearningQueueItem; reason: string }> {
   return withMemoryProjectLock(root, async () => {
     const queue = await readQueue(root, role);
+    const localDevice = await learningDeviceID(root);
     const id = `learn-daily-${roleSegment(role)}-${date}`;
     const existing = queue.items.find((item) => item.id === id);
     if (existing) return { claimed: false, item: existing, reason: existing.status };
@@ -512,7 +509,7 @@ export async function claimDailyLearning(
       lastError: null,
     };
     queue.items.push(item);
-    queue.deviceID = deviceID;
+    queue.deviceID = localDevice;
     await writeQueue(root, role, queue);
     // Bump the portable revision so concurrent commits can detect the change.
     const schedule = await readSchedule(root, role);
