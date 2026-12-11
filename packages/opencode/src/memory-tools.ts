@@ -19,7 +19,7 @@ import {
   revisionOf,
   scopeKey,
   undoTidy,
-  writeQueue,
+  updateQueue,
 } from "./memory-store.js";
 import { syncMemoryScope, type TeamRole } from "./memory-hooks.js";
 import type { Ctx } from "./state-sync.js";
@@ -272,9 +272,10 @@ export async function registerMemoryTools(
           role.role,
         );
         await syncMemoryScope(ctx, root, role, scope, context.sessionID);
-        const queue = await readQueue(root);
-        const remaining = queue.filter((item) => item.scope !== scopeKey(scope));
-        if (remaining.length !== queue.length) await writeQueue(root, remaining);
+        await updateQueue(root, (queue) => {
+          const remaining = queue.filter((item) => item.scope !== scopeKey(scope));
+          queue.splice(0, queue.length, ...remaining);
+        });
         return { content: `applied ${ops.length} ops; ${usageLine(result.entries, scope)}` };
       },
     });

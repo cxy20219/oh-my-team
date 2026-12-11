@@ -1,5 +1,4 @@
 import {
-  applyMemoryOps,
   memoryLimit,
   parseOps,
   type MemoryEntry,
@@ -7,15 +6,16 @@ import {
   type MemoryScope,
 } from "@oh-my-team/core";
 import {
-  markTidied,
   mutateMemory,
   readEntries,
   readQueue,
   readReviewed,
-  revisionOf,
+  readTidyState,
   scopeKey,
+  withMemoryProjectLock,
   writeQueue,
   writeReviewed,
+  writeTidyState,
   type MemoryQueueItem,
 } from "./memory-store.js";
 import type { Ctx } from "./state-sync.js";
@@ -174,51 +174,160 @@ function limitOps(
   return filtered;
 }
 
+interface ClaimedMaintenance {
+  item: MemoryQueueItem;
+  token: string;
+}
+
+interface ReviewBatchResult {
+  text: string;
+  latest?: string;
+}
+
+async function claimDue(
+  root: string,
+  allowed: Set<string>,
+): Promise<ClaimedMaintenance | undefined> {
+  return withMemoryProjectLock(root, async () => {
+    const queue = await readQueue(root);
+    let recovered = false;
+    for (const entry of queue) {
+      if (
+        entry.status === "running" &&
+        Date.now() - Date.parse(entry.updatedAt) > 10 * 60_000
+      ) {
+        entry.status =
+          entry.attempts + 1 >= MEMORY_MAINTENANCE_MAX_ATTEMPTS ? "failed" : "pending";
+        entry.attempts += 1;
+        delete entry.claim;
+        entry.updatedAt = new Date().toISOString();
+        entry.nextRunAt = new Date(Date.now() + backoff(entry.attempts)).toISOString();
+        recovered = true;
+      }
+    }
+    // A running item blocks every other item for the same scope, so concurrent
+    // idle hooks cannot start a second maintenance pass for that memory file.
+    const busyScopes = new Set(
+      queue.filter((entry) => entry.status === "running").map((entry) => entry.scope),
+    );
+    const item = queue
+      .filter(
+        (entry) =>
+          allowed.has(entry.scope) && due(entry) && !busyScopes.has(entry.scope),
+      )
+      .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))[0];
+    if (!item) {
+      if (recovered) await writeQueue(root, queue);
+      return undefined;
+    }
+    const token = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+    item.status = "running";
+    item.claim = token;
+    item.updatedAt = new Date().toISOString();
+    await writeQueue(root, queue);
+    return { item, token };
+  });
+}
+
+async function commitSuccess(
+  root: string,
+  owner: TeamRole,
+  claim: ClaimedMaintenance,
+  scope: MemoryScope,
+  batch: ReviewBatchResult,
+  ops: MemoryOp[],
+): Promise<{ valid: boolean; revision?: number }> {
+  return withMemoryProjectLock(root, async () => {
+    const queue = await readQueue(root);
+    const index = queue.findIndex((entry) => entry.id === claim.item.id);
+    const current = index >= 0 ? queue[index] : undefined;
+    if (!current || current.status !== "running" || current.claim !== claim.token) {
+      return { valid: false };
+    }
+
+    let revision: number | undefined;
+    if (ops.length > 0) {
+      const result = await mutateMemory(
+        root,
+        scope,
+        () => ({ ops, reason: claim.item.reason }),
+        `maintenance:${owner.role}`,
+        { projectLockHeld: true },
+      );
+      revision = result.revision;
+    }
+
+    const reviewKey = scope.kind === "team" ? "team" : (scope.role ?? owner.role);
+    if (batch.latest) {
+      const reviewed = await readReviewed(root);
+      reviewed[reviewKey] = batch.latest;
+      await writeReviewed(root, reviewed);
+    }
+    if (claim.item.reason !== "review") {
+      const tidy = await readTidyState(root);
+      tidy[scopeKey(scope)] = new Date().toISOString().slice(0, 10);
+      await writeTidyState(root, tidy);
+    }
+
+    // mutateMemory may have enqueued an overflow item with the same scope.
+    // Re-read before removing our claimed item so that request is preserved.
+    const latest = await readQueue(root);
+    const latestIndex = latest.findIndex((entry) => entry.id === claim.item.id);
+    if (latestIndex !== -1) latest.splice(latestIndex, 1);
+    await writeQueue(root, latest);
+    return { valid: true, ...(revision !== undefined ? { revision } : {}) };
+  });
+}
+
+async function commitFailure(
+  root: string,
+  claim: ClaimedMaintenance,
+  error: unknown,
+): Promise<{ valid: boolean; item?: MemoryQueueItem }> {
+  return withMemoryProjectLock(root, async () => {
+    const queue = await readQueue(root);
+    const current = queue.find((entry) => entry.id === claim.item.id);
+    if (!current || current.status !== "running" || current.claim !== claim.token) {
+      return { valid: false };
+    }
+    current.attempts += 1;
+    current.updatedAt = new Date().toISOString();
+    current.nextRunAt = new Date(Date.now() + backoff(current.attempts)).toISOString();
+    delete current.claim;
+    if (current.attempts >= MEMORY_MAINTENANCE_MAX_ATTEMPTS) {
+      current.status = "failed";
+      log(root, "ERROR", "memory maintenance stopped after repeated failures", {
+        scope: current.scope,
+        attempts: current.attempts,
+      }, error);
+    } else {
+      current.status = "pending";
+    }
+    await writeQueue(root, queue);
+    return { valid: true, item: current };
+  });
+}
+
 export async function runMaintenance(
   ctx: Ctx,
   root: string,
   owner: TeamRole,
   sessionID: string,
 ): Promise<MaintenanceResult> {
-  const queue = await readQueue(root);
-  let recovered = false;
-  for (const entry of queue) {
-    if (
-      entry.status === "running" &&
-      Date.now() - Date.parse(entry.updatedAt) > 10 * 60_000
-    ) {
-      entry.status =
-        entry.attempts + 1 >= MEMORY_MAINTENANCE_MAX_ATTEMPTS ? "failed" : "pending";
-      entry.attempts += 1;
-      entry.updatedAt = new Date().toISOString();
-      entry.nextRunAt = new Date(Date.now() + backoff(entry.attempts)).toISOString();
-      recovered = true;
-    }
-  }
-  if (recovered) await writeQueue(root, queue);
   const allowed = new Set(
     owner.role === "chief"
       ? ["team", "agent:chief"]
       : [scopeKey({ kind: "agent", role: owner.role })],
   );
-  const item = queue
-    .filter((entry) => allowed.has(entry.scope) && due(entry))
-    .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))[0];
-  if (!item) return { changed: false, message: "no maintenance due" };
-
-  item.status = "running";
-  item.updatedAt = new Date().toISOString();
-  await writeQueue(root, queue);
+  const claim = await claimDue(root, allowed);
+  if (!claim) return { changed: false, message: "no maintenance due" };
 
   const scope: MemoryScope =
-    item.scope === "team"
+    claim.item.scope === "team"
       ? { kind: "team" }
-      : { kind: "agent", role: item.scope.slice("agent:".length) };
+      : { kind: "agent", role: claim.item.scope.slice("agent:".length) };
   if (scope.kind === "agent" && scope.role !== owner.role && owner.role !== "chief") {
-    item.status = "pending";
-    item.attempts += 1;
-    item.nextRunAt = new Date(Date.now() + backoff(item.attempts)).toISOString();
-    await writeQueue(root, queue);
+    await commitFailure(root, claim, new Error("scope is not owned by this session"));
     return { changed: false, message: "scope is not owned by this session" };
   }
 
@@ -228,19 +337,21 @@ export async function runMaintenance(
     const reviewed = await readReviewed(root);
     const reviewKey = scope.kind === "team" ? "team" : (scope.role ?? owner.role);
     const cursor = reviewed[reviewKey];
-    const batch = item.reason === "review" ? await reviewBatch(ctx, sessionID, cursor) : { text: "", latest: undefined };
-    if (item.reason === "review" && !batch.text) {
-      if (batch.latest) {
-        reviewed[reviewKey] = batch.latest;
-        await writeReviewed(root, reviewed);
+    const batch: ReviewBatchResult =
+      claim.item.reason === "review"
+        ? await reviewBatch(ctx, sessionID, cursor)
+        : { text: "" };
+    if (claim.item.reason === "review" && !batch.text) {
+      const committed = await commitSuccess(root, owner, claim, scope, batch, []);
+      if (!committed.valid) {
+        return { changed: false, message: "maintenance claim lost" };
       }
-      await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
       return { changed: false, message: "no new conversation" };
     }
     maintenanceText = maintenancePrompt({
       scope: scope.kind,
       role: scope.role ?? "team",
-      mode: item.reason === "review" ? "review" : "tidy",
+      mode: claim.item.reason === "review" ? "review" : "tidy",
       entries,
       newText: batch.text,
       limit: memoryLimit(scope),
@@ -252,52 +363,28 @@ export async function runMaintenance(
     const ops = limitOps(
       parsed,
       entries,
-      item.reason === "review" ? "review" : "tidy",
+      claim.item.reason === "review" ? "review" : "tidy",
       scope.kind,
     );
+    const committed = await commitSuccess(root, owner, claim, scope, batch, ops);
+    if (!committed.valid) {
+      return { changed: false, message: "maintenance claim lost" };
+    }
     if (ops.length === 0) {
-      if (batch.latest) {
-        reviewed[reviewKey] = batch.latest;
-        await writeReviewed(root, reviewed);
-      }
-      if (item.reason !== "review") await markTidied(root, scope);
-      await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
       return { changed: false, message: "maintenance returned no ops" };
     }
-    const result = await mutateMemory(
-      root,
-      scope,
-      () => ({ ops, reason: item.reason }),
-      `maintenance:${owner.role}`,
-    );
-    if (batch.latest) {
-      reviewed[reviewKey] = batch.latest;
-      await writeReviewed(root, reviewed);
-    }
-    if (item.reason !== "review") await markTidied(root, scope);
-    await writeQueue(root, queue.filter((entry) => entry.id !== item.id));
     return {
       changed: true,
       scope,
-      message: `maintenance: ${item.reason} scope=${scopeKey(scope)} revision=${result.revision}`,
+      message: `maintenance: ${claim.item.reason} scope=${scopeKey(scope)} revision=${committed.revision}`,
     };
   } catch (error) {
-    item.attempts += 1;
-    item.updatedAt = new Date().toISOString();
-    item.nextRunAt = new Date(Date.now() + backoff(item.attempts)).toISOString();
-    if (item.attempts >= MEMORY_MAINTENANCE_MAX_ATTEMPTS) {
-      item.status = "failed";
-      log(root, "ERROR", "memory maintenance stopped after repeated failures", {
-        scope: item.scope,
-        attempts: item.attempts,
-      }, error);
-    } else {
-      item.status = "pending";
-    }
-    await writeQueue(root, queue);
+    const failed = await commitFailure(root, claim, error);
     if (
-      item.status === "pending" &&
-      item.attempts <= MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS
+      failed.valid &&
+      failed.item?.status === "pending" &&
+      failed.item.attempts <= MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS &&
+      maintenanceText
     ) {
       // Fallback for hosts where the stateless generator is unavailable: let
       // the owning session perform the maintenance with the memory_apply tool.
