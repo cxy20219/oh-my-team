@@ -220,6 +220,9 @@ const waitSchema = {
   additionalProperties: false,
 } as const;
 
+/** Default wait budget: 10 minutes (was 30). Override with timeoutMs. */
+export const WAIT_DEFAULT_TIMEOUT_MS = 600_000;
+
 const reportSchema = {
   type: "object",
   properties: {
@@ -425,21 +428,21 @@ async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
   };
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal.aborted) {
+    if (signal?.aborted) {
       reject(new Error("aborted"));
       return;
     }
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
       reject(new Error("aborted"));
     };
-    signal.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -913,58 +916,102 @@ export async function registerTools(
       options: { codemode: true },
       execute: async (input, context) => {
         const root = projectRoot(ctx);
-        const state = await readTeamState(root);
+        const initial = await readTeamState(root);
         const value = input as {
           roles?: string[];
           timeoutMs?: number;
           pollMs?: number;
         };
-        const selected =
+        const selected = (
           value.roles && value.roles.length > 0
-            ? state.sessions.filter((session) => value.roles!.includes(session.role))
-            : state.sessions;
+            ? initial.sessions.filter((session) => value.roles!.includes(session.role))
+            : initial.sessions
+        ).filter((session, index, all) => all.findIndex((item) => item.role === session.role) === index);
         if (selected.length === 0) throw new Error("no team sessions to wait for");
+        const validated = new Set<string>();
         for (const session of selected) {
           if (!session.sessionID) continue;
           try {
             await ensureProjectSession(ctx, session.sessionID, root);
+            validated.add(session.sessionID);
           } catch (error) {
             throw new Error(`${session.role}: ${String(error)}`);
           }
         }
-        const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 1_800_000, 1_000), 3_600_000);
+        const roles = selected.map((session) => session.role);
+        const timeoutMs = Math.min(Math.max(value.timeoutMs ?? WAIT_DEFAULT_TIMEOUT_MS, 1_000), 3_600_000);
         const pollMs = Math.min(Math.max(value.pollMs ?? 2_000, 250), 30_000);
         const deadline = Date.now() + timeoutMs;
         const lines = new Map<string, string>();
+        let latest = initial;
 
         while (true) {
+          // Events may change blocked/permission/done while we wait. Re-read
+          // state every poll so the next decision sees the latest team status.
+          try {
+            latest = await readTeamState(root);
+          } catch (error) {
+            lines.set("state", `read error ${String(error)}`);
+          }
+
           let finished = 0;
-          for (const session of selected) {
+          let blockedRole: string | undefined;
+          for (const role of roles) {
+            const session = latest.sessions.find((item) => item.role === role);
+            if (!session) {
+              lines.set(role, "missing from state");
+              finished += 1;
+              continue;
+            }
             if (!session.sessionID) {
-              lines.set(session.role, "no sessionID");
+              lines.set(role, "no sessionID");
+              continue;
+            }
+            if (session.status === "blocked") {
+              const blocker = session.blocker ? ` (${session.blocker})` : "";
+              lines.set(role, `blocked${blocker}`);
+              blockedRole ??= role;
+              continue;
+            }
+            if (session.status === "done") {
+              finished += 1;
+              lines.set(role, "final status=done");
               continue;
             }
             try {
+              if (!validated.has(session.sessionID)) {
+                await ensureProjectSession(ctx, session.sessionID, root);
+                validated.add(session.sessionID);
+              }
               const live = await liveStatus(ctx, session);
-              if (live.final || live.blocked) {
+              if (live.blocked) {
+                const blocker = session.blocker ? ` (${session.blocker})` : "";
+                lines.set(role, `blocked${blocker}`);
+                blockedRole ??= role;
+              } else if (live.final) {
                 finished += 1;
-                lines.set(
-                  session.role,
-                  live.blocked ? "blocked" : `final outcome=${live.outcome ?? "-"}`,
-                );
+                lines.set(role, `final outcome=${live.outcome ?? "-"}`);
               } else {
-                lines.set(session.role, live.running ? "running" : "waiting");
+                lines.set(role, live.running ? "running" : "waiting");
               }
             } catch (error) {
-              lines.set(session.role, `error ${String(error)}`);
+              lines.set(role, `error ${String(error)}`);
             }
           }
-          if (finished === selected.length) {
+          if (blockedRole) {
+            return {
+              content: `wait: blocked\n${[...lines.entries()]
+                .map(([role, value]) => `${role}: ${value}`)
+                .join("\n")}`,
+              metadata: { timedOut: false, blocked: true, blockedRole },
+            };
+          }
+          if (finished === roles.length) {
             return {
               content: `wait: done\n${[...lines.entries()]
                 .map(([role, value]) => `${role}: ${value}`)
                 .join("\n")}`,
-              metadata: { timedOut: false },
+              metadata: { timedOut: false, blocked: false },
             };
           }
           if (Date.now() >= deadline) {
@@ -972,7 +1019,7 @@ export async function registerTools(
               content: `wait: timeout after ${timeoutMs}ms\n${[...lines.entries()]
                 .map(([role, value]) => `${role}: ${value}`)
                 .join("\n")}`,
-              metadata: { timedOut: true },
+              metadata: { timedOut: true, blocked: false },
             };
           }
           await sleep(pollMs, context.signal);

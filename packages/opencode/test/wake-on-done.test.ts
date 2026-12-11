@@ -161,7 +161,7 @@ async function stateWith(
 
 describe("batch D: wake Chief when workers finish", () => {
   it("sends one short prompt to the manager after execution.succeeded", async () => {
-    expect(WAKE_WINDOW_MS).toBe(2_000);
+    expect(WAKE_WINDOW_MS).toBe(15_000);
     const project = await root();
     await stateWith(project, [session("backend", "ses_backend")], "ses_chief");
     const run = harness(project);
