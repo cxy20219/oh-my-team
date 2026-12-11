@@ -405,7 +405,7 @@ export function createWakeNotifier(
       await ctx.session.prompt({
         sessionID: managerSessionID,
         text,
-        delivery: "queue",
+        delivery: "steer",
         metadata: { "oh-my-team": { wake: true } },
       });
     },

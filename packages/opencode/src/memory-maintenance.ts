@@ -398,7 +398,7 @@ export async function runMaintenance(
         await ctx.session.prompt({
           sessionID,
           text: fallbackPrompt,
-          delivery: "queue",
+          delivery: "steer",
           metadata: { "oh-my-team": { maintenance: true, scope: scopeKey(scope) } },
         });
       } catch {

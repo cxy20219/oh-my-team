@@ -178,7 +178,7 @@ describe("batch D verification: wake-on-done", () => {
       await waitFor(() => run.prompts.length === 1);
       expect(run.prompts[0]).toMatchObject({
         sessionID: "ses_chief",
-        delivery: "queue",
+        delivery: "steer",
         metadata: { "oh-my-team": { wake: true } },
       });
       expect(run.prompts[0]?.text).toContain("backend");

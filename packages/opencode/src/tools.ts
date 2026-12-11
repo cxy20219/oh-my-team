@@ -790,12 +790,12 @@ export async function registerTools(
           );
         }
 
-        for (const { item, busy } of ready) {
+        for (const { item } of ready) {
           try {
             await ctx.session.prompt({
               sessionID: item.sessionID,
               text: item.prompt,
-              delivery: busy ? "queue" : "steer",
+              delivery: "steer",
               ...(item.files.length > 0 ? { files: item.files } : {}),
               metadata: {
                 "oh-my-team": {
@@ -1551,9 +1551,6 @@ export async function registerTools(
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
         const info = await ensureProjectSession(ctx, session.sessionID, root);
-        const busy =
-          info.time.busy !== undefined &&
-          (info.time.idle === undefined || info.time.idle < info.time.busy);
         const explicit = files(value.files);
         const forwarded =
           explicit.length === 0 && value.forwardAttachments !== false
@@ -1573,7 +1570,7 @@ export async function registerTools(
           await ctx.session.prompt({
             sessionID: session.sessionID,
             text: value.text,
-            delivery: busy ? "queue" : "steer",
+            delivery: "steer",
             ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
             metadata: {
               "oh-my-team": {

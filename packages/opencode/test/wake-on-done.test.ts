@@ -174,7 +174,7 @@ describe("batch D: wake Chief when workers finish", () => {
       await waitFor(() => run.prompts.length === 1);
 
       expect(run.prompts[0]?.sessionID).toBe("ses_chief");
-      expect(run.prompts[0]?.delivery).toBe("queue");
+      expect(run.prompts[0]?.delivery).toBe("steer");
       expect(run.prompts[0]?.text).toContain("backend");
       expect(run.prompts[0]?.text).toContain("review");
       expect(run.prompts[0]?.text).toContain("team_status");
