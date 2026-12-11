@@ -10,6 +10,7 @@ import {
   sha256,
   undoBatch,
 } from "../src/learning-audit.js";
+import { mutateMemory, withMemoryProjectLock } from "../src/memory-store.js";
 import {
   candidateFilePath,
   ensureLearningWorkspace,
@@ -198,6 +199,46 @@ describe("learning audit", () => {
     expect(result.rolledBack).toBe(1);
     expect(await readFile(path, "utf8")).toBe(before);
     expect((await readAudit(project, "backend", audit.batch))?.status).toBe("rolled-back");
+  });
+
+  it("serializes with memory maintenance using project lock then scope lock", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const value = candidate("cand-000000000007");
+    const maintenance = withMemoryProjectLock(project, () =>
+      mutateMemory(
+        project,
+        scope,
+        () => ({ ops: [{ op: "add", text: "Maintenance fact" }], reason: "review" }),
+        "backend",
+        { projectLockHeld: true },
+      ),
+    );
+    const learning = withMemoryProjectLock(project, () =>
+      commitReview(project, "backend", {
+        batch: batch(),
+        agent: "backend",
+        scope: "agent:backend",
+        deviceID: "dev-test",
+        trigger: "manual",
+        candidates: [value],
+        rejected: [],
+        stats: {},
+        reviewAt: "2026-12-11T10:00:00.000Z",
+      }),
+    );
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("learning/maintenance deadlock")), 3_000),
+    );
+    const [memory, committed] = await Promise.race([
+      Promise.all([maintenance, learning]),
+      timeout.then(() => {
+        throw new Error("learning/maintenance deadlock");
+      }),
+    ]);
+    expect(memory.entries.some((entry) => entry.text === "Maintenance fact")).toBe(true);
+    expect(committed.audit.status).toBe("committed");
   });
 
   it("marks a fully written prepared audit committed", async () => {
