@@ -25,14 +25,12 @@ import {
 import { runMaintenance } from "./memory-maintenance.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import { recordAssistantSnapshot } from "./session-latest.js";
+import { resolveTeamRole, type TeamRole } from "./team-role.js";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
 import { isProjectInitialized } from "./project-store.js";
 
-export interface TeamRole {
-  role: string;
-  scope: MemoryScope;
-}
+export type { TeamRole } from "./team-role.js";
 
 const injectionLocks = new Map<string, Promise<void>>();
 
@@ -54,30 +52,12 @@ function wrap(
 }
 
 async function roleFor(
-  ctx: Ctx,
   root: string,
   sessionID: string,
   agentID: string,
   chiefAgentID: string,
 ): Promise<TeamRole | undefined> {
-  // Accept the legacy alias so Chief sessions created before P2-4 keep working,
-  // but only for the project-derived canonical id (not explicit custom ids).
-  if (
-    agentID === chiefAgentID ||
-    (agentID === "chief" && /^team-[0-9a-f]{8}-chief$/.test(chiefAgentID))
-  ) {
-    return { role: "chief", scope: { kind: "agent", role: "chief" } };
-  }
-  try {
-    const state = await readTeamState(root);
-    const session = state.sessions.find(
-      (item) => item.sessionID === sessionID || item.agent === agentID,
-    );
-    if (!session) return undefined;
-    return { role: session.role, scope: { kind: "agent", role: session.role } };
-  } catch {
-    return undefined;
-  }
+  return resolveTeamRole(root, sessionID, agentID, chiefAgentID);
 }
 
 export async function injectMemory(
@@ -230,7 +210,7 @@ export async function registerMemoryHooks(
   await ctx.session.hook("context", async (event) => {
     const root = ctx.location.project.canonical;
     if (!isProjectInitialized(root)) return;
-    const role = await roleFor(ctx, root, event.sessionID, event.agent, chiefAgentID);
+    const role = await roleFor(root, event.sessionID, event.agent, chiefAgentID);
     if (!role) return;
     recordAssistantSnapshot(event.sessionID, event.messages);
     await ensureProjectWorkspace(root);
@@ -261,7 +241,7 @@ export async function registerMemoryHooks(
     const root = ctx.location.project.canonical;
     if (!isProjectInitialized(root)) return;
     const info = await ctx.session.get({ sessionID: event.sessionID });
-    const role = await roleFor(ctx, root, event.sessionID, info.agent ?? "", chiefAgentID);
+    const role = await roleFor(root, event.sessionID, info.agent ?? "", chiefAgentID);
     if (!role) return;
     const reviewed = await readReviewed(root);
     const messages = await ctx.session.context({ sessionID: event.sessionID });
