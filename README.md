@@ -143,6 +143,13 @@ Only the current role's skills are injected, as an `<oh-my-team-skills>`
 instruction block. Agents use the `memory.skill_list` and `memory.skill_read`
 tools to discover and load a skill body.
 
+Validate the project-local skill tree with:
+
+```sh
+pnpm skills:validate
+pnpm skills:validate --strict   # treat warnings as failures
+```
+
 They are intentionally not registered as native OpenCode skills: role
 isolation keeps a worker from seeing (and spending tokens on) another role's
 skills, and on-demand injection keeps the prompt small. Bridging them into the

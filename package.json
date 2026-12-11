@@ -17,6 +17,7 @@
     "docs:index": "node scripts/docs-index.mjs",
     "prompts:sync": "pnpm build && node scripts/prompts-sync.mjs",
     "prompts:check": "pnpm build && node scripts/prompts-sync.mjs --check",
+    "skills:validate": "node scripts/validate-skills.mjs",
     "lint": "node scripts/lint.mjs",
     "verify:plugin": "node scripts/verify-plugin.mjs",
     "learning:report": "node scripts/learning-report.mjs",
