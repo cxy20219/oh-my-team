@@ -17,7 +17,8 @@ OpenCode 团队编排插件：注册 `chief`、项目级角色 Agent、`team_*` 
 - worktree cleanup 保留空占位目录；否则旧 session 的路径会让 `opencode reload` 失败。
 - 新建角色会话继承触发 bootstrap 的 Chief 会话 model，避免会话无模型导致请求失败。
 - 不生成 `.opencode/agents/*.md`；Chief 和角色 Agent 全部由 `ctx.agent.transform` 运行时注册。插件未加载时这些 Agent 不存在。
-- 每个角色的提示词在 `.oh-my-team/agents/<role>/prompt.md`，与 memory/skills 同目录；角色 `context` hook 追加它，默认 build/general harness 提示词仍然生效。
+- Worker 使用完整自定义 system prompt：`.oh-my-team/agents/base.md` + `team-rules.md` + `<role>/prompt.md`，不继承 build 提示词。
+- Chief 使用 `.oh-my-team/agents/chief/prompt.md` 作为完整 system prompt；权限使用插件默认集合，不复制 build 权限。
 - 诊断日志写入 `.oh-my-team/logs/oh-my-team.log`，1 MiB 轮转，保留 3 份备份；不要同步到其它设备。
 
 ## 入口

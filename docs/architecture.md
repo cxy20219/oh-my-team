@@ -30,8 +30,8 @@ The plugin never writes `AGENTS.md` or `harness/**`.
 ## OpenCode integration
 
 - `ctx.agent.transform` registers `chief` and worker role agents at runtime.
-- Worker agents inherit build's default prompt; role text is appended by
-  `ctx.session.hook("context")` from `.oh-my-team/agents/<role>/prompt.md`.
+- Worker agents use a full custom system prompt assembled from
+  `.oh-my-team/agents/base.md`, `team-rules.md`, and `<role>/prompt.md`.
 - `ctx.tool.transform` registers `team_*`.
 - `ctx.command.transform` registers `/team-init` and other team commands.
 - `ctx.session.instructions.entry.put` injects the short team state into sessions.

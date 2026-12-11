@@ -40,7 +40,7 @@ describe("memory store", () => {
     expect(await readFile(join(project, ".oh-my-team", "agents", "chief", "memory.md"), "utf8")).toContain("chief");
     expect(await readFile(join(project, ".oh-my-team", "agents", "backend", "memory.md"), "utf8")).toContain("backend");
     expect(await readFile(join(project, ".oh-my-team", "agents", "backend", "prompt.md"), "utf8")).toContain(
-      "角色提示词：后端开发",
+      "角色：后端开发",
     );
     expect(await readFile(join(project, ".oh-my-team", "agents", "chief", "prompt.md"), "utf8")).toContain(
       "你是 Chief",

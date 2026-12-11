@@ -142,11 +142,14 @@ export function getRoleTemplate(role: string): RoleTemplate | undefined {
   return DEFAULT_ROLE_TEMPLATES.find((template) => template.role === role);
 }
 
-export function renderRoleInstructions(role: string, override?: string): string {
+export function renderRoleBody(role: string, override?: string): string {
   if (override && override.trim()) return override.trim();
   const template = getRoleTemplate(role);
-  const body = template?.instructions ?? `你是团队中的「${role}」。`;
-  return `${body}\n\n${COLLABORATION}\n`;
+  return template?.instructions ?? `你是团队中的「${role}」。`;
+}
+
+export function renderRoleInstructions(role: string, override?: string): string {
+  return `${renderRoleBody(role, override)}\n\n${COLLABORATION}\n`;
 }
 
 export function sanitizeAgentPart(value: string): string {

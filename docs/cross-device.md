@@ -26,6 +26,8 @@ Chief chat on the other device. It is not live multi-device collaboration.
 │       ├── tidy.json
 │       ├── tidy/
 │       └── snapshots/<sessionID>.json
+├── agents/base.md                      # portable: shared worker base prompt
+├── agents/team-rules.md                # portable: shared team rules
 ├── agents/<role>/                      # <role> includes chief
 │   ├── memory.md                       # portable
 │   ├── prompt.md                       # portable: per-agent role prompt
@@ -44,6 +46,8 @@ The portable set is exactly:
 - `.oh-my-team/project.json`
 - `.oh-my-team/plan.json`
 - `.oh-my-team/memory/team.md`
+- `.oh-my-team/agents/base.md`
+- `.oh-my-team/agents/team-rules.md`
 - `.oh-my-team/agents/<role>/memory.md`
 - `.oh-my-team/agents/<role>/prompt.md`
 - `.oh-my-team/agents/<role>/skills.json`
@@ -156,6 +160,8 @@ Use this when moving a project to another device or alternating between devices.
 .oh-my-team/project.json
 .oh-my-team/plan.json
 .oh-my-team/memory/team.md
+.oh-my-team/agents/base.md
+.oh-my-team/agents/team-rules.md
 .oh-my-team/agents/<role>/memory.md
 .oh-my-team/agents/<role>/prompt.md
 .oh-my-team/agents/<role>/skills.json

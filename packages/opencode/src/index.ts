@@ -13,8 +13,6 @@ import {
   CHIEF_DESCRIPTION,
   chiefAgentPermissions,
   ensureRoleAgent,
-  getBuildAgent,
-  registerRoleHook,
   registerRolesFromState,
   removeChiefAgent,
 } from "./agents.js";
@@ -90,7 +88,6 @@ async function initializeProject(
 }
 
 async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
-  const build = await getBuildAgent(ctx);
   await ensureAgentWorkspace(root, "chief");
   const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
   await ctx.agent.transform((editor) => {
@@ -101,10 +98,7 @@ async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<v
       agent.system = system;
       agent.hidden = false;
       agent.color = CHIEF_COLOR;
-      agent.permissions = chiefAgentPermissions(build) as typeof agent.permissions;
-      if (build?.request) agent.request = build.request;
-      if (build?.model) agent.model = build.model as typeof agent.model;
-      if (build?.steps !== undefined) agent.steps = build.steps;
+      agent.permissions = chiefAgentPermissions() as typeof agent.permissions;
     });
   });
 }
@@ -223,7 +217,6 @@ export default Plugin.define({
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
     await bestEffort(root, "command registration", () => registerCommands(ctx, root, agentID), initialized);
-    await bestEffort(root, "role hook registration", () => registerRoleHook(ctx), initialized);
 
     if (!initialized) {
       await bestEffort(root, "chief removal", () => removeChiefAgent(ctx), false);

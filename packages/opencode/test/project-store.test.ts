@@ -176,33 +176,36 @@ describe("project identity", () => {
   it("skips agent transform when the live managed agent is unchanged", async () => {
     const project = await root();
     let transforms = 0;
+    const data: Record<string, unknown> = {
+      name: "后端开发",
+      description: "[oh-my-team] 负责 API、服务、数据层和后端测试",
+      mode: "primary",
+      hidden: false,
+      color: "#3b82f6",
+      permissions: [],
+    };
     const ctx = {
       location: { directory: project },
       agent: {
         get: async ({ agentID }: { agentID: string }) => {
           if (agentID === "build") throw new Error("agent not found");
-          return {
-            data: {
-              name: "后端开发",
-              description: "[oh-my-team] 负责 API、服务、数据层和后端测试",
-              mode: "primary",
-              hidden: false,
-              color: "#3b82f6",
-              permissions: [],
-            },
-          };
+          return { data };
         },
-        transform: async (callback: (editor: any) => void) => {
+        transform: async (
+          callback: (editor: {
+            update: (id: string, update: (agent: Record<string, unknown>) => void) => void;
+          }) => void,
+        ) => {
           transforms += 1;
-          callback({ update: () => undefined });
+          callback({ update: (_id, update) => update(data) });
         },
       },
     } as unknown as Ctx;
 
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
-    expect(transforms).toBe(0);
+    expect(transforms).toBe(1);
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
-    expect(transforms).toBe(0);
+    expect(transforms).toBe(1);
   });
 
   it("uses agents/<role>/prompt.md as the role instructions", async () => {

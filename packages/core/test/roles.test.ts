@@ -3,6 +3,7 @@ import {
   DEFAULT_ROLE_TEMPLATES,
   getRoleTemplate,
   renderAgentMarkdown,
+  renderRoleBody,
   renderRoleInstructions,
   roleAgentID,
 } from "../src/index.js";
@@ -24,7 +25,10 @@ describe("team roles", () => {
   });
 
   it("uses an explicit instruction override", () => {
-    expect(renderRoleInstructions("backend", "custom role brief")).toBe("custom role brief");
+    expect(renderRoleBody("backend", "custom role brief")).toBe("custom role brief");
+    expect(renderRoleInstructions("backend", "custom role brief")).toContain(
+      "custom role brief",
+    );
   });
 
   it("builds stable, project-scoped agent ids", () => {

@@ -10,7 +10,14 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { defaultRolePrompt, rolePromptFile } from "./prompts.js";
+import {
+  defaultBasePrompt,
+  defaultRolePrompt,
+  defaultTeamRules,
+  roleBaseFile,
+  rolePromptFile,
+  teamRulesFile,
+} from "./prompts.js";
 import {
   applyMemoryOps,
   assertProjectLocal,
@@ -314,6 +321,12 @@ export async function ensureAgentWorkspace(
     checkRoot(projectRoot, dir);
     await mkdir(join(dir, "skills"), { recursive: true });
     await mkdir(join(dir, "archive"), { recursive: true });
+    for (const [file, content] of [
+      [roleBaseFile(projectRoot), defaultBasePrompt()],
+      [teamRulesFile(projectRoot), defaultTeamRules()],
+    ] as const) {
+      if (!existsSync(file)) await writeFile(file, content, "utf8");
+    }
     const memory = join(dir, "memory.md");
     if (!existsSync(memory)) {
       await writeFile(memory, `# Agent Memory: ${role}\n`, "utf8");

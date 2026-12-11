@@ -8,15 +8,25 @@ oh-my-team uses two agent layers.
 - Only registered after `team-init` writes `.oh-my-team/project.json`; it is not
   a global agent and does not appear in uninitialized projects.
 - Management identity: plans, spawns, follows up, unblocks, verifies.
-- Replaces the default system prompt; keeps build permissions and request
-  settings.
+- Uses the full prompt in `.oh-my-team/agents/chief/prompt.md`; does not inherit
+  the build system prompt.
+- Uses the plugin's default permission set.
 - Does not use subagents.
 
 ## Worker role agents
 
-Worker agents inherit the default OpenCode build prompt. Their role text is
-appended per request by a `context` hook, so they keep build's general coding
-behavior instead of replacing it.
+Worker agents do not borrow the OpenCode build system prompt. Their full system
+prompt is assembled from three files under `.oh-my-team/agents/`:
+
+```text
+base.md                 shared worker base: working style, delivery, communication
+team-rules.md           shared team collaboration rules
+<role>/prompt.md        role responsibilities, deliverables, boundaries
+```
+
+The assembled prompt is set with `ctx.agent.transform` when the role agent is
+registered. Role changes therefore apply on plugin setup or the next agent
+refresh, without generating `.opencode` files.
 
 | role | agent ID | title | responsibility |
 |---|---|---|---|
@@ -48,24 +58,23 @@ OpenCode's built-in agents exist.
 
 ## Per-agent prompt
 
-Every role also has a Markdown prompt next to its memory and skills:
+Every role has a Markdown prompt next to its memory and skills:
 
 ```text
 <project>/.oh-my-team/agents/<role>/prompt.md
 ```
 
-The file is created from the role template on first use and is injected by the
-role `context` hook. OpenCode's base harness prompt still applies; `prompt.md`
-only adds the role responsibilities and team collaboration rules.
+The file is created from the role template on first use. The full worker system
+prompt is `base.md` + `team-rules.md` + `<role>/prompt.md`; it is set on the
+agent at registration, not appended per request.
 
 `team_spawn` with `instructions` writes the override to this file, so the role
 keeps its own prompt across restarts. Delete the file to regenerate it from the
-template.
+template. Edit `base.md` or `team-rules.md` to change all worker agents at once.
 
-The base prompts and definitions extracted from OpenCode are recorded in
-[harness/res/opencode-build-general-prompts.md](../harness/res/opencode-build-general-prompts.md):
-build uses the default primary harness prompt, general uses the default subagent
-prompt, and neither defines a custom `system`.
+For comparison, the original OpenCode build/general definitions are recorded in
+[harness/res/opencode-build-general-prompts.md](../harness/res/opencode-build-general-prompts.md).
+They are no longer the worker base.
 
 ## Assignment
 

@@ -68,8 +68,9 @@ state; no `.opencode/agents` files are generated:
 | `docs` | `team-<hash>-docs` | 文档维护 |
 | `review` | `team-<hash>-review` | 代码审查 |
 
-Worker agents inherit the default build prompt; role text is appended by a
-context hook. See [docs/agents.md](docs/agents.md).
+Worker agents use a fully custom system prompt assembled from
+`.oh-my-team/agents/base.md`, `team-rules.md`, and `<role>/prompt.md`; they do
+not inherit the build prompt. See [docs/agents.md](docs/agents.md).
 
 ### Tools
 

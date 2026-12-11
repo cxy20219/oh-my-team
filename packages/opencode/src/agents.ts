@@ -9,7 +9,7 @@ import type { Ctx } from "./state-sync.js";
 import { ensureAgentWorkspace } from "./memory-store.js";
 import { ensureProjectInfo, projectRoleAgent, upsertProjectRole } from "./project-store.js";
 import { log } from "./logger.js";
-import { readRolePrompt, rolePromptFile } from "./prompts.js";
+import { readRolePrompt, rolePromptFile, assembleRoleSystem } from "./prompts.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
 export const CHIEF_DESCRIPTION =
@@ -18,26 +18,22 @@ export const CHIEF_COLOR = "#3b82f6";
 
 type AgentData = Awaited<ReturnType<Ctx["agent"]["get"]>>["data"];
 
-function agentPermissions(build: AgentData | undefined): RolePermission[] {
-  return build
-    ? build.permissions.map((permission) => ({
-        action: permission.action,
-        resource: permission.resource,
-        effect: permission.effect,
-      }))
-    : [{ action: "*", resource: "*", effect: "allow" }];
-}
+const BASE_AGENT_PERMISSIONS: RolePermission[] = [
+  { action: "*", resource: "*", effect: "allow" },
+  { action: "read", resource: "*.env", effect: "ask" },
+  { action: "read", resource: "*.env.*", effect: "ask" },
+  { action: "read", resource: "*.env.example", effect: "allow" },
+  { action: "question", resource: "*", effect: "allow" },
+  { action: "browser", resource: "*", effect: "deny" },
+  { action: "skill", resource: "browser", effect: "deny" },
+  { action: "subagent", resource: "*", effect: "deny" },
+  { action: "shell", resource: "opencode session delete *", effect: "ask" },
+  { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
+  { action: "shell", resource: "git push *", effect: "ask" },
+];
 
-export function chiefAgentPermissions(build: AgentData | undefined): RolePermission[] {
-  return [
-    ...agentPermissions(build),
-    { action: "subagent", resource: "*", effect: "deny" },
-    { action: "skill", resource: "*", effect: "allow" },
-    { action: "shell", resource: "*", effect: "allow" },
-    { action: "shell", resource: "opencode session delete *", effect: "ask" },
-    { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
-    { action: "shell", resource: "git push *", effect: "ask" },
-  ];
+export function chiefAgentPermissions(): RolePermission[] {
+  return [...BASE_AGENT_PERMISSIONS];
 }
 
 export interface RegisteredRole {
@@ -71,13 +67,6 @@ export interface EnsureRoleResult {
 
 const registry = new Map<string, RegisteredRole>();
 
-const TEAM_PERMISSIONS: RolePermission[] = [
-  { action: "subagent", resource: "*", effect: "deny" },
-  { action: "shell", resource: "opencode session delete *", effect: "ask" },
-  { action: "shell", resource: "opencode api delete /api/session/*", effect: "ask" },
-  { action: "shell", resource: "git push *", effect: "ask" },
-];
-
 export function roleForAgent(agentID: string | undefined): RegisteredRole | undefined {
   if (!agentID) return undefined;
   return registry.get(agentID);
@@ -104,14 +93,6 @@ export function registerRolesFromState(state: TeamState): void {
   }
 }
 
-export async function registerRoleHook(ctx: Ctx): Promise<void> {
-  await ctx.session.hook("context", (event) => {
-    const registered = registry.get(event.agent);
-    if (!registered) return;
-    event.system.push({ type: "text", text: registered.instructions });
-  });
-}
-
 /** Remove the plugin-managed Chief from a location that is not initialized. */
 export async function removeChiefAgent(ctx: Ctx): Promise<void> {
   await ctx.agent.transform((editor) => {
@@ -126,30 +107,8 @@ export function managedAgentDescription(description: string): string {
   return `${MANAGED_AGENT_PREFIX} ${description}`.trim();
 }
 
-function rolePermissions(
-  build: AgentData | undefined,
-  extra: RolePermission[] = [],
-): RolePermission[] {
-  const base: RolePermission[] = build
-    ? build.permissions.map((permission) => ({
-        action: permission.action,
-        resource: permission.resource,
-        effect: permission.effect,
-      }))
-    : [{ action: "*", resource: "*", effect: "allow" }];
-  return [...base, ...TEAM_PERMISSIONS, ...extra];
-}
-
-async function getBuild(ctx: Ctx): Promise<AgentData | undefined> {
-  try {
-    return (await ctx.agent.get({ agentID: "build" })).data;
-  } catch {
-    return undefined;
-  }
-}
-
-export async function getBuildAgent(ctx: Ctx): Promise<AgentData | undefined> {
-  return getBuild(ctx);
+function rolePermissions(extra: RolePermission[] = []): RolePermission[] {
+  return [...BASE_AGENT_PERMISSIONS, ...extra];
 }
 
 async function getAgent(ctx: Ctx, agentID: string): Promise<AgentData | undefined> {
@@ -175,8 +134,7 @@ export async function ensureRoleAgent(
   const explicitAgent = input.agent?.trim();
   const agentID = explicitAgent || projectRoleAgent(project, projectRoot, input.role);
   const file = rolePromptFile(projectRoot, input.role);
-  const build = await getBuild(ctx);
-  const permissions = rolePermissions(build, input.permissions);
+  const permissions = rolePermissions(input.permissions);
 
   const existing = await getAgent(ctx, agentID);
   const existingManaged = existing?.description?.startsWith(MANAGED_AGENT_PREFIX) ?? false;
@@ -204,7 +162,8 @@ export async function ensureRoleAgent(
   const instructions =
     readRolePrompt(projectRoot, input.role) ??
     renderRoleInstructions(input.role, input.instructions);
-  const desiredModel = input.model ?? build?.model;
+  const system = assembleRoleSystem(projectRoot, input.role);
+  const desiredModel = input.model;
   const modelMatches =
     !desiredModel ||
     (existing?.model !== undefined &&
@@ -218,6 +177,8 @@ export async function ensureRoleAgent(
     existing.mode === "primary" &&
     existing.hidden === (input.hidden ?? false) &&
     (!color || existing.color === color) &&
+    existing.system === system &&
+    JSON.stringify(existing.permissions) === JSON.stringify(permissions) &&
     modelMatches;
 
   if (!unchanged) {
@@ -229,11 +190,8 @@ export async function ensureRoleAgent(
         agent.hidden = input.hidden ?? false;
         if (color) agent.color = color;
         if (input.model) agent.model = input.model as typeof agent.model;
-        else if (build?.model) agent.model = build.model as typeof agent.model;
-        if (build?.system) agent.system = build.system;
+        agent.system = system;
         agent.permissions = permissions as typeof agent.permissions;
-        if (build?.request) agent.request = build.request;
-        if (build?.steps !== undefined) agent.steps = build.steps;
       });
     });
   }

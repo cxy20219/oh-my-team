@@ -8,6 +8,11 @@ These notes record the assumptions verified before building the role-agent
 system. They are intentionally concrete; re-run the probes when upgrading
 OpenCode.
 
+> Historical note: the current design does not use `.opencode/agents` files and
+> does not inherit the build prompt. Worker agents use a full custom system
+> prompt under `.oh-my-team/agents/`. The probes below explain why the earlier
+> file-based approach worked, not the current layout.
+
 ## Probe setup
 
 A temporary git repository loaded a local probe plugin from
