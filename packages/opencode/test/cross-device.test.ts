@@ -47,6 +47,7 @@ function fakeCtx(
   const calls = {
     create: [] as CreateInput[],
     get: [] as string[],
+    agentGet: [] as string[],
     switchAgent: [] as Array<{ sessionID: string; agent: string }>,
     prompt: [] as unknown[],
   };
@@ -54,7 +55,8 @@ function fakeCtx(
   const ctx = {
     location: { project: { canonical: projectRoot, id: projectID } },
     agent: {
-      get: async () => {
+      get: async ({ agentID }: { agentID: string }) => {
+        calls.agentGet.push(agentID);
         throw new Error("agent not found");
       },
       transform: async (callback: (editor: any) => void) => {
@@ -289,6 +291,23 @@ describe("cross-device role bootstrap", () => {
 
     expect(calls.create).toHaveLength(2);
     expect((await readTeamState(project)).sessions).toHaveLength(2);
+  });
+
+  it("caches role session bootstrap until project or state bindings change (PERF-01)", async () => {
+    const { project } = await projectWithRoles(["backend", "frontend"]);
+    const { ctx, calls } = fakeCtx(project);
+
+    await ensureRoleSessions(ctx, project, "chief");
+    const afterFirst = calls.agentGet.length;
+    expect(afterFirst).toBeGreaterThan(0);
+
+    await ensureRoleSessions(ctx, project, "chief");
+    expect(calls.agentGet.length).toBe(afterFirst);
+
+    // A role/project change invalidates the cached bootstrap signature.
+    await upsertProjectRole(project, "docs", "文档维护");
+    await ensureRoleSessions(ctx, project, "chief");
+    expect(calls.agentGet.length).toBeGreaterThan(afterFirst);
   });
 
   it("writes project.json only when bootstrap role metadata changes (P2-3)", async () => {

@@ -29,9 +29,11 @@ import { readRolePrompt } from "./prompts.js";
 import {
   ensureProjectWorkspace,
   ensureAgentWorkspace,
+  invalidateProjectWorkspaceCache,
   mutateMemory,
   readEntries,
 } from "./memory-store.js";
+import { invalidateRoleSessionCache } from "./cross-device.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
@@ -234,6 +236,8 @@ export async function initializeProject(
   explicitAgentID?: string,
   sessionID?: string,
 ): Promise<string> {
+  invalidateProjectWorkspaceCache(root);
+  invalidateRoleSessionCache(root);
   if (isProjectInitialized(root)) {
     // Resolve first: an old project.json may need the Chief id migration, and
     // an explicit option may change the canonical id. project.json can exist
