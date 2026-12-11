@@ -113,7 +113,7 @@ describe("P1-2 verification: stale writers keep event updates", () => {
           },
         ],
       },
-      { sessionID: "ses_chief" },
+      { sessionID: "ses_chief", agent: "chief" },
     );
 
     await createStarted;

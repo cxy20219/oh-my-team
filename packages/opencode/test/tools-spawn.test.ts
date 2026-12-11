@@ -66,7 +66,7 @@ describe("team spawn role validation", () => {
             { role: "..", title: "evil", branch: "team/evil", prompt: "x" },
           ],
         },
-        { sessionID: "ses_chief" },
+        { sessionID: "ses_chief", agent: "chief" },
       ),
     ).rejects.toThrow(/worktree role/);
 

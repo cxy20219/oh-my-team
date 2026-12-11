@@ -289,6 +289,32 @@ const formSchema = {
   additionalProperties: false,
 } as const;
 
+const MANAGEMENT_TOOLS = [
+  "plan",
+  "spawn",
+  "send",
+  "mark",
+  "merge",
+  "cleanup",
+  "verify",
+  "permission",
+  "form",
+  "publish",
+  "migrate",
+] as const;
+
+function requireChief(
+  context: { agent?: string },
+  chiefAgentID: string,
+  tool: (typeof MANAGEMENT_TOOLS)[number],
+): void {
+  if (context.agent !== chiefAgentID) {
+    throw new Error(
+      `team.${tool} is only available to the Chief agent (${chiefAgentID})`,
+    );
+  }
+}
+
 function projectRoot(ctx: Ctx): string {
   return resolve(ctx.location.project.canonical);
 }
@@ -441,7 +467,10 @@ async function sync(
   return renderSessionState(saved);
 }
 
-export async function registerTools(ctx: Ctx): Promise<void> {
+export async function registerTools(
+  ctx: Ctx,
+  chiefAgentID = "chief",
+): Promise<void> {
   await ctx.tool.transform((editor) => {
     editor.namespace({
       name: "team",
@@ -454,7 +483,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         "Validate an oh-my-team plan before spawning sessions. Checks goal, acceptance, workstreams, agent mappings, boundaries and duplicate roles.",
       input: planSchema,
       options: { codemode: true },
-      execute: async (input) => {
+      execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "plan");
         const root = projectRoot(ctx);
         const { validatePlan } = await import("@oh-my-team/core");
         const errors = validatePlan(input);
@@ -487,6 +517,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: spawnSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "spawn");
         const root = projectRoot(ctx);
         const value = input as {
           base: string;
@@ -1012,6 +1043,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: verifySchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "verify");
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
         const value = input as {
@@ -1090,6 +1122,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: mergeSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "merge");
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
         const value = input as {
@@ -1212,6 +1245,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: cleanupSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "cleanup");
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
         const value = input as {
@@ -1313,7 +1347,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         "List or answer pending permission requests for team roles, so the Chief can decide without the user.",
       input: permissionSchema,
       options: { codemode: true },
-      execute: async (input) => {
+      execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "permission");
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
         const value = input as {
@@ -1360,7 +1395,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         "List, answer, or cancel pending forms for team roles, so the Chief can decide without the user.",
       input: formSchema,
       options: { codemode: true },
-      execute: async (input) => {
+      execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "form");
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
         const formsApi = (ctx.session as unknown as { form?: typeof ctx.session.form }).form;
@@ -1419,6 +1455,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: sendSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "send");
         const root = projectRoot(ctx);
         const value = input as {
           role: string;
@@ -1482,6 +1519,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: markSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "mark");
         const root = projectRoot(ctx);
         const value = input as {
           role: string;
@@ -1510,6 +1548,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: emptySchema,
       options: { codemode: true },
       execute: async (_input, context) => {
+        requireChief(context, chiefAgentID, "publish");
         const root = projectRoot(ctx);
         const markdown = await sync(ctx, root, false, context.sessionID);
         return { content: `published: ${sessionStateFile(root)}\n\n${markdown}` };
@@ -1550,6 +1589,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       input: migrateSchema,
       options: { codemode: true },
       execute: async (input, context) => {
+        requireChief(context, chiefAgentID, "migrate");
         const root = projectRoot(ctx);
         const value = input as { source?: string; force?: boolean };
         const candidates = [
