@@ -12,6 +12,7 @@ import {
   nowIso,
   readTeamState,
   renderSessionState,
+  renderSessionStateForInstruction,
   renderStateSummary,
   sessionStateFile,
   worktreePath,
@@ -49,11 +50,9 @@ import {
   runCommand,
 } from "./git.js";
 import {
-  cachedStateInstruction,
   loadOrCreateState,
-  rememberStateInstruction,
+  putStateInstructionIfChanged,
   saveAndPublish,
-  STATE_KEY,
   type Ctx,
 } from "./state-sync.js";
 
@@ -522,49 +521,6 @@ async function sync(
   return renderStateSummary(saved);
 }
 
-/**
- * Read the host's current value when the instruction list API is available;
- * otherwise fall back to the process-local cache. This keeps repeated full
- * status calls from re-putting an identical value and busting the prompt cache.
- */
-async function currentStateInstruction(
-  ctx: Ctx,
-  root: string,
-  sessionID: string,
-): Promise<string | undefined> {
-  const cached = cachedStateInstruction(root, sessionID);
-  const list = ctx.session.instructions.entry.list;
-  if (typeof list === "function") {
-    try {
-      const entries = await list({ sessionID });
-      const entry = entries.find((item) => item.key === STATE_KEY);
-      if (entry && typeof entry.value === "string") return entry.value;
-    } catch {
-      // The host may not expose list; the cache is still a safe hint.
-    }
-  }
-  return cached;
-}
-
-async function putStateInstructionIfChanged(
-  ctx: Ctx,
-  root: string,
-  sessionID: string,
-  value: string,
-): Promise<boolean> {
-  if ((await currentStateInstruction(ctx, root, sessionID)) === value) {
-    rememberStateInstruction(root, sessionID, value);
-    return false;
-  }
-  await ctx.session.instructions.entry.put({
-    sessionID,
-    key: STATE_KEY,
-    value,
-  });
-  rememberStateInstruction(root, sessionID, value);
-  return true;
-}
-
 export async function registerTools(
   ctx: Ctx,
   chiefAgentID = "chief",
@@ -955,7 +911,12 @@ export async function registerTools(
           };
         }
         const markdown = renderSessionState(state);
-        await putStateInstructionIfChanged(ctx, root, context.sessionID, markdown);
+        await putStateInstructionIfChanged(
+          ctx,
+          root,
+          context.sessionID,
+          renderSessionStateForInstruction(state, context.sessionID),
+        );
         return {
           content: clipText(
             `${lines.join("\n")}\n\n${markdown}`,

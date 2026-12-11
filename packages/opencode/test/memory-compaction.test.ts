@@ -11,6 +11,7 @@ import {
   CHIEF_MEMORY_COMPACTION_MAX_CHARS,
   MEMORY_COMPACTION_MAX_CHARS,
   injectMemory,
+  legacyMemoryCompactionKeys,
   maybeCompactMemory,
   memoryCompactionKeys,
   syncMemoryScope,
@@ -91,9 +92,21 @@ function addSimpleEntries(harness: Harness, role: TeamRole, teamChars: number, a
   harness.values.set(`oh-my-team.memory.0000000002.skills.${role.role}.snapshot`, "<skills />");
   harness.values.set("oh-my-team.memory.0000000003.team.delta", "t".repeat(teamChars));
   harness.values.set("oh-my-team.memory.0000000004.agent.test.delta", "a".repeat(agentChars));
+  const legacy = legacyMemoryCompactionKeys(role.role);
+  harness.values.set(legacy.team, "<legacy team snapshot />");
+  harness.values.set(legacy.agent, "<legacy agent snapshot />");
 }
 
 describe("memory instruction compaction", () => {
+  it("orders snapshot keys before future delta keys", () => {
+    const keys = memoryCompactionKeys("backend");
+    expect(keys.team).toBe("oh-my-team.memory.0000000000.team.snapshot");
+    expect(keys.agent).toBe("oh-my-team.memory.0000000000.agent.backend.snapshot");
+    expect(keys.team < "oh-my-team.memory.0000000003.team.delta").toBe(true);
+    expect(keys.agent < "oh-my-team.memory.0000000004.agent.test.delta").toBe(true);
+    expect(legacyMemoryCompactionKeys("backend").team > keys.team).toBe(true);
+  });
+
   it("compacts team and agent deltas to two snapshots and keeps state/skills", async () => {
     const project = await root();
     const role: TeamRole = { role: "backend", scope: { kind: "agent", role: "backend" } };
@@ -113,6 +126,11 @@ describe("memory instruction compaction", () => {
     expect(h.values.has(memoryCompactionKeys(role.role).agent)).toBe(true);
     expect(h.values.get(memoryCompactionKeys(role.role).team)).toContain("team durable fact");
     expect(h.values.get(memoryCompactionKeys(role.role).agent)).toContain("agent durable fact");
+    const legacy = legacyMemoryCompactionKeys(role.role);
+    expect(h.values.has(legacy.team)).toBe(false);
+    expect(h.values.has(legacy.agent)).toBe(false);
+    expect(h.removes).toContain(legacy.team);
+    expect(h.removes).toContain(legacy.agent);
     expect(h.removes).not.toContain(STATE_KEY);
     expect(h.removes.some((key) => key.includes(".skills."))).toBe(false);
     const snapshot = await readSnapshot(project, "ses_worker");

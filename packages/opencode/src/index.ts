@@ -5,7 +5,7 @@ import {
   nowIso,
   publishSessionState,
   readTeamState,
-  renderSessionStateFor,
+  renderSessionStateForInstruction,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
@@ -26,7 +26,7 @@ import {
   isProjectInitialized,
   type ProjectInfo,
 } from "./project-store.js";
-import { STATE_KEY, type Ctx } from "./state-sync.js";
+import { putStateInstructionIfChanged, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
@@ -490,11 +490,12 @@ async function handleEvent(
   // published file; review/blocked/done still refresh the instruction.
   // A chief-role session (legacy state) keeps every status write.
   if (updated.role === "chief" || updated.status !== "running") {
-    await ctx.session.instructions.entry.put({
+    await putStateInstructionIfChanged(
+      ctx,
+      root,
       sessionID,
-      key: STATE_KEY,
-      value: renderSessionStateFor(saved, sessionID),
-    });
+      renderSessionStateForInstruction(saved, sessionID),
+    );
   }
   if (!notify || !wake) return;
   try {

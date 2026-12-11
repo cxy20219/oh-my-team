@@ -2,7 +2,7 @@ import {
   createTeamState,
   publishSessionState,
   readTeamState,
-  renderSessionStateFor,
+  renderSessionStateForInstruction,
   type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
@@ -47,6 +47,47 @@ export function rememberStateInstruction(
     const oldest = stateValues.keys().next().value;
     if (oldest !== undefined) stateValues.delete(oldest);
   }
+}
+
+interface StateInstructionEntry {
+  key: string;
+  value: unknown;
+}
+
+/**
+ * Put STATE_KEY only when its stable value actually changed. The process-local
+ * cache is the fast path; when it is cold (for example after a plugin reload)
+ * we ask the host for the current entry before writing. Re-putting an identical
+ * value would make the host emit another state system message and invalidate
+ * the prompt-cache tail for no semantic change.
+ */
+export async function putStateInstructionIfChanged(
+  ctx: Ctx,
+  projectRoot: string,
+  sessionID: string,
+  value: string,
+): Promise<boolean> {
+  if (cachedStateInstruction(projectRoot, sessionID) === value) return false;
+  const list = ctx.session.instructions.entry.list;
+  if (typeof list === "function") {
+    try {
+      const entries = (await list({ sessionID })) as StateInstructionEntry[];
+      const current = entries.find((entry) => entry.key === STATE_KEY);
+      if (current && typeof current.value === "string") {
+        rememberStateInstruction(projectRoot, sessionID, current.value);
+        if (current.value === value) return false;
+      }
+    } catch {
+      // The host may not expose list; the process-local cache remains a hint.
+    }
+  }
+  await ctx.session.instructions.entry.put({
+    sessionID,
+    key: STATE_KEY,
+    value,
+  });
+  rememberStateInstruction(projectRoot, sessionID, value);
+  return true;
 }
 
 export async function loadOrCreateState(
@@ -126,14 +167,9 @@ export async function saveAndPublish(
     for (const sessionID of changedSessionIDs(before, saved)) ids.add(sessionID);
   }
   for (const sessionID of ids) {
-    const value = renderSessionStateFor(saved, sessionID);
+    const value = renderSessionStateForInstruction(saved, sessionID);
     try {
-      await ctx.session.instructions.entry.put({
-        sessionID,
-        key: STATE_KEY,
-        value,
-      });
-      rememberStateInstruction(projectRoot, sessionID, value);
+      await putStateInstructionIfChanged(ctx, projectRoot, sessionID, value);
     } catch (error) {
       log(projectRoot, "ERROR", "state injection failed", { sessionID }, error);
       console.error(`[oh-my-team] failed to inject state into ${sessionID}`, error);
