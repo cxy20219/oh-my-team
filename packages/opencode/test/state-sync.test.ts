@@ -37,14 +37,18 @@ function session(role: string, sessionID: string): TeamSession {
   };
 }
 
-function fakeCtx(injected: string[]): Ctx {
+function fakeCtx(
+  injected: string[],
+  values: Array<{ sessionID: string; key: string; value: string }> = [],
+): Ctx {
   return {
     session: {
       instructions: {
         entry: {
-          put: async ({ sessionID }: { sessionID: string }) => {
-            if (sessionID === "ses_gone") throw new Error("session not found");
-            injected.push(sessionID);
+          put: async (input: { sessionID: string; key: string; value: string }) => {
+            if (input.sessionID === "ses_gone") throw new Error("session not found");
+            injected.push(input.sessionID);
+            values.push(input);
           },
         },
       },
@@ -80,6 +84,42 @@ describe("state sync", () => {
 
     await expect(saveAndPublish(ctx, project, () => true)).resolves.toBeTruthy();
     expect(injected).toEqual(["ses_ok"]);
+  });
+
+  it("injects the full table for the Chief and a local view for workers", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push(
+      session("backend", "ses_backend"),
+      { ...session("frontend", "ses_frontend"), status: "review", current: "UI ready" },
+      { ...session("test", "ses_test"), status: "done", current: "old task" },
+    );
+    await writeTeamState(project, state);
+    const values: Array<{ sessionID: string; key: string; value: string }> = [];
+
+    await saveAndPublish(fakeCtx([], values), project, () => true, ["ses_chief"]);
+    const bySession = new Map(values.map((entry) => [entry.sessionID, entry.value]));
+
+    const chief = bySession.get("ses_chief");
+    expect(chief).toContain("| role | title | sessionID |");
+    expect(chief).toContain("| test | test |");
+    expect(chief).toContain("ses_backend");
+
+    const worker = bySession.get("ses_backend");
+    expect(worker).toContain("| backend | running |");
+    expect(worker).toContain("| frontend | review | UI ready |");
+    expect(worker).not.toContain("| test | done |");
+    expect(worker).not.toContain("sessionID");
+    expect(worker).not.toContain("worktree");
+    expect(worker).not.toContain("team-test-backend");
+
+    // The file on disk stays complete for humans and cross-device audit.
+    const published = await readFile(
+      join(project, ".oh-my-team", "SESSION_STATE.md"),
+      "utf8",
+    );
+    expect(published).toContain("| role | title | sessionID |");
+    expect(published).toContain("| test | test |");
   });
 
   it("applies tool writes to the latest state instead of a stale snapshot (P1-2)", async () => {

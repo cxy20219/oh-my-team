@@ -5,7 +5,7 @@ import {
   nowIso,
   publishSessionState,
   readTeamState,
-  renderSessionState,
+  renderSessionStateFor,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
@@ -486,7 +486,7 @@ async function handleEvent(
   await ctx.session.instructions.entry.put({
     sessionID,
     key: STATE_KEY,
-    value: renderSessionState(saved),
+    value: renderSessionStateFor(saved, sessionID),
   });
   if (!notify || !wake) return;
   const updated = saved.sessions.find((item) => item.sessionID === sessionID);

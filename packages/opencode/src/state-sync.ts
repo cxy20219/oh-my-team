@@ -2,7 +2,7 @@ import {
   createTeamState,
   publishSessionState,
   readTeamState,
-  renderSessionState,
+  renderSessionStateFor,
   type TeamState,
 } from "@oh-my-team/core";
 import { Plugin } from "@opencode/plugin";
@@ -51,7 +51,6 @@ export async function saveAndPublish(
   }
   if (!saved) return undefined;
   await publishSessionState(projectRoot, saved);
-  const markdown = renderSessionState(saved);
   const ids = new Set(
     sessionIDs.filter((id): id is string => Boolean(id)),
   );
@@ -63,7 +62,7 @@ export async function saveAndPublish(
       await ctx.session.instructions.entry.put({
         sessionID,
         key: STATE_KEY,
-        value: markdown,
+        value: renderSessionStateFor(saved, sessionID),
       });
     } catch (error) {
       log(projectRoot, "ERROR", "state injection failed", { sessionID }, error);

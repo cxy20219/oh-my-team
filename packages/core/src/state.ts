@@ -280,6 +280,60 @@ export function renderSessionState(state: TeamState): string {
   return lines.join("\n");
 }
 
+/**
+ * Worker view: own row plus every active (not done) role, with only the fields
+ * a worker needs to coordinate. The full table stays in SESSION_STATE.md and
+ * Chief injections.
+ */
+export function renderLocalSessionState(state: TeamState, role: string): string {
+  const rows = state.sessions.filter(
+    (session) => session.role === role || session.status !== "done",
+  );
+  const lines = [
+    "# Team State",
+    "",
+    "| role | status | current | blocker |",
+    "|---|---|---|---|",
+  ];
+  for (const session of rows) {
+    lines.push(
+      `| ${mdCell(session.role, 120)} | ${session.status} | ${mdCell(
+        session.current,
+        MARK_LIMITS.current,
+      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} |`,
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Pick the view for one target session. Sessions that are not tracked workers
+ * (Chief, external callers) keep the full table; workers get the local view.
+ */
+export function renderSessionStateFor(
+  state: TeamState,
+  sessionID: string | undefined,
+): string {
+  const session = sessionID
+    ? state.sessions.find((item) => item.sessionID === sessionID)
+    : undefined;
+  if (!session || session.role === "chief") return renderSessionState(state);
+  return renderLocalSessionState(state, session.role);
+}
+
+/** One-line state tally for tool results; never echoes the full table. */
+export function renderStateSummary(state: TeamState): string {
+  const counts = new Map<TeamStatus, number>();
+  for (const session of state.sessions) {
+    counts.set(session.status, (counts.get(session.status) ?? 0) + 1);
+  }
+  const tally = TEAM_STATUSES.filter((status) => (counts.get(status) ?? 0) > 0)
+    .map((status) => `${status}=${counts.get(status)}`)
+    .join(", ");
+  return `state: ${state.sessions.length} session(s)${tally ? ` (${tally})` : ""}`;
+}
+
 export async function publishSessionState(
   projectRoot: string,
   state: TeamState,
