@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -112,6 +112,71 @@ describe("memory store", () => {
     );
     await expect(readEntries(project, { kind: "team" })).rejects.toThrow("conflict markers");
   });
+
+  it("refuses to overwrite memory with a non-ENOENT read failure (P1-4)", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "team" as const };
+    const file = memoryPaths(project).team;
+    await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: "keep this fact" }], reason: "remember" }),
+      "chief",
+    );
+    const before = await readFile(file, "utf8");
+
+    // Parse/validation failures must abort the write instead of writing an
+    // empty base plus only the new entry.
+    await writeFile(
+      file,
+      `${before}\n<<<<<<< HEAD\n- ours\n=======\n- theirs\n>>>>>>> other\n`,
+      "utf8",
+    );
+    await expect(
+      mutateMemory(
+        project,
+        scope,
+        () => ({ ops: [{ op: "add", text: "new fact" }], reason: "remember" }),
+        "chief",
+      ),
+    ).rejects.toThrow("conflict markers");
+    expect(await readFile(file, "utf8")).toContain("keep this fact");
+    expect(await readFile(file, "utf8")).not.toContain("new fact");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps the old memory when the file cannot be read (P1-4)",
+    async () => {
+      const project = await root();
+      await ensureProjectWorkspace(project, "main");
+      const scope = { kind: "team" as const };
+      const file = memoryPaths(project).team;
+      await mutateMemory(
+        project,
+        scope,
+        () => ({ ops: [{ op: "add", text: "keep this fact" }], reason: "remember" }),
+        "chief",
+      );
+      const before = await readFile(file, "utf8");
+
+      await chmod(file, 0o000);
+      try {
+        await expect(
+          mutateMemory(
+            project,
+            scope,
+            () => ({ ops: [{ op: "add", text: "lost fact" }], reason: "remember" }),
+            "chief",
+          ),
+        ).rejects.toThrow();
+        await expect(readEntries(project, scope)).rejects.toThrow();
+      } finally {
+        await chmod(file, 0o600);
+      }
+      expect(await readFile(file, "utf8")).toBe(before);
+    },
+  );
 
   it("recovers an interrupted memory write", async () => {
     const project = await root();

@@ -3,7 +3,6 @@ import {
   assertProjectLocal,
   getRoleTemplate,
   nowIso,
-  writeTeamState,
   type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
@@ -11,6 +10,7 @@ import { ensureDeviceID, ensureProjectInfo, projectRoleAgent, type ProjectInfo }
 import { loadOrCreateState, type Ctx } from "./state-sync.js";
 import { ensureRoleAgent } from "./agents.js";
 import { log } from "./logger.js";
+import { updateTeamState } from "./state-queue.js";
 
 const BOOTSTRAP_EXCLUDED = new Set(["build", "plan", "general"]);
 const locks = new Map<string, Promise<void>>();
@@ -154,15 +154,11 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
   const deviceID = await ensureDeviceID(projectRoot);
   const state = await loadOrCreateState(projectRoot, project.base);
   const currentProjectID = ctx.location?.project?.id;
-  let changed = false;
-  if (state.base !== project.base) {
-    state.base = project.base;
-    changed = true;
-  }
-  if (resolve(state.projectRoot) !== projectRoot) {
-    state.projectRoot = projectRoot;
-    changed = true;
-  }
+  const createdEntries: TeamSession[] = [];
+  const patches = new Map<
+    string,
+    { title: string; agent: string; sessionID: string; directory?: string }
+  >();
 
   for (const [role, settings] of roles) {
     const title = roleTitle(role, settings.title);
@@ -173,14 +169,13 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
     });
     const agent = ensured.agentID;
     const bound = state.sessions.find((session) => session.role === role);
-    let sessionID = bound?.sessionID;
-    let info = sessionID
-      ? await validSession(ctx, projectRoot, currentProjectID, sessionID, agent)
+    const boundSessionID = bound?.sessionID;
+    const info = boundSessionID
+      ? await validSession(ctx, projectRoot, currentProjectID, boundSessionID, agent)
       : undefined;
 
     if (!info) {
       const replaced = bound?.sessionID;
-      sessionID = undefined;
       const created = await ctx.session.create({
         title,
         location: { directory: projectRoot },
@@ -201,22 +196,20 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
         directory: projectRoot,
         ...(replaced ? { replaced } : {}),
       });
-      upsertSession(
-        state,
-        binding({
-          role,
-          title,
-          agent,
-          project,
-          root: projectRoot,
-          sessionID: created.id,
-        }),
-      );
-      changed = true;
+      const entry = binding({
+        role,
+        title,
+        agent,
+        project,
+        root: projectRoot,
+        sessionID: created.id,
+      });
+      upsertSession(state, entry);
+      createdEntries.push(entry);
       continue;
     }
 
-    if (!bound) continue;
+    if (!bound || !boundSessionID) continue;
     let entryChanged = false;
     if (bound.title !== title) {
       bound.title = title;
@@ -226,8 +219,8 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
       bound.agent = agent;
       entryChanged = true;
     }
-    if (sessionID && bound.sessionID !== sessionID) {
-      bound.sessionID = sessionID;
+    if (bound.sessionID !== boundSessionID) {
+      bound.sessionID = boundSessionID;
       entryChanged = true;
     }
     if (info.location?.directory && bound.directory !== info.location.directory) {
@@ -236,11 +229,51 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
     }
     if (entryChanged) {
       bound.updatedAt = nowIso();
-      changed = true;
+      patches.set(role, {
+        title,
+        agent,
+        sessionID: boundSessionID,
+        ...(info.location?.directory ? { directory: info.location.directory } : {}),
+      });
     }
   }
 
-  if (changed) await writeTeamState(projectRoot, state);
+  if (createdEntries.length === 0 && patches.size === 0 && state.base === project.base && resolve(state.projectRoot) === projectRoot) {
+    return;
+  }
+  const saved = await updateTeamState(projectRoot, (latest) => {
+    let changed = false;
+    if (latest.base !== project.base) {
+      latest.base = project.base;
+      changed = true;
+    }
+    if (resolve(latest.projectRoot) !== projectRoot) {
+      latest.projectRoot = projectRoot;
+      changed = true;
+    }
+    for (const entry of createdEntries) {
+      const index = latest.sessions.findIndex((item) => item.role === entry.role);
+      if (index === -1) latest.sessions.push(entry);
+      else latest.sessions[index] = { ...latest.sessions[index], ...entry };
+      changed = true;
+    }
+    for (const [role, patch] of patches) {
+      const entry = latest.sessions.find((item) => item.role === role);
+      if (!entry) continue;
+      entry.title = patch.title;
+      entry.agent = patch.agent;
+      entry.sessionID = patch.sessionID;
+      if (patch.directory) entry.directory = patch.directory;
+      entry.updatedAt = nowIso();
+      changed = true;
+    }
+    return changed;
+  });
+  if (!saved) {
+    log(projectRoot, "ERROR", "role session bootstrap could not persist state", {
+      root: projectRoot,
+    });
+  }
 }
 
 /**

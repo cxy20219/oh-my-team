@@ -2,7 +2,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTeamState, type TeamSession } from "@oh-my-team/core";
+import {
+  createTeamState,
+  markSession,
+  readTeamState,
+  updateTeamState,
+  writeTeamState,
+  type TeamSession,
+} from "@oh-my-team/core";
 import { saveAndPublish } from "../src/state-sync.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -30,6 +37,21 @@ function session(role: string, sessionID: string): TeamSession {
   };
 }
 
+function fakeCtx(injected: string[]): Ctx {
+  return {
+    session: {
+      instructions: {
+        entry: {
+          put: async ({ sessionID }: { sessionID: string }) => {
+            if (sessionID === "ses_gone") throw new Error("session not found");
+            injected.push(sessionID);
+          },
+        },
+      },
+    },
+  } as unknown as Ctx;
+}
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
 });
@@ -39,21 +61,46 @@ describe("state sync", () => {
     const project = await root();
     const state = createTeamState(project, "main");
     state.sessions.push(session("backend", "ses_ok"), session("frontend", "ses_gone"));
+    await writeTeamState(project, state);
     const injected: string[] = [];
-    const ctx = {
-      session: {
-        instructions: {
-          entry: {
-            put: async ({ sessionID }: { sessionID: string }) => {
-              if (sessionID === "ses_gone") throw new Error("session not found");
-              injected.push(sessionID);
-            },
-          },
-        },
-      },
-    } as unknown as Ctx;
+    const ctx = fakeCtx(injected);
 
-    await expect(saveAndPublish(ctx, project, state)).resolves.toBeTruthy();
+    await expect(saveAndPublish(ctx, project, () => true)).resolves.toBeTruthy();
     expect(injected).toEqual(["ses_ok"]);
+  });
+
+  it("applies tool writes to the latest state instead of a stale snapshot (P1-2)", async () => {
+    const project = await root();
+    const ctx = fakeCtx([]);
+    const initial = createTeamState(project, "main");
+    initial.sessions.push(session("backend", "ses_backend"));
+    await writeTeamState(project, initial);
+
+    // The tool holds a snapshot where backend is still running.
+    const stale = await readTeamState(project);
+    expect(stale.sessions[0]?.status).toBe("running");
+
+    // The event path updates the same role to review in the meantime.
+    await updateTeamState(project, (state) => {
+      state.sessions[0]!.status = "review";
+      state.sessions[0]!.blocker = "review event";
+      return true;
+    });
+
+    // Tool write patches the latest state; it must not restore "running".
+    await saveAndPublish(ctx, project, (state) => {
+      state.sessions[0]!.current = "tool update";
+      return true;
+    });
+    let saved = await readTeamState(project);
+    expect(saved.sessions[0]?.status).toBe("review");
+    expect(saved.sessions[0]?.blocker).toBe("review event");
+    expect(saved.sessions[0]?.current).toBe("tool update");
+
+    // markSession keeps the same guarantee for the snapshot-taking callers.
+    await markSession(project, stale, "backend", { current: "marked from stale" });
+    saved = await readTeamState(project);
+    expect(saved.sessions[0]?.status).toBe("review");
+    expect(saved.sessions[0]?.current).toBe("marked from stale");
   });
 });

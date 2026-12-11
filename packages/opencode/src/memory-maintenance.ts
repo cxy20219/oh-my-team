@@ -20,6 +20,10 @@ import {
 } from "./memory-store.js";
 import type { Ctx } from "./state-sync.js";
 import type { TeamRole } from "./memory-hooks.js";
+import { log } from "./logger.js";
+
+export const MEMORY_MAINTENANCE_MAX_ATTEMPTS = 5;
+export const MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS = 2;
 
 export interface MaintenanceResult {
   changed: boolean;
@@ -183,7 +187,8 @@ export async function runMaintenance(
       entry.status === "running" &&
       Date.now() - Date.parse(entry.updatedAt) > 10 * 60_000
     ) {
-      entry.status = "pending";
+      entry.status =
+        entry.attempts + 1 >= MEMORY_MAINTENANCE_MAX_ATTEMPTS ? "failed" : "pending";
       entry.attempts += 1;
       entry.updatedAt = new Date().toISOString();
       entry.nextRunAt = new Date(Date.now() + backoff(entry.attempts)).toISOString();
@@ -277,27 +282,41 @@ export async function runMaintenance(
       message: `maintenance: ${item.reason} scope=${scopeKey(scope)} revision=${result.revision}`,
     };
   } catch (error) {
-    item.status = "pending";
     item.attempts += 1;
     item.updatedAt = new Date().toISOString();
     item.nextRunAt = new Date(Date.now() + backoff(item.attempts)).toISOString();
+    if (item.attempts >= MEMORY_MAINTENANCE_MAX_ATTEMPTS) {
+      item.status = "failed";
+      log(root, "ERROR", "memory maintenance stopped after repeated failures", {
+        scope: item.scope,
+        attempts: item.attempts,
+      }, error);
+    } else {
+      item.status = "pending";
+    }
     await writeQueue(root, queue);
-    // Fallback for hosts where the stateless generator is unavailable: let the
-    // owning session perform the maintenance with the memory_apply tool.
-    try {
-      const fallbackPrompt = [
-        maintenanceText.slice(0, 12_000),
-        `Use the memory apply tool with scope ${scope.kind === "team" ? "team" : "own"} to submit the ops.`,
-        "Do not do task work while handling this maintenance request.",
-      ].join("\n\n");
-      await ctx.session.prompt({
-        sessionID,
-        text: fallbackPrompt,
-        delivery: "queue",
-        metadata: { "oh-my-team": { maintenance: true, scope: scopeKey(scope) } },
-      });
-    } catch {
-      // The queue remains; the next idle retry will try again.
+    if (
+      item.status === "pending" &&
+      item.attempts <= MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS
+    ) {
+      // Fallback for hosts where the stateless generator is unavailable: let
+      // the owning session perform the maintenance with the memory_apply tool.
+      // Bounded: repeated failures must not prompt the session forever.
+      try {
+        const fallbackPrompt = [
+          maintenanceText.slice(0, 12_000),
+          `Use the memory apply tool with scope ${scope.kind === "team" ? "team" : "own"} to submit the ops.`,
+          "Do not do task work while handling this maintenance request.",
+        ].join("\n\n");
+        await ctx.session.prompt({
+          sessionID,
+          text: fallbackPrompt,
+          delivery: "queue",
+          metadata: { "oh-my-team": { maintenance: true, scope: scopeKey(scope) } },
+        });
+      } catch {
+        // The queue remains; the next due retry will try again.
+      }
     }
     return { changed: false, message: `maintenance failed: ${String(error)}` };
   }

@@ -117,38 +117,51 @@ export function findSession(
   return state.sessions.find((session) => session.role === role);
 }
 
+/**
+ * Patch one session inside the serialized state mutator.
+ *
+ * `_state` is retained for callers that still hold a snapshot, but it is never
+ * written back: the mutation is applied to the latest state read under the
+ * project lock, so concurrent event updates are preserved.
+ */
 export async function markSession(
   projectRoot: string,
-  state: TeamState,
+  _state: TeamState,
   role: string,
   patch: {
     status?: TeamStatus;
     current?: string;
     blocker?: string;
+    promptedAt?: string;
     sessionID?: string;
     directory?: string;
     branch?: string;
     agent?: string;
   },
 ): Promise<TeamState> {
-  const session = findSession(state, role);
-  if (!session) {
-    throw new Error(`no session with role ${role}`);
-  }
-  if (patch.status !== undefined) {
-    if (!TEAM_STATUSES.includes(patch.status)) {
-      throw new Error(`invalid status: ${patch.status}`);
+  const saved = await updateTeamState(projectRoot, (state) => {
+    const session = findSession(state, role);
+    if (!session) {
+      throw new Error(`no session with role ${role}`);
     }
-    session.status = patch.status;
-  }
-  if (patch.current !== undefined) session.current = patch.current;
-  if (patch.blocker !== undefined) session.blocker = patch.blocker;
-  if (patch.sessionID !== undefined) session.sessionID = patch.sessionID;
-  if (patch.directory !== undefined) session.directory = patch.directory;
-  if (patch.branch !== undefined) session.branch = patch.branch;
-  if (patch.agent !== undefined) session.agent = patch.agent;
-  session.updatedAt = nowIso();
-  return writeTeamState(projectRoot, state);
+    if (patch.status !== undefined) {
+      if (!TEAM_STATUSES.includes(patch.status)) {
+        throw new Error(`invalid status: ${patch.status}`);
+      }
+      session.status = patch.status;
+    }
+    if (patch.current !== undefined) session.current = patch.current;
+    if (patch.blocker !== undefined) session.blocker = patch.blocker;
+    if (patch.promptedAt !== undefined) session.promptedAt = patch.promptedAt;
+    if (patch.sessionID !== undefined) session.sessionID = patch.sessionID;
+    if (patch.directory !== undefined) session.directory = patch.directory;
+    if (patch.branch !== undefined) session.branch = patch.branch;
+    if (patch.agent !== undefined) session.agent = patch.agent;
+    session.updatedAt = nowIso();
+    return true;
+  });
+  if (!saved) throw new Error(`no team state at ${stateFile(projectRoot)}`);
+  return saved;
 }
 
 function mdCell(value: string): string {

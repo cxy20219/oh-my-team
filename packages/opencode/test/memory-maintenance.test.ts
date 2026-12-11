@@ -2,13 +2,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runMaintenance } from "../src/memory-maintenance.js";
+import {
+  MEMORY_MAINTENANCE_MAX_ATTEMPTS,
+  MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS,
+  runMaintenance,
+} from "../src/memory-maintenance.js";
 import {
   enqueue,
   ensureProjectWorkspace,
   readEntries,
   readQueue,
   readReviewed,
+  writeQueue,
 } from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
@@ -108,5 +113,72 @@ describe("memory maintenance", () => {
     expect(result.changed).toBe(false);
     expect(await readEntries(project, { kind: "agent", role: "backend" })).toHaveLength(1);
     void original;
+  });
+
+  it("keeps failure backoff and caps fallback prompts (P1-3)", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const owner = { role: "backend", scope };
+    await enqueue(project, scope, "review", 50);
+
+    let generateCalls = 0;
+    const prompts: unknown[] = [];
+    const ctx = {
+      session: {
+        context: async () => [
+          { id: "msg_1", type: "user", text: "The API uses v2." },
+          { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
+        ],
+        get: async () => ({ model: undefined }),
+        generate: async () => {
+          generateCalls += 1;
+          throw new Error("provider down");
+        },
+        prompt: async (input: unknown) => {
+          prompts.push(input);
+        },
+      },
+    } as unknown as Ctx;
+
+    const first = await runMaintenance(ctx, project, owner, "ses_backend");
+    expect(first.changed).toBe(false);
+    expect(generateCalls).toBe(1);
+    const afterFirst = (await readQueue(project))[0]!;
+    expect(afterFirst.status).toBe("pending");
+    expect(Date.parse(afterFirst.nextRunAt)).toBeGreaterThan(Date.now());
+    const backoffAt = afterFirst.nextRunAt;
+
+    // The idle hook enqueues again on every idle. That must not reset the
+    // backoff or trigger a second immediate generation.
+    await enqueue(project, scope, "review", 50);
+    expect((await readQueue(project))[0]?.nextRunAt).toBe(backoffAt);
+    await runMaintenance(ctx, project, owner, "ses_backend");
+    expect(generateCalls).toBe(1);
+
+    // Force the item due repeatedly to exercise the failure cap.
+    while (true) {
+      const item = (await readQueue(project))[0];
+      if (!item || item.status === "failed") break;
+      await writeQueue(project, [
+        { ...item, nextRunAt: new Date(0).toISOString() },
+      ]);
+      await runMaintenance(ctx, project, owner, "ses_backend");
+    }
+    const failed = (await readQueue(project))[0]!;
+    expect(failed.status).toBe("failed");
+    expect(failed.attempts).toBeGreaterThanOrEqual(MEMORY_MAINTENANCE_MAX_ATTEMPTS);
+    expect(generateCalls).toBe(MEMORY_MAINTENANCE_MAX_ATTEMPTS);
+    expect(prompts.length).toBeLessThanOrEqual(
+      MEMORY_MAINTENANCE_MAX_FALLBACK_PROMPTS,
+    );
+
+    // An explicit tidy revives the stopped item for a user-requested retry.
+    const revived = await enqueue(project, scope, "tidy", 30, {
+      resetNextRunAt: true,
+    });
+    expect(revived.status).toBe("pending");
+    expect(revived.attempts).toBe(0);
+    expect(Date.parse(revived.nextRunAt)).toBeLessThanOrEqual(Date.now());
   });
 });
