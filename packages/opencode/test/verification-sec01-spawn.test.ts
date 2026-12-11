@@ -48,7 +48,7 @@ describe("SEC-01 verification: team_spawn role traversal", () => {
               },
             ],
           },
-          { sessionID: "ses_chief" },
+          { sessionID: "ses_chief", agent: "chief" },
         ),
       ).rejects.toThrow(/worktree role/);
 
@@ -74,7 +74,7 @@ describe("SEC-01 verification: team_spawn role traversal", () => {
           },
         ],
       },
-      { sessionID: "ses_chief" },
+      { sessionID: "ses_chief", agent: "chief" },
     );
     expect(result.content).toContain("backend ->");
     expect(result.metadata.errors).toEqual([]);

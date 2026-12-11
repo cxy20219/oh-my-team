@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -87,6 +88,23 @@ describe("team state", () => {
   it("rejects paths outside the project root", () => {
     expect(() => assertProjectLocal("/repo", "/tmp/outside")).toThrow();
     expect(() => assertProjectLocal("/repo", "/repo/.oh-my-team/state.json")).not.toThrow();
+  });
+
+  it("rejects a symlinked .oh-my-team that points outside the project (SEC-05)", async () => {
+    const root = await tempRoot();
+    const outside = await tempRoot();
+    await symlink(outside, join(root, ".oh-my-team"), "dir");
+
+    await expect(
+      writeTeamState(root, createTeamState(root, "master")),
+    ).rejects.toThrow(/symbolic link|escapes project root/);
+    expect(existsSync(join(outside, "state.json"))).toBe(false);
+  });
+
+  it("allows creating missing paths under a real project directory (SEC-05)", async () => {
+    const root = await tempRoot();
+    await mkdir(join(root, "nested"), { recursive: true });
+    expect(() => assertProjectLocal(root, join(root, "nested/new/file.txt"))).not.toThrow();
   });
 
   it("survives concurrent state and markdown writes", async () => {

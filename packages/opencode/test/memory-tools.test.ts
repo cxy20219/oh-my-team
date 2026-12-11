@@ -37,7 +37,7 @@ function fakeCtx(root: string, tools: Map<string, any>): Ctx {
 }
 
 describe("memory tools", () => {
-  it("lets an agent write own and team memory", async () => {
+  it("lets workers write own memory but only the Chief write team memory", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const state = createTeamState(project, "main");
@@ -62,12 +62,51 @@ describe("memory tools", () => {
       { text: "use pnpm", scope: "own" },
       { sessionID: "ses_backend", agent: "team-test-backend" },
     );
+    await expect(
+      remember.execute(
+        { text: "team rule", scope: "team" },
+        { sessionID: "ses_backend", agent: "team-test-backend" },
+      ),
+    ).rejects.toThrow(/team memory is maintained by the Chief/);
     await remember.execute(
       { text: "team rule", scope: "team" },
-      { sessionID: "ses_backend", agent: "team-test-backend" },
+      { sessionID: "ses_chief", agent: "chief" },
     );
     expect((await readEntries(project, { kind: "agent", role: "backend" }))[0]?.text).toBe("use pnpm");
     expect((await readEntries(project, { kind: "team" }))[0]?.text).toBe("team rule");
+  });
+
+  it("blocks every team-scope write tool for workers", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const state = createTeamState(project, "main");
+    state.sessions.push({
+      role: "backend",
+      title: "后端开发",
+      agent: "team-test-backend",
+      sessionID: "ses_backend",
+      branch: "team/backend",
+      directory: project,
+      status: "running",
+      current: "",
+      blocker: "",
+      updatedAt: new Date().toISOString(),
+    });
+    await writeTeamState(project, state);
+    const tools = new Map<string, any>();
+    await registerMemoryTools(fakeCtx(project, tools), "chief");
+    const worker = { sessionID: "ses_backend", agent: "team-test-backend" };
+
+    for (const [name, input] of [
+      ["forget", { id: "missing", scope: "team" }],
+      ["apply", { scope: "team", ops: [] }],
+      ["undo", { scope: "team" }],
+      ["tidy", { scope: "team" }],
+    ] as const) {
+      await expect(tools.get(name).execute(input, worker)).rejects.toThrow(
+        /team memory is maintained by the Chief/,
+      );
+    }
   });
 
   it("does not expose memory tools to an unknown session", async () => {

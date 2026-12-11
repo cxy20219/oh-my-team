@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getRoleTemplate, renderRoleBody } from "@oh-my-team/core";
+import {
+  assertProjectLocal,
+  getRoleTemplate,
+  renderRoleBody,
+} from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 
 const BASE_PROMPT = `# 团队 Worker 基础提示词
@@ -45,7 +49,9 @@ export function rolePromptDir(root: string, role: string): string {
 }
 
 export function rolePromptFile(root: string, role: string): string {
-  return join(rolePromptDir(root, role), "prompt.md");
+  const file = join(rolePromptDir(root, role), "prompt.md");
+  assertProjectLocal(root, file);
+  return file;
 }
 
 export function roleBaseFile(root: string): string {

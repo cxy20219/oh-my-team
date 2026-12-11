@@ -208,7 +208,7 @@ async function installRuntime(
     }
   };
 
-  await run("tool registration", () => registerTools(ctx));
+  await run("tool registration", () => registerTools(ctx, agentID));
   await run("memory tool registration", () => registerMemoryTools(ctx, agentID));
   await run("memory hook registration", () => registerMemoryHooks(ctx, agentID));
   await run("chief registration", () => registerChief(ctx, root, agentID));

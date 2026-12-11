@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   TEAM_STATUSES,
   type TeamSession,
@@ -30,14 +31,63 @@ export function worktreesDir(projectRoot: string): string {
   return join(teamRoot(projectRoot), "worktrees");
 }
 
+function isOutside(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+/**
+ * Check both the lexical path and the real filesystem path. The nearest
+ * existing ancestor is resolved with realpath so a symlinked .oh-my-team or
+ * agents/<role> cannot redirect writes outside the project; an existing leaf
+ * that is itself a symlink is rejected outright. Missing paths are allowed
+ * once their nearest existing parent has been validated.
+ */
 export function assertProjectLocal(projectRoot: string, target: string): void {
   const root = resolve(projectRoot);
   const candidate = resolve(isAbsolute(target) ? target : join(root, target));
-  const rel = relative(root, candidate);
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+  if (isOutside(relative(root, candidate))) {
+    throw new Error(`path escapes project root ${root}: ${target}`);
+  }
+  if (candidate === root) return;
+
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    // No existing root to resolve (e.g. a pure lexical unit test); the lexical
+    // containment check above is the only available baseline.
     return;
   }
-  throw new Error(`path escapes project root ${root}: ${target}`);
+
+  let existing = candidate;
+  let leaf = true;
+  while (true) {
+    let info: ReturnType<typeof lstatSync>;
+    try {
+      info = lstatSync(existing);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      const parent = dirname(existing);
+      if (parent === existing) throw error;
+      existing = parent;
+      leaf = false;
+      continue;
+    }
+    if (leaf && info.isSymbolicLink()) {
+      throw new Error(`path is a symbolic link: ${target}`);
+    }
+    break;
+  }
+
+  let realExisting: string;
+  try {
+    realExisting = realpathSync(existing);
+  } catch {
+    throw new Error(`cannot resolve path for containment check: ${target}`);
+  }
+  if (isOutside(relative(realRoot, realExisting))) {
+    throw new Error(`path escapes project root ${realRoot}: ${target}`);
+  }
 }
 
 export function createTeamState(projectRoot: string, base: string): TeamState {

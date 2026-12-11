@@ -67,6 +67,21 @@ function targetScope(
   return value === "team" ? { kind: "team" } : role.scope;
 }
 
+/**
+ * Team memory is injected into every team session, so only the Chief may
+ * modify it. Workers keep write access to their own agent memory.
+ */
+function assertCanWriteScope(
+  role: TeamRole,
+  value: "own" | "team" | undefined,
+): void {
+  if (value === "team" && role.role !== "chief") {
+    throw new Error(
+      "team memory is maintained by the Chief; workers can only write their own memory",
+    );
+  }
+}
+
 function usageLine(entries: MemoryEntry[], scope: MemoryScope): string {
   const usage = memoryUsage(entries, memoryLimit(scope));
   return `${scopeKey(scope)}: ${usage.used}/${usage.limit} (${usage.remaining} left)`;
@@ -132,6 +147,7 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { text: string; scope?: "own" | "team"; pinned?: boolean };
+        assertCanWriteScope(role, value.scope);
         if (!value.text?.trim()) throw new Error("text is required");
         const scope = targetScope(role, value.scope);
         const result = await mutateMemory(
@@ -173,6 +189,7 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { id: string; scope?: "own" | "team" };
+        assertCanWriteScope(role, value.scope);
         const scope = targetScope(role, value.scope);
         const before = await readEntries(root, scope);
         if (!before.some((entry) => entry.id === value.id)) {
@@ -244,6 +261,7 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { scope?: "own" | "team"; ops: MemoryOp[] };
+        assertCanWriteScope(role, value.scope);
         const scope = targetScope(role, value.scope);
         const ops = parseOps({ ops: value.ops });
         const result = await mutateMemory(
@@ -278,6 +296,7 @@ export async function registerMemoryTools(
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { scope?: "own" | "team"; batch?: string };
+        assertCanWriteScope(role, value.scope);
         const scope = targetScope(role, value.scope);
         const result = await undoTidy(root, scope, value.batch);
         await syncMemoryScope(ctx, root, role, scope, context.sessionID);
@@ -301,7 +320,9 @@ export async function registerMemoryTools(
         const state = await readTeamState(root).catch(() => undefined);
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
-        const scope = targetScope(role, (input as { scope?: "own" | "team" }).scope);
+        const requested = (input as { scope?: "own" | "team" }).scope;
+        assertCanWriteScope(role, requested);
+        const scope = targetScope(role, requested);
         const item = await enqueue(
           root,
           scope,

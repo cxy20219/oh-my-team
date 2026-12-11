@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ import {
   writeTeamState,
   type TeamSession,
 } from "@oh-my-team/core";
-import { saveAndPublish } from "../src/state-sync.js";
+import { loadOrCreateState, saveAndPublish } from "../src/state-sync.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -57,6 +57,19 @@ afterEach(async () => {
 });
 
 describe("state sync", () => {
+  it("creates state only when it is missing and rejects corrupt JSON (P2-1)", async () => {
+    const project = await root();
+    const created = await loadOrCreateState(project, "main");
+    expect(created.base).toBe("main");
+    expect(created.sessions).toEqual([]);
+
+    const file = join(project, ".oh-my-team", "state.json");
+    await mkdir(join(project, ".oh-my-team"), { recursive: true });
+    await writeFile(file, '{"version":1,"sessions":[', "utf8");
+    await expect(loadOrCreateState(project, "main")).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe('{"version":1,"sessions":[');
+  });
+
   it("does not fail when one session no longer exists", async () => {
     const project = await root();
     const state = createTeamState(project, "main");

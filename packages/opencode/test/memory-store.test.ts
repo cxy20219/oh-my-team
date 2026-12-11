@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -175,6 +176,23 @@ describe("memory store", () => {
         await chmod(file, 0o600);
       }
       expect(await readFile(file, "utf8")).toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects agent writes through a symlinked role directory (SEC-05)",
+    async () => {
+      const project = await root();
+      const outside = await root();
+      await ensureProjectWorkspace(project, "main");
+      const agents = join(project, ".oh-my-team", "agents");
+      await mkdir(agents, { recursive: true });
+      await symlink(outside, join(agents, "backend"), "dir");
+
+      await expect(ensureAgentWorkspace(project, "backend")).rejects.toThrow(
+        /symbolic link|escapes project root/,
+      );
+      expect(existsSync(join(outside, "memory.md"))).toBe(false);
     },
   );
 

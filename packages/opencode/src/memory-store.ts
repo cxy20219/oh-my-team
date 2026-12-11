@@ -272,11 +272,16 @@ export async function ensureProjectWorkspace(
   const projectRoot = resolve(root);
   return lock(ensureLocks, projectRoot, async () => {
     const paths = memoryPaths(projectRoot);
+    checkRoot(projectRoot, paths.root);
+    checkRoot(projectRoot, join(paths.root, "memory"));
+    checkRoot(projectRoot, paths.meta);
+    checkRoot(projectRoot, paths.archive);
     const created = !existsSync(paths.root);
     await mkdir(join(paths.root, "memory", "meta", "snapshots"), { recursive: true });
     await mkdir(paths.archive, { recursive: true });
     await mkdir(join(paths.meta, "tidy"), { recursive: true });
     for (const file of [paths.team, paths.journal, paths.queue, paths.reviewed, paths.revisions, paths.tidy]) {
+      checkRoot(projectRoot, file);
       if (!existsSync(file)) {
         await writeFile(
           file,
@@ -292,14 +297,18 @@ export async function ensureProjectWorkspace(
       }
     }
     await ensureAgentWorkspace(projectRoot, "chief");
+    let state;
     try {
-      const state = await readTeamState(projectRoot).catch(() => undefined);
-      if (!state) {
-        const branch = await currentBranch(projectRoot).catch(() => "main");
-        await writeTeamState(projectRoot, createTeamState(projectRoot, branch));
+      state = await readTeamState(projectRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        log(projectRoot, "ERROR", "team state read failed", undefined, error);
+        throw error;
       }
-    } catch {
-      // A project without git still gets its memory workspace.
+    }
+    if (!state) {
+      const branch = await currentBranch(projectRoot).catch(() => "main");
+      await writeTeamState(projectRoot, createTeamState(projectRoot, branch));
     }
     await ensureProjectInfo(projectRoot, base);
     try {
@@ -326,13 +335,16 @@ export async function ensureAgentWorkspace(
       [roleBaseFile(projectRoot), defaultBasePrompt()],
       [teamRulesFile(projectRoot), defaultTeamRules()],
     ] as const) {
+      checkRoot(projectRoot, file);
       if (!existsSync(file)) await writeFile(file, content, "utf8");
     }
     const memory = join(dir, "memory.md");
+    checkRoot(projectRoot, memory);
     if (!existsSync(memory)) {
       await writeFile(memory, `# Agent Memory: ${role}\n`, "utf8");
     }
     const skills = join(dir, "skills.json");
+    checkRoot(projectRoot, skills);
     if (!existsSync(skills)) {
       await writeFile(skills, `${JSON.stringify({ skills: [] }, null, 2)}\n`, "utf8");
     }

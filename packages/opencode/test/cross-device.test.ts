@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -289,6 +289,25 @@ describe("cross-device role bootstrap", () => {
 
     expect(calls.create).toHaveLength(2);
     expect((await readTeamState(project)).sessions).toHaveLength(2);
+  });
+
+  it("does not replace a corrupt state during bootstrap (P2-1)", async () => {
+    const { project } = await projectWithRoles(["backend"]);
+    const state = await readTeamState(project);
+    const saved = session("backend", "ses_old_binding", resolve(project));
+    state.sessions.push(saved);
+    await writeTeamState(project, state);
+
+    const file = join(project, ".oh-my-team", "state.json");
+    const corrupt = '{"version":1,"sessions":[{"sessionID":"ses_old_binding"}';
+    await writeFile(file, corrupt, "utf8");
+
+    const { ctx, calls } = fakeCtx(project);
+    await expect(ensureRoleSessions(ctx, project, "chief")).rejects.toThrow();
+    expect(calls.create).toHaveLength(0);
+    const raw = await readFile(file, "utf8");
+    expect(raw).toBe(corrupt);
+    expect(raw).toContain("ses_old_binding");
   });
 
   it("does not overwrite event updates while bootstrapping (P1-2)", async () => {

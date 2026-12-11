@@ -20,7 +20,11 @@ export async function loadOrCreateState(
 ): Promise<TeamState> {
   try {
     return await readTeamState(projectRoot);
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      log(projectRoot, "ERROR", "team state read failed", undefined, error);
+      throw error;
+    }
     return createTeamState(projectRoot, base);
   }
 }
