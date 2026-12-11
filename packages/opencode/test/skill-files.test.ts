@@ -48,6 +48,20 @@ describe("skill file validation", () => {
     expect(result.error).toContain("referenced");
   });
 
+  it("shares the validator's common secret patterns", () => {
+    for (const content of [
+      "AWS_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE",
+      "password: hunter2",
+      "api_key=abc123",
+    ]) {
+      const result = validateSkillFiles(
+        [file("references/secret.md", content)],
+        "references/secret.md",
+      );
+      expect(result.error, content).toContain("unsafe");
+    }
+  });
+
   it("rejects oversized, empty scripts, duplicate and unsafe files", () => {
     expect(
       validateSkillFiles(

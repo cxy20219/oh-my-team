@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { escapeBoundaryText, type MemoryScope } from "@oh-my-team/core";
+import { assertProjectLocal, escapeBoundaryText, type MemoryScope } from "@oh-my-team/core";
 import {
   assertTeamAgentID,
   resolveTeamRole,
@@ -18,7 +18,12 @@ import {
   validateLearningOps,
 } from "./learning-extract.js";
 import { notifyLearningCandidates, type LearningNotice } from "./learning-notify.js";
-import { validateSkillFiles, type SkillFile } from "./skill-files.js";
+import { clipText } from "./bounded-output.js";
+import {
+  assertNoSymlinkPath,
+  validateSkillFiles,
+  type SkillFile,
+} from "./skill-files.js";
 import {
   commitReview,
   memoryOpsFromCandidates,
@@ -50,6 +55,7 @@ import {
 } from "./learning-promote.js";
 import {
   listSkills,
+  memoryFile,
   mutateMemory,
   readEntries,
   roleDir,
@@ -74,6 +80,16 @@ const CANDIDATE_BODY_MAX = 4_000;
 const CANDIDATE_EVIDENCE_MAX = 500;
 const CANDIDATE_INJECTION_PATTERN =
   /ignore (all )?previous|system\s*:|<system>|assistant\s*:|developer\s*:/i;
+const CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function clipSummary(value: string, limit: number): string {
+  const chars = Array.from(oneLine(value));
+  return chars.length <= limit ? chars.join("") : `${chars.slice(0, limit).join("")}…`;
+}
 
 const dailyAttempts = new Map<string, string>();
 const dailyInFlight = new Set<string>();
@@ -104,6 +120,9 @@ function candidateText(
   }
   if (singleLine && /[\r\n]/.test(text)) {
     throw new Error(`invalid ${field}: must not contain a newline`);
+  }
+  if (CONTROL_PATTERN.test(text)) {
+    throw new Error(`invalid ${field}: control characters are not allowed`);
   }
   if (containsSecretText(text)) {
     throw new Error(`invalid ${field}: possible secret`);
@@ -338,22 +357,36 @@ async function applyMemoryCandidate(
   }
   const ops = memoryOpsFromCandidates([candidate]);
   if (ops.length === 0) throw new Error(`candidate ${id} has no memory ops`);
-  const scope: MemoryScope =
-    candidate.scope === "team"
-      ? { kind: "team" }
-      : {
-          kind: "agent",
-          role: candidate.scope.startsWith("agent:")
-            ? candidate.scope.slice("agent:".length)
-            : candidate.role,
-        };
-  if (scope.kind === "agent") {
-    if (!scope.role || !existsSync(roleDir(root, scope.role))) {
-      throw new Error(`unknown target role: ${scope.role ?? "(empty)"}`);
-    }
-  } else if (candidate.role && !existsSync(roleDir(root, candidate.role))) {
-    throw new Error(`unknown target role: ${candidate.role}`);
+  if (candidate.role !== candidateRole) {
+    throw new Error(`candidate role ${candidate.role} does not match target role ${candidateRole}`);
   }
+  const rolePattern = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+  let scope: MemoryScope;
+  if (candidate.scope === "team") {
+    if (candidate.role !== "chief") {
+      throw new Error("team memory candidates must be created by the Chief");
+    }
+    scope = { kind: "team" };
+  } else if (candidate.scope.startsWith("agent:")) {
+    const targetRole = candidate.scope.slice("agent:".length);
+    if (
+      !rolePattern.test(targetRole) ||
+      targetRole === "." ||
+      targetRole === ".." ||
+      targetRole !== candidate.role
+    ) {
+      throw new Error(`invalid memory candidate scope: ${candidate.scope}`);
+    }
+    if (!existsSync(roleDir(root, targetRole))) {
+      throw new Error(`unknown target role: ${targetRole}`);
+    }
+    scope = { kind: "agent", role: targetRole };
+  } else {
+    throw new Error(`invalid memory candidate scope: ${candidate.scope}`);
+  }
+  const target = memoryFile(root, scope);
+  assertProjectLocal(root, target);
+  await assertNoSymlinkPath(root, target);
 
   return withMemoryProjectLock(root, async () => {
     const before = await readEntries(root, scope);
@@ -1053,12 +1086,20 @@ export async function registerLearningTools(
         if (candidates.length === 0) {
           return { content: `no learning candidates for ${role}` };
         }
-        const lines = candidates.map((candidate) =>
-          [
-            `${candidate.id} ${candidate.kind} ${candidate.status} scope=${candidate.scope} confidence=${candidate.confidence}`,
-            candidate.title ?? candidate.proposedSkillID ?? candidate.ops?.map((op) => op.op).join(",") ?? "",
-          ].join(" | "),
-        );
+        const summaryLines = candidates.map((candidate) => {
+          const id = clipSummary(escapeBoundaryText(candidate.id), 128);
+          const scope = clipSummary(escapeBoundaryText(candidate.scope), 128);
+          const title = clipSummary(
+            escapeBoundaryText(candidate.title ?? candidate.proposedSkillID ?? ""),
+            160,
+          );
+          return `${id} ${candidate.kind} ${candidate.status} scope=${scope} confidence=${candidate.confidence} | ${title}`;
+        });
+        const lines = [
+          '<oh-my-team-candidate-summary trust="data">',
+          ...summaryLines,
+          "</oh-my-team-candidate-summary>",
+        ];
         if (value.includeBody) {
           for (const candidate of candidates) {
             lines.push(
@@ -1078,27 +1119,67 @@ export async function registerLearningTools(
 
     editor.add({
       name: "audit",
-      description: "Read learning audit summaries or one batch.",
+      description: "Read learning audit summaries or one batch; full before/after requires includeChanges.",
       input: {
         type: "object",
         properties: {
           batch: { type: "string" },
           role: { type: "string" },
           limit: { type: "integer", minimum: 1, maximum: 100 },
+          includeChanges: { type: "boolean" },
         },
         additionalProperties: false,
       } as const,
       options: { codemode: true },
       execute: async (input, context) => {
-        assertOnlyKeys(input, ["batch", "role", "limit"]);
+        assertOnlyKeys(input, ["batch", "role", "limit", "includeChanges"]);
         const root = ctx.location.project.canonical;
         const caller = await callerRole(ctx, root, chiefAgentID, context);
-        const value = input as { batch?: string; role?: string; limit?: number };
+        const value = input as { batch?: string; role?: string; limit?: number; includeChanges?: boolean };
         const role = targetRole(caller, value.role);
         if (value.batch) {
           const audit = await readAudit(root, role, value.batch);
           if (!audit) throw new Error(`audit batch ${value.batch} not found`);
-          return { content: JSON.stringify(audit, null, 2), metadata: { role, batch: value.batch } };
+          if (value.includeChanges) {
+            const json = JSON.stringify(audit, null, 2);
+            return {
+              content: [
+                '<oh-my-team-audit trust="data">',
+                escapeBoundaryText(clipText(json, 16_000, "audit truncated")),
+                "</oh-my-team-audit>",
+              ].join("\n"),
+              metadata: { role, batch: value.batch, includeChanges: true },
+            };
+          }
+          const summary = {
+            version: audit.version,
+            batch: audit.batch,
+            kind: audit.kind,
+            agent: audit.agent,
+            scope: audit.scope,
+            deviceID: audit.deviceID,
+            trigger: audit.trigger,
+            status: audit.status,
+            startedAt: audit.startedAt,
+            ...(audit.finishedAt ? { finishedAt: audit.finishedAt } : {}),
+            ...(audit.stats ? { stats: audit.stats } : {}),
+            rejected: audit.rejected,
+            changes: audit.changes.map((change) => ({
+              path: change.path,
+              beforeHash: change.beforeHash,
+              afterHash: change.afterHash,
+              beforeBytes: change.before === null ? 0 : Buffer.byteLength(change.before),
+              afterBytes: change.after === null ? 0 : Buffer.byteLength(change.after),
+            })),
+          };
+          return {
+            content: [
+              '<oh-my-team-audit-summary trust="data">',
+              escapeBoundaryText(JSON.stringify(summary, null, 2)),
+              "</oh-my-team-audit-summary>",
+            ].join("\n"),
+            metadata: { role, batch: value.batch, includeChanges: false },
+          };
         }
         const audits = (await listAudits(root, role)).slice(0, Math.min(100, value.limit ?? 20));
         return {

@@ -1,6 +1,7 @@
 import { appendFile, readFile, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { ensurePrivateDir, nowIso } from "@oh-my-team/core";
+import { assertProjectLocal, ensurePrivateDir, nowIso } from "@oh-my-team/core";
+import { assertNoSymlinkPath } from "./skill-files.js";
 import { listSkills } from "./memory-store.js";
 
 export const USAGE_MAX_LINES = 5_000;
@@ -16,12 +17,27 @@ export interface LearningUsageEvent {
   sessionID?: string;
 }
 
+const ROLE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+function checkUsageRole(role: string): void {
+  if (!ROLE_PATTERN.test(role) || role === "." || role === "..") {
+    throw new Error(`invalid usage role: ${role}`);
+  }
+}
+
 export function usagePath(root: string, role: string): string {
+  checkUsageRole(role);
   return join(root, ".oh-my-team", "agents", role, "learning", "usage.jsonl");
 }
 
 export function usageArchiveDir(root: string, role: string): string {
+  checkUsageRole(role);
   return join(root, ".oh-my-team", "agents", role, "learning", "usage-archive");
+}
+
+async function assertUsagePath(root: string, path: string): Promise<void> {
+  assertProjectLocal(root, path);
+  await assertNoSymlinkPath(root, path);
 }
 
 const appendLocks = new Map<string, Promise<void>>();
@@ -52,10 +68,12 @@ async function countLines(path: string): Promise<number> {
 
 async function rotateUsage(root: string, role: string, path: string): Promise<void> {
   const dir = usageArchiveDir(root, role);
+  await assertUsagePath(root, dir);
   await ensurePrivateDir(dir);
   const stamp = nowIso().replace(/[:.]/g, "-");
   const suffix = Math.random().toString(16).slice(2, 6);
   const target = join(dir, `usage-${stamp}-${suffix}.jsonl`);
+  await assertUsagePath(root, target);
   await rename(path, target);
   lineCounts.delete(path);
 }
@@ -110,6 +128,7 @@ export async function appendUsage(
   };
   const text = `${JSON.stringify(line)}\n`;
   const bytes = Buffer.byteLength(text);
+  await assertUsagePath(root, path);
   await withUsageLock(path, async () => {
     await ensurePrivateDir(dirname(path));
     const rotation = await rotateIfNeeded(root, role, path, bytes);
@@ -159,9 +178,11 @@ export async function recordSkillOutcome(
 }
 
 export async function readUsage(root: string, role: string): Promise<LearningUsageEvent[]> {
+  const path = usagePath(root, role);
+  await assertUsagePath(root, path);
   let text: string;
   try {
-    text = await readFile(usagePath(root, role), "utf8");
+    text = await readFile(path, "utf8");
   } catch {
     return [];
   }

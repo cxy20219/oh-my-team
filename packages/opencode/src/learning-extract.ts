@@ -6,6 +6,9 @@ import {
 } from "@oh-my-team/core";
 import type { LearningBatch } from "./learning-cursor.js";
 import { validateSkillFiles, type SkillFile } from "./skill-files.js";
+import { containsSecretText } from "./secret-patterns.js";
+
+export { containsSecretText } from "./secret-patterns.js";
 import {
   candidateHash,
   candidateID,
@@ -52,14 +55,6 @@ const MEMORY_MAX_OPS = 5;
 const OUTPUT_JSON_MAX = 64 * 1024;
 const TOTAL_CANDIDATE_MAX = 128 * 1024;
 
-const SECRET_PATTERNS: RegExp[] = [
-  /sk-[a-z0-9]{16,}/i,
-  /ghp_[a-z0-9]{20,}/i,
-  /xox[baprs]-[a-z0-9-]{10,}/i,
-  /BEGIN [A-Z ]*PRIVATE KEY/i,
-  /password\s*=/i,
-  /bearer\s+[a-z0-9._-]{10,}/i,
-];
 const INJECTION_PATTERN =
   /ignore (all )?previous|system\s*:|<system>|assistant\s*:|developer\s*:/i;
 
@@ -73,10 +68,6 @@ function inputHash(value: unknown): string {
   } catch {
     return `sha256:${sha(String(value))}`;
   }
-}
-
-export function containsSecretText(text: string): boolean {
-  return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 function clamp(value: unknown, fallback = 0.5): number {
@@ -94,6 +85,12 @@ function textLimit(value: unknown, min: number, max: number): string | undefined
   const text = value.trim();
   const size = Array.from(text).length;
   return size >= min && size <= max ? text : undefined;
+}
+
+function singleLineText(value: unknown, min: number, max: number): string | undefined {
+  const text = textLimit(value, min, max);
+  if (!text || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+  return text;
 }
 
 function stringList(
@@ -463,7 +460,7 @@ export function validateLearningOps(
       continue;
     }
     const title =
-      op.title === undefined ? undefined : textLimit(op.title, SKILL_TITLE_MIN, SKILL_TITLE_MAX);
+      op.title === undefined ? undefined : singleLineText(op.title, SKILL_TITLE_MIN, SKILL_TITLE_MAX);
     if (op.title !== undefined && !title) {
       rejected.push({ kind: "skill", reason: "invalid-title", inputHash: inputHash(item) });
       continue;
@@ -471,7 +468,7 @@ export function validateLearningOps(
     const description =
       op.description === undefined
         ? undefined
-        : textLimit(op.description, SKILL_DESC_MIN, SKILL_DESC_MAX);
+        : singleLineText(op.description, SKILL_DESC_MIN, SKILL_DESC_MAX);
     if (op.description !== undefined && !description) {
       rejected.push({ kind: "skill", reason: "invalid-description", inputHash: inputHash(item) });
       continue;

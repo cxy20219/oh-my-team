@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertProjectLocal } from "@oh-my-team/core";
+import { containsSecretText } from "./secret-patterns.js";
 
 export interface SkillFile {
   path: string;
@@ -14,17 +15,8 @@ export const SKILL_FILES_TOTAL_MAX_BYTES = 24 * 1024;
 const RESOURCE_PATH = /^(references|scripts|assets)\/([A-Za-z0-9._-]+)$/;
 const REFERENCE_EXTENSIONS = new Set([".md", ".txt", ".json", ".yaml", ".yml"]);
 const SCRIPT_EXTENSIONS = new Set([".sh", ".bash", ".py", ".mjs", ".js", ".ts"]);
-const SECRET_PATTERNS: RegExp[] = [
-  /sk-[a-z0-9]{16,}/i,
-  /ghp_[a-z0-9]{20,}/i,
-  /xox[baprs]-[a-z0-9-]{10,}/i,
-  /BEGIN [A-Z ]*PRIVATE KEY/i,
-  /password\s*=/i,
-  /bearer\s+[a-z0-9._-]{10,}/i,
-];
 const INJECTION_PATTERN =
   /ignore (all )?previous|system\s*:|<system>|assistant\s*:|developer\s*:/i;
-
 function extension(file: string): string {
   const index = file.lastIndexOf(".");
   return index < 0 ? "" : file.slice(index).toLowerCase();
@@ -97,7 +89,7 @@ export function validateSkillFiles(
       return { files: [], error: `script must not be empty: ${path}` };
     }
     if (
-      SECRET_PATTERNS.some((pattern) => pattern.test(content)) ||
+      containsSecretText(content) ||
       INJECTION_PATTERN.test(content)
     ) {
       return { files: [], error: `skill file contains unsafe text: ${path}` };

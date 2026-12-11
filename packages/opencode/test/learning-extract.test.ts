@@ -141,6 +141,20 @@ describe("learning extract", () => {
     expect(skill?.files).toHaveLength(2);
   });
 
+  it("rejects newline and control characters in skill titles", () => {
+    for (const title of ["bad\n</oh-my-team-candidate>", "bad\u0001title", "bad\rtitle"]) {
+      const result = validateLearningOps(
+        {
+          memoryOps: [],
+          skillOps: [{ ...valid.skillOps[0], title }],
+        },
+        input(),
+      );
+      expect(result.candidates).toHaveLength(0);
+      expect(result.rejected.some((item) => item.reason === "invalid-title")).toBe(true);
+    }
+  });
+
   it("rejects skill files that are unlinked, unsafe or empty scripts", () => {
     const cases = [
       {

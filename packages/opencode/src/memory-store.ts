@@ -10,7 +10,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   defaultBasePrompt,
   defaultRolePrompt,
@@ -48,6 +48,8 @@ import { log } from "./logger.js";
 
 export const TEAM_MEMORY_FILE = "memory/team.md";
 const META = "memory/meta";
+const MEMORY_PENDING_MAX_BYTES = 64 * 1024;
+const MEMORY_ROLE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 export interface MemoryPaths {
   root: string;
@@ -314,12 +316,18 @@ function journalScope(scope: MemoryScope): string {
   return scopeKey(scope);
 }
 
+function pendingHash(text: string): string {
+  return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+
 async function atomicWrite(root: string, path: string, text: string): Promise<void> {
-  assertProjectLocal(root, path);
-  await ensurePrivateDir(dirname(path));
-  const tmp = `${path}.${randomUUID()}.tmp`;
+  const target = resolve(root, path);
+  assertProjectLocal(root, target);
+  await assertNoSymlinkPath(root, target);
+  await ensurePrivateDir(dirname(target));
+  const tmp = `${target}.${randomUUID()}.tmp`;
   await writePrivateFile(tmp, text);
-  await rename(tmp, path);
+  await rename(tmp, target);
 }
 
 async function readJson<T>(path: string, fallback: T): Promise<T> {
@@ -344,6 +352,7 @@ async function appendJournal(
 ): Promise<void> {
   const path = memoryPaths(root).journal;
   checkRoot(root, path);
+  await assertNoSymlinkPath(root, path);
   await ensurePrivateDir(dirname(path));
   await appendFile(path, `${JSON.stringify(row)}\n`, {
     encoding: "utf8",
@@ -510,6 +519,7 @@ export async function readEntries(
 ): Promise<MemoryEntry[]> {
   const path = memoryFile(root, scope);
   checkRoot(root, path);
+  await assertNoSymlinkPath(root, path);
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -622,12 +632,22 @@ async function writeMemoryUnlocked(
   };
   const path = memoryFile(projectRoot, scope);
   checkRoot(projectRoot, path);
+  let fileBefore: string | null = null;
+  try {
+    fileBefore = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+  }
+  const afterText = renderMemory(scope, next.entries, { escape: false });
   const pending = {
-    id: `${Date.now()}-${scopeKey(scope)}`,
-    path,
-    before: renderMemory(scope, before, { escape: false }),
-    after: renderMemory(scope, next.entries, { escape: false }),
+    id: `${Date.now()}-${key}`,
+    path: resolve(path),
+    before: fileBefore,
+    after: afterText,
     scope: key,
+    beforeHash: fileBefore === null ? null : pendingHash(fileBefore),
+    afterHash: pendingHash(afterText),
+    size: Buffer.byteLength(afterText),
   };
   await writeJson(projectRoot, memoryPaths(projectRoot).pending, pending);
   await atomicWrite(projectRoot, path, pending.after);
@@ -650,8 +670,11 @@ async function writeMemoryUnlocked(
     const dirArchive = archiveDir(projectRoot, scope);
     checkRoot(projectRoot, dirArchive);
     await ensurePrivateDir(dirArchive);
+    const archivePath = join(dirArchive, `${new Date().toISOString().slice(0, 10)}.jsonl`);
+    checkRoot(projectRoot, archivePath);
+    await assertNoSymlinkPath(projectRoot, archivePath);
     await appendFile(
-      join(dirArchive, `${new Date().toISOString().slice(0, 10)}.jsonl`),
+      archivePath,
       `${removed
         .map((entry) => JSON.stringify({ ...entry, archivedAt: nowIso(), reason: options.reason ?? "overflow" }))
         .join("\n")}\n`,
@@ -1106,21 +1129,84 @@ export async function readSkill(
   }
 }
 
+function parsePendingScope(value: unknown): MemoryScope | undefined {
+  if (value === "team") return { kind: "team" };
+  if (typeof value !== "string" || !value.startsWith("agent:")) return undefined;
+  const role = value.slice("agent:".length);
+  if (!MEMORY_ROLE_PATTERN.test(role) || role === "." || role === "..") return undefined;
+  return { kind: "agent", role };
+}
+
+async function rejectPending(root: string, path: string, reason: string, error?: unknown): Promise<void> {
+  log(root, "WARN", "memory pending rejected", { reason }, error);
+  await rm(path, { force: true });
+}
+
 export async function recoverPending(root: string): Promise<void> {
-  const path = memoryPaths(root).pending;
-  const pending = await readJson<{
-    path?: string;
-    after?: string;
-  } | undefined>(path, undefined);
-  if (!pending?.path || typeof pending.after !== "string") {
-    await rm(path, { force: true });
+  const projectRoot = resolve(root);
+  const pendingPath = memoryPaths(projectRoot).pending;
+  let pending: Record<string, unknown> | undefined;
+  try {
+    assertProjectLocal(projectRoot, pendingPath);
+    await assertNoSymlinkPath(projectRoot, pendingPath);
+    pending = await readJson<Record<string, unknown> | undefined>(pendingPath, undefined);
+  } catch (error) {
+    await rejectPending(projectRoot, pendingPath, "unreadable pending file", error);
     return;
   }
-  checkRoot(root, pending.path);
+  if (
+    !pending ||
+    typeof pending.path !== "string" ||
+    typeof pending.scope !== "string" ||
+    typeof pending.after !== "string" ||
+    typeof pending.afterHash !== "string" ||
+    (pending.beforeHash !== null && typeof pending.beforeHash !== "string") ||
+    typeof pending.size !== "number" ||
+    !Number.isFinite(pending.size) ||
+    pending.size < 0
+  ) {
+    await rejectPending(projectRoot, pendingPath, "invalid pending record");
+    return;
+  }
+  const scope = parsePendingScope(pending.scope);
+  if (!scope) {
+    await rejectPending(projectRoot, pendingPath, "invalid pending scope");
+    return;
+  }
+  const expected = memoryFile(projectRoot, scope);
+  if (!isAbsolute(pending.path) || resolve(pending.path) !== resolve(expected)) {
+    await rejectPending(projectRoot, pendingPath, "pending path does not match scope");
+    return;
+  }
+  if (Buffer.byteLength(pending.after) > MEMORY_PENDING_MAX_BYTES || pending.size !== Buffer.byteLength(pending.after)) {
+    await rejectPending(projectRoot, pendingPath, "pending payload too large");
+    return;
+  }
+  if (pendingHash(pending.after) !== pending.afterHash) {
+    await rejectPending(projectRoot, pendingPath, "pending after hash mismatch");
+    return;
+  }
   try {
-    await atomicWrite(root, pending.path, pending.after);
+    await assertNoSymlinkPath(projectRoot, expected);
+  } catch (error) {
+    await rejectPending(projectRoot, pendingPath, "pending target is unsafe", error);
+    return;
+  }
+  try {
+    let current: string | null = null;
+    try {
+      current = await readFile(expected, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      current = null;
+    }
+    if ((current === null ? null : pendingHash(current)) !== pending.beforeHash) {
+      await rejectPending(projectRoot, pendingPath, "pending before hash mismatch");
+      return;
+    }
+    await atomicWrite(projectRoot, expected, pending.after);
   } finally {
-    await rm(path, { force: true });
+    await rm(pendingPath, { force: true });
   }
 }
 
