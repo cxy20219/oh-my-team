@@ -53,6 +53,18 @@ export interface EnsureRoleInput {
   color?: string;
   model?: RoleSpec["model"];
   permissions?: RolePermission[];
+  /** Batch callers persist the role once after registering all agents. */
+  updateProjectRole?: boolean;
+}
+
+function projectRoleNeedsUpdate(
+  project: Awaited<ReturnType<typeof ensureProjectInfo>>,
+  role: string,
+  title: string,
+  agentID: string,
+): boolean {
+  const current = project.roles[role];
+  return !current || current.title !== title || current.agent !== agentID;
 }
 
 export interface EnsureRoleResult {
@@ -140,8 +152,12 @@ export async function ensureRoleAgent(
   const existingManaged = existing?.description?.startsWith(MANAGED_AGENT_PREFIX) ?? false;
   const customAgent = existing !== undefined && !existingManaged;
 
+  const needsProjectUpdate = projectRoleNeedsUpdate(project, input.role, title, agentID);
+
   if (customAgent) {
-    await upsertProjectRole(projectRoot, input.role, title, agentID);
+    if (input.updateProjectRole !== false && needsProjectUpdate) {
+      await upsertProjectRole(projectRoot, input.role, title, agentID);
+    }
     log(projectRoot, "WARN", "agent left unchanged", {
       role: input.role,
       agentID,
@@ -204,7 +220,9 @@ export async function ensureRoleAgent(
     file,
   });
 
-  await upsertProjectRole(projectRoot, input.role, title, agentID);
+  if (input.updateProjectRole !== false && needsProjectUpdate) {
+    await upsertProjectRole(projectRoot, input.role, title, agentID);
+  }
 
   return {
     agentID,

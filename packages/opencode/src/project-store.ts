@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, readdir, rename } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   assertProjectLocal,
@@ -139,18 +139,46 @@ function compact(info: ProjectInfo): ProjectInfo {
   };
 }
 
-export async function ensureProjectInfo(
-  root: string,
-  base?: string,
-): Promise<ProjectInfo> {
-  const existing = await readProject(root);
-  const projectID = existing?.projectID ?? (await remoteProjectID(root)) ?? randomUUID();
-  const roles: Record<string, ProjectRole> = { ...(existing?.roles ?? {}) };
+const projectLocks = new Map<string, Promise<void>>();
 
+function withProjectLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const key = resolve(root);
+  const previous = projectLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  projectLocks.set(key, tail);
+  return run.finally(() => {
+    if (projectLocks.get(key) === tail) projectLocks.delete(key);
+  });
+}
+
+async function loadProjectInfo(root: string, base?: string): Promise<ProjectInfo> {
+  const existing = await readProject(root);
+  return {
+    version: 1,
+    projectID: existing?.projectID ?? (await remoteProjectID(root)) ?? randomUUID(),
+    base: existing?.base ?? base ?? (await currentBranch(root).catch(() => "main")),
+    roles: { ...(existing?.roles ?? {}) },
+  };
+}
+
+async function writeProjectInfo(root: string, info: ProjectInfo): Promise<void> {
+  const path = projectFile(root);
+  assertProjectLocal(root, path);
+  await ensurePrivateDir(dirname(path));
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
+  await rename(tmp, path);
+}
+
+async function mergeDerivedRoles(root: string, info: ProjectInfo): Promise<void> {
   const state = await readTeamState(root).catch(() => undefined);
   for (const session of state?.sessions ?? []) {
     if (!session.role || session.role === "chief") continue;
-    const current = roles[session.role];
+    const current = info.roles[session.role];
     const currentAgent =
       current?.agent && !isPathDerivedAgent(current.agent, root, session.role)
         ? current.agent
@@ -159,50 +187,69 @@ export async function ensureProjectInfo(
       session.agent && !isPathDerivedAgent(session.agent, root, session.role)
         ? session.agent
         : undefined;
-    roles[session.role] = {
+    info.roles[session.role] = {
       title: current?.title ?? session.title ?? templateTitle(session.role),
-      agent: currentAgent ?? stateAgent ?? roleAgentIDForProject(projectID, session.role),
+      agent: currentAgent ?? stateAgent ?? roleAgentIDForProject(info.projectID, session.role),
       ...(current?.skills ? { skills: current.skills } : {}),
       ...(current?.instructions ? { instructions: current.instructions } : {}),
     };
   }
   for (const role of await directoryRoles(root)) {
     if (role === "chief") continue;
-    const current = roles[role];
+    const current = info.roles[role];
     const currentAgent =
       current?.agent && !isPathDerivedAgent(current.agent, root, role)
         ? current.agent
         : undefined;
-    roles[role] = {
+    info.roles[role] = {
       title: current?.title ?? templateTitle(role),
-      agent: currentAgent ?? roleAgentIDForProject(projectID, role),
+      agent: currentAgent ?? roleAgentIDForProject(info.projectID, role),
       ...(current?.skills ? { skills: current.skills } : {}),
       ...(current?.instructions ? { instructions: current.instructions } : {}),
     };
   }
-  for (const [role, current] of Object.entries(roles)) {
+  for (const [role, current] of Object.entries(info.roles)) {
     if (role === "chief" || !current.agent) continue;
     if (!isPathDerivedAgent(current.agent, root, role)) continue;
-    roles[role] = { ...current, agent: roleAgentIDForProject(projectID, role) };
+    info.roles[role] = { ...current, agent: roleAgentIDForProject(info.projectID, role) };
   }
+}
 
-  const info: ProjectInfo = {
-    version: 1,
-    projectID,
-    base: existing?.base ?? base ?? (await currentBranch(root).catch(() => "main")),
-    roles,
-  };
-  const before = existing ? JSON.stringify(compact(existing)) : "";
-  const after = JSON.stringify(compact(info));
-  if (before !== after) {
-    const path = projectFile(root);
-    assertProjectLocal(root, path);
-    await ensurePrivateDir(dirname(path));
-    const tmp = `${path}.${randomUUID()}.tmp`;
-    await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
-    await rename(tmp, path);
-  }
-  return info;
+/**
+ * Serialized project.json read-modify-write. The mutator always sees the latest
+ * file inside the lock; a no-op change does not touch disk.
+ */
+export async function updateProjectInfo(
+  root: string,
+  mutate: (info: ProjectInfo) => boolean | void | Promise<boolean | void>,
+  options: { base?: string } = {},
+): Promise<ProjectInfo> {
+  const projectRoot = resolve(root);
+  return withProjectLock(projectRoot, async () => {
+    const path = projectFile(projectRoot);
+    const existed = existsSync(path);
+    const info = await loadProjectInfo(projectRoot, options.base);
+    const before = JSON.stringify(compact(info));
+    const changed = await mutate(info);
+    const after = JSON.stringify(compact(info));
+    if (changed !== false && (!existed || before !== after)) {
+      await writeProjectInfo(projectRoot, info);
+    }
+    return info;
+  });
+}
+
+export async function ensureProjectInfo(
+  root: string,
+  base?: string,
+): Promise<ProjectInfo> {
+  return updateProjectInfo(
+    root,
+    async (info) => {
+      await mergeDerivedRoles(root, info);
+    },
+    { ...(base !== undefined ? { base } : {}) },
+  );
 }
 
 export async function upsertProjectRole(
@@ -211,21 +258,51 @@ export async function upsertProjectRole(
   title: string,
   agent?: string,
 ): Promise<ProjectInfo> {
-  const info = await ensureProjectInfo(root);
-  const current = info.roles[role];
-  info.roles[role] = {
-    title: title || current?.title || templateTitle(role),
-    agent: agent || current?.agent || roleAgentIDForProject(info.projectID, role),
-    ...(current?.skills ? { skills: current.skills } : {}),
-    ...(current?.instructions ? { instructions: current.instructions } : {}),
-  };
-  const path = projectFile(root);
-  assertProjectLocal(root, path);
-  await ensurePrivateDir(dirname(path));
-  const tmp = `${path}.${randomUUID()}.tmp`;
-  await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
-  await rename(tmp, path);
-  return info;
+  return updateProjectInfo(root, async (info) => {
+    await mergeDerivedRoles(root, info);
+    const current = info.roles[role];
+    const next: ProjectRole = {
+      title: title || current?.title || templateTitle(role),
+      agent: agent || current?.agent || roleAgentIDForProject(info.projectID, role),
+      ...(current?.skills ? { skills: current.skills } : {}),
+      ...(current?.instructions ? { instructions: current.instructions } : {}),
+    };
+    info.roles[role] = next;
+    // mergeDerivedRoles may have added roles that are not on disk yet; let the
+    // compact before/after comparison in updateProjectInfo decide the write.
+    return true;
+  });
+}
+
+export interface ProjectRoleUpdate {
+  role: string;
+  title: string;
+  agent?: string;
+}
+
+/** Batch role upsert: one lock and at most one project.json write. */
+export async function upsertProjectRoles(
+  root: string,
+  updates: ProjectRoleUpdate[],
+): Promise<ProjectInfo> {
+  const deduped = new Map<string, ProjectRoleUpdate>();
+  for (const update of updates) deduped.set(update.role, update);
+  if (deduped.size === 0) return ensureProjectInfo(root);
+  return updateProjectInfo(root, async (info) => {
+    await mergeDerivedRoles(root, info);
+    for (const update of deduped.values()) {
+      const current = info.roles[update.role];
+      info.roles[update.role] = {
+        title: update.title || current?.title || templateTitle(update.role),
+        agent:
+          update.agent || current?.agent || roleAgentIDForProject(info.projectID, update.role),
+        ...(current?.skills ? { skills: current.skills } : {}),
+        ...(current?.instructions ? { instructions: current.instructions } : {}),
+      };
+    }
+    // updateProjectInfo compares compact JSON, so unchanged roles do not write.
+    return true;
+  });
 }
 
 export async function ensureDeviceID(root: string): Promise<string> {

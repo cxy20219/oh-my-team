@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -289,6 +289,18 @@ describe("cross-device role bootstrap", () => {
 
     expect(calls.create).toHaveLength(2);
     expect((await readTeamState(project)).sessions).toHaveLength(2);
+  });
+
+  it("writes project.json only when bootstrap role metadata changes (P2-3)", async () => {
+    const { project } = await projectWithRoles(["backend", "frontend"]);
+    const { ctx } = fakeCtx(project);
+    await ensureRoleSessions(ctx, project, "chief");
+
+    const file = join(project, ".oh-my-team", "project.json");
+    const before = (await stat(file)).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await ensureRoleSessions(ctx, project, "chief");
+    expect((await stat(file)).mtimeMs).toBe(before);
   });
 
   it("does not replace a corrupt state during bootstrap (P2-1)", async () => {

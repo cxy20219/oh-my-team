@@ -6,7 +6,14 @@ import {
   type TeamSession,
   type TeamState,
 } from "@oh-my-team/core";
-import { ensureDeviceID, ensureProjectInfo, projectRoleAgent, type ProjectInfo } from "./project-store.js";
+import {
+  ensureDeviceID,
+  ensureProjectInfo,
+  projectRoleAgent,
+  upsertProjectRoles,
+  type ProjectInfo,
+  type ProjectRoleUpdate,
+} from "./project-store.js";
 import { loadOrCreateState, type Ctx } from "./state-sync.js";
 import { ensureRoleAgent } from "./agents.js";
 import { log } from "./logger.js";
@@ -155,6 +162,7 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
   const state = await loadOrCreateState(projectRoot, project.base);
   const currentProjectID = ctx.location?.project?.id;
   const createdEntries: TeamSession[] = [];
+  const roleUpdates: ProjectRoleUpdate[] = [];
   const patches = new Map<
     string,
     { title: string; agent: string; sessionID: string; directory?: string }
@@ -166,8 +174,10 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
       role,
       title,
       agent: projectRoleAgent(project, projectRoot, role),
+      updateProjectRole: false,
     });
     const agent = ensured.agentID;
+    roleUpdates.push({ role, title, agent });
     const bound = state.sessions.find((session) => session.role === role);
     const boundSessionID = bound?.sessionID;
     const info = boundSessionID
@@ -237,6 +247,9 @@ async function bootstrap(ctx: Ctx, root: string, sessionID?: string): Promise<vo
       });
     }
   }
+
+  // One lock and one write for all role metadata the bootstrap touched.
+  await upsertProjectRoles(projectRoot, roleUpdates);
 
   if (createdEntries.length === 0 && patches.size === 0 && state.base === project.base && resolve(state.projectRoot) === projectRoot) {
     return;

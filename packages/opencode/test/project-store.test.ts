@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -171,6 +171,42 @@ describe("project identity", () => {
     });
     expect(explicit.agentID).toBe("custom-docs");
     expect((await ensureProjectInfo(project)).roles.docs?.agent).toBe("custom-docs");
+  });
+
+  it("keeps every role when 12 upserts run concurrently (P2-3)", async () => {
+    const project = await root();
+    await ensureProjectInfo(project, "main");
+    const roles = Array.from({ length: 12 }, (_, index) => `role-${index}`);
+
+    await Promise.all(
+      roles.map((role) => upsertProjectRole(project, role, `Role ${role}`)),
+    );
+
+    const saved = JSON.parse(await readFile(projectFile(project), "utf8")) as {
+      roles: Record<string, { title: string; agent: string }>;
+    };
+    expect(Object.keys(saved.roles).sort()).toEqual([...roles].sort());
+    for (const role of roles) {
+      expect(saved.roles[role]?.title).toBe(`Role ${role}`);
+      expect(saved.roles[role]?.agent).toBeTruthy();
+    }
+  });
+
+  it("does not rewrite project.json when role metadata is unchanged", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await ensureRoleAgent(agentCtx(), project, {
+      role: "backend",
+      title: "后端开发",
+    });
+    const before = (await stat(projectFile(project))).mtimeMs;
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await ensureRoleAgent(agentCtx(), project, {
+      role: "backend",
+      title: "后端开发",
+    });
+    expect((await stat(projectFile(project))).mtimeMs).toBe(before);
   });
 
   it("skips agent transform when the live managed agent is unchanged", async () => {
