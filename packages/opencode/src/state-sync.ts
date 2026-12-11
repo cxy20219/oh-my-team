@@ -15,6 +15,40 @@ export type Ctx = Parameters<PluginDefinition["setup"]>[0];
 
 export const STATE_KEY = "oh-my-team.state";
 
+/**
+ * Last value successfully written for a session's state instruction. This is
+ * only a process-local hint used to avoid re-putting an identical value (which
+ * would churn the prompt cache); callers that need the host's exact value can
+ * still use the instruction entry list API.
+ */
+const stateValues = new Map<string, string>();
+const MAX_STATE_VALUES = 500;
+
+function stateValueKey(projectRoot: string, sessionID: string): string {
+  return `${projectRoot}\u0000${sessionID}`;
+}
+
+export function cachedStateInstruction(
+  projectRoot: string,
+  sessionID: string,
+): string | undefined {
+  return stateValues.get(stateValueKey(projectRoot, sessionID));
+}
+
+export function rememberStateInstruction(
+  projectRoot: string,
+  sessionID: string,
+  value: string,
+): void {
+  const key = stateValueKey(projectRoot, sessionID);
+  stateValues.delete(key);
+  stateValues.set(key, value);
+  if (stateValues.size > MAX_STATE_VALUES) {
+    const oldest = stateValues.keys().next().value;
+    if (oldest !== undefined) stateValues.delete(oldest);
+  }
+}
+
 export async function loadOrCreateState(
   projectRoot: string,
   base: string,
@@ -92,12 +126,14 @@ export async function saveAndPublish(
     for (const sessionID of changedSessionIDs(before, saved)) ids.add(sessionID);
   }
   for (const sessionID of ids) {
+    const value = renderSessionStateFor(saved, sessionID);
     try {
       await ctx.session.instructions.entry.put({
         sessionID,
         key: STATE_KEY,
-        value: renderSessionStateFor(saved, sessionID),
+        value,
       });
+      rememberStateInstruction(projectRoot, sessionID, value);
     } catch (error) {
       log(projectRoot, "ERROR", "state injection failed", { sessionID }, error);
       console.error(`[oh-my-team] failed to inject state into ${sessionID}`, error);

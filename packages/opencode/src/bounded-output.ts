@@ -120,7 +120,7 @@ export function clipText(
   label = "truncated",
 ): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n...[${label}: ${text.length - max} chars omitted]`;
+  return `${text.slice(0, max)}\n…[${label}: ${text.length - max} of ${text.length} chars omitted]`;
 }
 
 export function clipLines(

@@ -74,7 +74,7 @@ not inherit the build prompt. See [docs/agents.md](docs/agents.md).
 |---|---|
 | `team_plan` | Validate and save goal, acceptance, workstreams, agent mappings, boundaries, and duplicate roles |
 | `team_spawn` | Create/reuse project-local worktrees and role agents, create/reuse top-level sessions, send prompts |
-| `team_status` | Read state and live session status; inject state into the current session |
+| `team_status` | Compact state/live lines by default; `detail: "full"` also returns and injects the full state table |
 | `team_collect` | Read the latest assistant text and tool finishes per role |
 | `team_report` | Build a final markdown report with live status, commits, diffstat, and blockers |
 | `team_verify` | Run acceptance commands in role worktrees and mark review/blocked |

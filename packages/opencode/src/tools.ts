@@ -49,7 +49,9 @@ import {
   runCommand,
 } from "./git.js";
 import {
+  cachedStateInstruction,
   loadOrCreateState,
+  rememberStateInstruction,
   saveAndPublish,
   STATE_KEY,
   type Ctx,
@@ -201,6 +203,8 @@ const statusSchema = {
   type: "object",
   properties: {
     role: { type: "string" },
+    detail: { type: "string", enum: ["compact", "full"] },
+    maxChars: { type: "number" },
   },
   additionalProperties: false,
 } as const;
@@ -215,6 +219,7 @@ const reportSchema = {
   type: "object",
   properties: {
     roles: { type: "array", items: { type: "string" } },
+    maxChars: { type: "number" },
   },
   additionalProperties: false,
 } as const;
@@ -234,6 +239,7 @@ const verifySchema = {
     roles: { type: "array", items: { type: "string" } },
     commands: { type: "array", items: { type: "string" }, maxItems: 50 },
     timeoutMs: { type: "number" },
+    maxChars: { type: "number" },
   },
   required: ["commands"],
   additionalProperties: false,
@@ -248,6 +254,17 @@ const mergeSchema = {
   },
   additionalProperties: false,
 } as const;
+
+const COLLECT_DEFAULT_MAX_CHARS = 6_000;
+const REPORT_DEFAULT_MAX_CHARS = 12_000;
+const VERIFY_DEFAULT_MAX_CHARS = 8_000;
+const STATUS_FULL_DEFAULT_MAX_CHARS = 12_000;
+
+function charLimit(value: unknown, fallback: number): number {
+  const number =
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return Math.min(Math.max(Math.trunc(number), 200), TOOL_OUTPUT_MAX_CHARS);
+}
 
 const cleanupSchema = {
   type: "object",
@@ -503,6 +520,49 @@ async function sync(
   ]);
   if (!saved) throw new Error(`team state is missing at ${root}`);
   return renderStateSummary(saved);
+}
+
+/**
+ * Read the host's current value when the instruction list API is available;
+ * otherwise fall back to the process-local cache. This keeps repeated full
+ * status calls from re-putting an identical value and busting the prompt cache.
+ */
+async function currentStateInstruction(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<string | undefined> {
+  const cached = cachedStateInstruction(root, sessionID);
+  const list = ctx.session.instructions.entry.list;
+  if (typeof list === "function") {
+    try {
+      const entries = await list({ sessionID });
+      const entry = entries.find((item) => item.key === STATE_KEY);
+      if (entry && typeof entry.value === "string") return entry.value;
+    } catch {
+      // The host may not expose list; the cache is still a safe hint.
+    }
+  }
+  return cached;
+}
+
+async function putStateInstructionIfChanged(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  value: string,
+): Promise<boolean> {
+  if ((await currentStateInstruction(ctx, root, sessionID)) === value) {
+    rememberStateInstruction(root, sessionID, value);
+    return false;
+  }
+  await ctx.session.instructions.entry.put({
+    sessionID,
+    key: STATE_KEY,
+    value,
+  });
+  rememberStateInstruction(root, sessionID, value);
+  return true;
 }
 
 export async function registerTools(
@@ -843,13 +903,20 @@ export async function registerTools(
     editor.add({
       name: "status",
       description:
-        "Read project team state and live session status, then inject the current state into this session.",
+        "Read project team state and live session status. Returns compact role lines by default; detail=full also returns and injects the full state table.",
       input: statusSchema,
       options: { codemode: true },
       execute: async (input, context) => {
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
-        const role = text((input as { role?: unknown }).role);
+        const value = input as {
+          role?: unknown;
+          detail?: unknown;
+          maxChars?: unknown;
+        };
+        const role = text(value.role);
+        const detail = value.detail === "full" ? "full" : "compact";
+        const maxChars = charLimit(value.maxChars, STATUS_FULL_DEFAULT_MAX_CHARS);
         const selected = role
           ? state.sessions.filter((session) => session.role === role)
           : state.sessions;
@@ -876,13 +943,27 @@ export async function registerTools(
             lines.push(`${session.role}: session error: ${String(error)}`);
           }
         }
+        const summary = `state: ${selected.length} session(s), active=${selected.filter((session) => session.status !== "done").length}`;
+        if (detail === "compact") {
+          return {
+            content: clipText(
+              `${lines.join("\n")}\n${summary}`,
+              maxChars,
+              "status truncated",
+            ),
+            metadata: { detail },
+          };
+        }
         const markdown = renderSessionState(state);
-        await ctx.session.instructions.entry.put({
-          sessionID: context.sessionID,
-          key: STATE_KEY,
-          value: markdown,
-        });
-        return { content: `${lines.join("\n")}\n\n${markdown}` };
+        await putStateInstructionIfChanged(ctx, root, context.sessionID, markdown);
+        return {
+          content: clipText(
+            `${lines.join("\n")}\n\n${markdown}`,
+            maxChars,
+            "status truncated",
+          ),
+          metadata: { detail },
+        };
       },
     });
 
@@ -895,7 +976,8 @@ export async function registerTools(
       execute: async (input) => {
         const root = projectRoot(ctx);
         const state = await readTeamState(root);
-        const value = input as { roles?: string[] };
+        const value = input as { roles?: string[]; maxChars?: unknown };
+        const maxChars = charLimit(value.maxChars, REPORT_DEFAULT_MAX_CHARS);
         const selected =
           value.roles && value.roles.length > 0
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
@@ -961,7 +1043,7 @@ export async function registerTools(
         return {
           content: clipText(
             `${lines.join("\n")}\n\n${details.join("\n\n")}`,
-            TOOL_OUTPUT_MAX_CHARS,
+            maxChars,
             "report truncated",
           ),
         };
@@ -983,7 +1065,7 @@ export async function registerTools(
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
             : state.sessions;
         if (selected.length === 0) throw new Error("no team sessions to collect");
-        const maxChars = Math.min(Math.max(value.maxChars ?? 4_000, 200), 20_000);
+        const maxChars = Math.min(Math.max(value.maxChars ?? COLLECT_DEFAULT_MAX_CHARS, 200), 20_000);
         const sections = await Promise.all(
           selected.map(async (session) => {
             if (!session.sessionID) {
@@ -1022,7 +1104,7 @@ export async function registerTools(
         return {
           content: clipText(
             sections.join("\n\n"),
-            TOOL_OUTPUT_MAX_CHARS,
+            maxChars,
             "collect truncated",
           ),
         };
@@ -1042,7 +1124,9 @@ export async function registerTools(
           roles?: string[];
           commands: string[];
           timeoutMs?: number;
+          maxChars?: unknown;
         };
+        const maxChars = charLimit(value.maxChars, VERIFY_DEFAULT_MAX_CHARS);
         if (!Array.isArray(value.commands) || value.commands.length === 0) {
           throw new Error("commands must be a non-empty array");
         }
@@ -1127,9 +1211,13 @@ export async function registerTools(
           context.sessionID,
         );
         return {
-          content: `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
-            issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
-          }\n${summary}`,
+          content: clipText(
+            `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
+              issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
+            }\n${summary}`,
+            maxChars,
+            "verify truncated",
+          ),
           metadata: { notes, issues },
         };
       },

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, ensureGitExclude, writeTeamState, type TeamSession } from "@oh-my-team/core";
 import { registerTools } from "../src/tools.js";
-import type { Ctx } from "../src/state-sync.js";
+import { saveAndPublish, type Ctx } from "../src/state-sync.js";
+import { recordAssistantSnapshot } from "../src/session-latest.js";
 import { makeGitProject, spawnHarness } from "./verification-support.js";
 
 const roots: string[] = [];
@@ -43,6 +44,7 @@ function session(
 
 function harness(projectRoot: string) {
   const tools = new Map<string, any>();
+  const puts: Array<{ sessionID: string; key: string; value: string }> = [];
   const sessions = new Map<string, any>();
   sessions.set("ses_chief", {
     projectID: "proj_token",
@@ -76,7 +78,13 @@ function harness(projectRoot: string) {
       prompt: async () => undefined,
       move: async () => undefined,
       context: async () => [],
-      instructions: { entry: { put: async () => undefined } },
+      instructions: {
+        entry: {
+          put: async (input: { sessionID: string; key: string; value: string }) => {
+            puts.push(input);
+          },
+        },
+      },
     },
     agent: {
       get: async () => {
@@ -90,7 +98,7 @@ function harness(projectRoot: string) {
       reply: async () => undefined,
     },
   } as unknown as Ctx;
-  return { ctx, tools, sessions };
+  return { ctx, tools, puts, sessions };
 }
 
 const CHIEF = { sessionID: "ses_chief", agent: "chief" };
@@ -178,7 +186,7 @@ describe("tool results stay compact", () => {
     expect(spawned.content).toContain("state: 1 session(s)");
   });
 
-  it("keeps the full table in team_status", async () => {
+  it("returns compact status by default without echoing or putting the full table", async () => {
     const project = await root();
     const state = createTeamState(project, "master");
     state.sessions.push(session("backend", "ses_backend", project));
@@ -187,8 +195,96 @@ describe("tool results stay compact", () => {
     const run = harness(project);
     await registerTools(run.ctx);
     const status = await run.tools.get("status").execute({}, CHIEF);
+    expect(status.content).not.toContain("# Team State");
+    expect(status.content).not.toContain("| role | title | sessionID |");
+    expect(status.content).toContain("state: 1 session(s), active=1");
+    expect(run.puts).toHaveLength(0);
+
+    await run.tools.get("status").execute({}, CHIEF);
+    expect(run.puts).toHaveLength(0);
+  });
+
+  it("returns and injects the full table with detail=full only once while unchanged", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+    const full = await run.tools.get("status").execute({ detail: "full" }, CHIEF);
+    expect(full.content).toContain("# Team State");
+    expect(full.content).toContain("| role | title | sessionID |");
+    expect(full.content).toContain("ses_backend");
+    expect(run.puts).toHaveLength(1);
+
+    await run.tools.get("status").execute({ detail: "full" }, CHIEF);
+    expect(run.puts).toHaveLength(1);
+  });
+
+  it("does not re-put a full status already injected by state-sync", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+    await saveAndPublish(run.ctx, project, false, ["ses_chief"]);
+    expect(run.puts).toHaveLength(1);
+
+    const status = await run.tools.get("status").execute({ detail: "full" }, CHIEF);
     expect(status.content).toContain("# Team State");
-    expect(status.content).toContain("| role | title | sessionID |");
-    expect(status.content).toContain("ses_backend");
+    expect(run.puts).toHaveLength(1);
+  });
+
+  it("clips report, verify and full status output with a total-count marker", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    await registerTools(run.ctx);
+    recordAssistantSnapshot("ses_backend", [
+      {
+        type: "assistant",
+        finish: "stop",
+        content: [{ type: "text", text: "x".repeat(5_000) }],
+      },
+    ]);
+    const collected = await run.tools.get("collect").execute(
+      { roles: ["backend"], maxChars: 1_000 },
+      CHIEF,
+    );
+    expect(collected.content).toContain("truncated");
+    expect(collected.content).toMatch(/of \d+ chars omitted/);
+
+    const report = await run.tools.get("report").execute(
+      { roles: ["backend"], maxChars: 200 },
+      CHIEF,
+    );
+    expect(report.content).toContain("report truncated");
+    expect(report.content).toMatch(/of \d+ chars omitted/);
+
+    const verify = await run.tools.get("verify").execute(
+      {
+        roles: ["backend"],
+        commands: [
+          `node -e "process.stderr.write('x'.repeat(3000));process.exit(1)"`,
+        ],
+        maxChars: 500,
+      },
+      CHIEF,
+    );
+    expect(verify.content).toContain("verify truncated");
+    expect(verify.content).toMatch(/of \d+ chars omitted/);
+
+    const full = await run.tools.get("status").execute(
+      { detail: "full", maxChars: 200 },
+      CHIEF,
+    );
+    expect(full.content).toContain("status truncated");
+    expect(full.content).toMatch(/of \d+ chars omitted/);
   });
 });
