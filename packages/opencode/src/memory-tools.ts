@@ -23,6 +23,7 @@ import {
   updateQueue,
 } from "./memory-store.js";
 import { syncMemoryScope } from "./memory-hooks.js";
+import { appendUsage } from "./learning-usage.js";
 import { resolveTeamRoleFromState, type TeamRole } from "./team-role.js";
 import type { Ctx } from "./state-sync.js";
 
@@ -368,6 +369,12 @@ export async function registerMemoryTools(
         if (!role) throw new Error("memory tools are only available to team agents");
         const skill = await readSkill(root, role.role, (input as { id: string }).id);
         if (!skill) throw new Error(`skill not found for ${role.role}`);
+        await appendUsage(root, role.role, {
+          kind: "skill",
+          id: skill.info.id,
+          event: "read",
+          ...(context.sessionID ? { sessionID: context.sessionID } : {}),
+        }).catch(() => undefined);
         return {
           content: [
             `<oh-my-team-skill-file trust="data" role="${role.role}" id="${skill.info.id}">`,

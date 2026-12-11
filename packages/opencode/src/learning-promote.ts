@@ -27,6 +27,7 @@ import {
   type LearningCandidate,
 } from "./learning-store.js";
 import { scheduleSnapshot, sha256 } from "./learning-audit.js";
+import { appendUsage } from "./learning-usage.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -242,6 +243,11 @@ export async function promoteSkillCandidate(
     of: candidate.id,
   };
   await writeAudit(root, role, audit);
+  await appendUsage(root, role, {
+    kind: "skill",
+    id: proposed,
+    event: "promote",
+  }).catch(() => undefined);
   return { candidate: candidate.id, skillID: proposed, audit: batch };
 }
 

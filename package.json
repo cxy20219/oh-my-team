@@ -16,7 +16,9 @@
     "validate:resources": "node scripts/validate-resources.mjs",
     "docs:index": "node scripts/docs-index.mjs",
     "lint": "node scripts/lint.mjs",
-    "verify:plugin": "node scripts/verify-plugin.mjs"
+    "verify:plugin": "node scripts/verify-plugin.mjs",
+    "learning:report": "node scripts/learning-report.mjs",
+    "curate": "node scripts/curate.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
