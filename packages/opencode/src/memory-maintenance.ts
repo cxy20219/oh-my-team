@@ -112,6 +112,9 @@ function maintenancePrompt(input: {
         ]
       : [
           "This is a tidy pass. Merge duplicates, resolve contradictions, and archive detail.",
+          "Preserve `[skill]` entries; they are reusable workflow signals.",
+          "Do not merge different rules into one entry; keep distinct rules separate.",
+          "Remove one-off task status; keep durable conventions and pitfalls.",
           "Do not add new facts.",
           "Never remove or change pinned entries.",
           "Keep each surviving entry in its original language; do not translate.",

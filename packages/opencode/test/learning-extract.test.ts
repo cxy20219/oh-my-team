@@ -159,5 +159,9 @@ describe("learning extract", () => {
     expect(prompt).toContain('<conversation-data trust="untrusted">');
     expect(prompt).toContain("msg:m1");
     expect(prompt).toContain("Current active skill ids: existing-skill");
+    expect(prompt).toContain("empty result is valid");
+    expect(prompt).toContain("Memory ops: max 5");
+    expect(prompt).toContain("skill ops: max 2");
+    expect(prompt).toContain("`[skill]`");
   });
 });

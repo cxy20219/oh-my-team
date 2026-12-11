@@ -17,11 +17,11 @@ describe("team roles", () => {
     }
   });
 
-  it("renders role instructions with collaboration rules", () => {
+  it("renders role instructions without duplicate collaboration rules", () => {
     const text = renderRoleInstructions("backend");
     expect(text).toContain("后端开发");
-    expect(text).toContain("不创建子会话");
-    expect(text).toContain("汇报");
+    expect(text).toContain("沉淀方向");
+    expect(text).not.toContain("不创建子会话");
   });
 
   it("uses an explicit instruction override", () => {
