@@ -273,4 +273,74 @@ describe("learning audit", () => {
     expect((await readAudit(project, "backend", audit.batch))?.status).toBe("committed");
     expect((await listAudits(project, "backend")).length).toBe(1);
   });
+
+  it("refuses a forged prepared audit that targets a project file", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const readme = join(project, "README.md");
+    const original = "original readme\n";
+    await writeFile(readme, original, "utf8");
+    const schedule = await readSchedule(project, "backend");
+    const before = "pwned\n";
+    const audit = beginAudit({
+      batch: "learn-20261211T100002Z-test-dddd",
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      changes: [
+        {
+          path: "README.md",
+          before,
+          after: original,
+          beforeHash: sha256(before),
+          afterHash: sha256(original),
+        },
+      ],
+      scheduleBefore: scheduleSnapshot(schedule, "dev-test"),
+      scheduleAfter: scheduleSnapshot(schedule, "dev-test"),
+      rejected: [],
+    });
+    await writeAudit(project, "backend", audit);
+
+    const result = await reconcileAudits(project, "backend");
+    expect(result.invalid).toBe(1);
+    expect(await readFile(readme, "utf8")).toBe(original);
+    expect((await readAudit(project, "backend", audit.batch))?.status).toBe("failed");
+  });
+
+  it("refuses to undo a forged committed audit outside learning candidates", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const readme = join(project, "README.md");
+    const original = "original readme\n";
+    await writeFile(readme, original, "utf8");
+    const schedule = await readSchedule(project, "backend");
+    const base = beginAudit({
+      batch: "learn-20261211T100003Z-test-eeee",
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      changes: [
+        {
+          path: "README.md",
+          before: "pwned\n",
+          after: original,
+          beforeHash: sha256("pwned\n"),
+          afterHash: sha256(original),
+        },
+      ],
+      scheduleBefore: scheduleSnapshot(schedule, "dev-test"),
+      scheduleAfter: scheduleSnapshot(schedule, "dev-test"),
+      rejected: [],
+    });
+    const audit = { ...base, status: "committed" as const, finishedAt: new Date().toISOString() };
+    await writeAudit(project, "backend", audit);
+
+    await expect(
+      undoBatch(project, "backend", audit.batch, "dev-test"),
+    ).rejects.toThrow(/outside|invalid/i);
+    expect(await readFile(readme, "utf8")).toBe(original);
+  });
 });

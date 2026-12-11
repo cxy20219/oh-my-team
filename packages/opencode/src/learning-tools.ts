@@ -45,6 +45,7 @@ const MANUAL_WORKER_COOLDOWN_MS = 60_000;
 const REVIEW_MAX_CANDIDATES = 8;
 
 const dailyAttempts = new Map<string, string>();
+const dailyInFlight = new Set<string>();
 
 function optionFlag(ctx: Ctx, key: string): boolean {
   return ctx.options[key] === true;
@@ -226,7 +227,7 @@ async function runReview(
     await withMemoryProjectLock(root, () => reconcileAudits(root, role.role)).catch((error) => {
       log(root, "WARN", "learning audit reconcile failed", { role: role.role }, error);
     });
-    if (role.role !== "chief") {
+    if (!internal && role.role !== "chief") {
       const quota = await reserveManualQuota(root, role.role);
       if (!quota.ok) throw new Error(quota.reason ?? "worker manual review unavailable");
     }
@@ -398,10 +399,10 @@ export async function runDailyLearning(
     return { ran: false, reason: "already-reviewed" };
   }
   const key = `${root}:${role.role}`;
-  if (dailyAttempts.get(key) === today) {
+  if (dailyInFlight.has(key)) {
     return { ran: false, reason: "already-attempted" };
   }
-  dailyAttempts.set(key, today);
+  dailyInFlight.add(key);
   try {
     const result = await runReview(
       ctx,
@@ -413,20 +414,16 @@ export async function runDailyLearning(
       true,
       parseDailyReflectModel(ctx.options.dailyReflectModel),
     );
-    const deviceID = await learningDeviceID(root);
     const skipped = result.metadata?.status === "skipped";
-    await mergeSchedule(root, role.role, {
-      deviceID,
-      lastReviewDate: today,
-      lastReviewAt: new Date().toISOString(),
-      lastReviewBy: role.role,
-      lastCheckedAt: new Date().toISOString(),
-      lastResult: skipped ? "skipped-no-new" : "committed",
-    });
+    // skipped-no-new only records that today was checked. It must not advance
+    // lastReviewDate, otherwise later messages today would never be reviewed.
+    // A successful run already wrote the committed schedule inside runReview.
     return { ran: true, reason: skipped ? "skipped-no-new" : "committed" };
   } catch (error) {
     await markFailed(root, role.role);
     throw error;
+  } finally {
+    dailyInFlight.delete(key);
   }
 }
 
