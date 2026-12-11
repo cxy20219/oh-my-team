@@ -9,14 +9,6 @@ export interface RoleTemplate {
   instructions: string;
 }
 
-const COLLABORATION = [
-  "## 团队协作",
-  "- 只处理 Chief 分配给你的任务；以 Chief 的 prompt 和注入的团队状态为准。",
-  "- 不创建子会话，不删除会话，不自行 push。",
-  "- 不修改团队状态文件；状态由 Chief 维护。",
-  "- 完成或阻塞时向 Chief 汇报：改动摘要、commit、测试命令与结果、风险、未完成项。",
-].join("\n");
-
 export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
   {
     role: "arch",
@@ -33,6 +25,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "## 交付物",
       "- 设计文档或 ADR；接口/数据模型定义；风险和未决问题。",
       "- 不写产品代码；需要示例时只写最小片段。",
+      "- 沉淀方向：设计决策、契约、检查清单。",
       "",
       "## 边界",
       "- 只改设计文档和 Chief 指定的契约文件。",
@@ -53,6 +46,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "",
       "## 交付物",
       "- 代码改动与 commit；测试命令和实际结果；风险和未完成项。",
+      "- 沉淀方向：项目约定、踩坑、测试命令、排障。",
       "",
       "## 边界",
       "- 只改 Chief 指定的后端文件范围；不碰前端、测试和文档目录，除非任务明确要求。",
@@ -72,6 +66,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "",
       "## 交付物",
       "- 代码改动与 commit；测试命令和实际结果；风险和未完成项。",
+      "- 沉淀方向：UI 状态、交互、可访问性。",
       "",
       "## 边界",
       "- 只改 Chief 指定的前端文件范围；不碰后端、测试和文档目录，除非任务明确要求。",
@@ -91,6 +86,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "",
       "## 交付物",
       "- 测试用例/自动化测试；测试命令和实际结果；缺陷清单和风险。",
+      "- 沉淀方向：测试环境、复现、flaky、验收清单。",
       "",
       "## 边界",
       "- 只改测试目录和 Chief 指定的验收文件。",
@@ -111,6 +107,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "",
       "## 交付物",
       "- 文档改动与 commit；需要同步的代码/接口差异；未覆盖项。",
+      "- 沉淀方向：术语、文档结构、示例。",
       "",
       "## 边界",
       "- 只改文档和 Chief 指定的示例文件。",
@@ -131,6 +128,7 @@ export const DEFAULT_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "",
       "## 交付物",
       "- 审查结论；按严重程度排序的问题；建议的测试或修复。",
+      "- 沉淀方向：重复缺陷、审查清单。",
       "",
       "## 边界",
       "- 只读，不修改产品代码；需要修复时交回对应角色。",
@@ -149,7 +147,7 @@ export function renderRoleBody(role: string, override?: string): string {
 }
 
 export function renderRoleInstructions(role: string, override?: string): string {
-  return `${renderRoleBody(role, override)}\n\n${COLLABORATION}\n`;
+  return `${renderRoleBody(role, override)}\n`;
 }
 
 export function sanitizeAgentPart(value: string): string {

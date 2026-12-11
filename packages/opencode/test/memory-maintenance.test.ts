@@ -59,8 +59,32 @@ describe("memory maintenance", () => {
     expect(await readQueue(project)).toHaveLength(0);
   });
 
-  it("drops legacy review queue items without calling the model", async () => {
+  it("keeps skill entries and removes one-off state in tidy prompt", async () => {
     const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await enqueue(project, { kind: "agent", role: "backend" }, "tidy", 50);
+    let prompt = "";
+    const ctx = {
+      session: {
+        context: async () => [],
+        generate: async (input: { prompt: string }) => {
+          prompt = input.prompt;
+          return { text: '{"ops":[]}' };
+        },
+      },
+    } as unknown as Ctx;
+    await runMaintenance(
+      ctx,
+      project,
+      { role: "backend", scope: { kind: "agent", role: "backend" } },
+      "ses_backend",
+    );
+    expect(prompt).toContain("Preserve `[skill]` entries");
+    expect(prompt).toContain("Do not merge different rules");
+    expect(prompt).toContain("Remove one-off task status");
+  });
+
+  it("drops legacy review queue items without calling the model", async () => {    const project = await root();
     await ensureProjectWorkspace(project, "main");
     await enqueue(project, { kind: "team" }, "review", 45);
     let generates = 0;
