@@ -182,5 +182,7 @@ describe("learning extract", () => {
     expect(prompt).toContain("Memory ops: max 5");
     expect(prompt).toContain("skill ops: max 2");
     expect(prompt).toContain("`[skill]`");
+    expect(prompt).toContain("Write memory and skill content");
+    expect(prompt).toContain("Keep commands, identifiers, paths, code, and proper nouns");
   });
 });
