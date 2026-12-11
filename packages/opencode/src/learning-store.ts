@@ -129,6 +129,7 @@ export interface LearningCandidate {
   contentHash: string;
   auditBatch?: string | null;
   promotedSkillID?: string | null;
+  appliedAt?: string;
   trust?: "untrusted";
   [key: string]: unknown;
 }
@@ -728,6 +729,9 @@ export function mergeCandidate(
     evidence: [...new Set([...existing.evidence, ...candidate.evidence])].sort(),
     confidence: Math.max(existing.confidence ?? 0, candidate.confidence ?? 0),
     updatedAt: laterIso(existing.updatedAt, candidate.updatedAt) ?? candidate.updatedAt,
+    ...((laterIso(existing.appliedAt ?? null, candidate.appliedAt ?? null)) !== null
+      ? { appliedAt: laterIso(existing.appliedAt ?? null, candidate.appliedAt ?? null)! }
+      : {}),
     auditBatch:
       (status === candidate.status
         ? (candidate.auditBatch ?? existing.auditBatch)

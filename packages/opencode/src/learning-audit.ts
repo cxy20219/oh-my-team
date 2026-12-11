@@ -321,7 +321,7 @@ function memoryScopeFor(input: CommitReviewInput): MemoryScope {
     : { kind: "agent", role: input.agent };
 }
 
-function memoryOpsFromCandidates(candidates: LearningCandidate[]): MemoryOp[] {
+export function memoryOpsFromCandidates(candidates: LearningCandidate[]): MemoryOp[] {
   const ops: MemoryOp[] = [];
   for (const candidate of candidates) {
     if (candidate.kind !== "memory" || !Array.isArray(candidate.ops)) continue;

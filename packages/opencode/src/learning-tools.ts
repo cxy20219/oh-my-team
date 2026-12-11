@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { escapeBoundaryText } from "@oh-my-team/core";
+import { existsSync } from "node:fs";
+import { escapeBoundaryText, type MemoryScope } from "@oh-my-team/core";
 import {
   assertTeamAgentID,
   resolveTeamRole,
@@ -20,6 +21,7 @@ import { notifyLearningCandidates, type LearningNotice } from "./learning-notify
 import { validateSkillFiles, type SkillFile } from "./skill-files.js";
 import {
   commitReview,
+  memoryOpsFromCandidates,
   reconcileAudits,
   undoBatch,
 } from "./learning-audit.js";
@@ -46,7 +48,14 @@ import {
   promoteSkillCandidate,
   rejectLearningCandidate,
 } from "./learning-promote.js";
-import { listSkills, readEntries, withMemoryProjectLock } from "./memory-store.js";
+import {
+  listSkills,
+  mutateMemory,
+  readEntries,
+  roleDir,
+  withMemoryProjectLock,
+  writeMemory,
+} from "./memory-store.js";
 import { log } from "./logger.js";
 import type { Ctx } from "./state-sync.js";
 
@@ -311,6 +320,83 @@ async function createSkillCandidate(
     },
   );
   return { duplicate: false, candidate: candidate.candidate, notified };
+}
+
+async function applyMemoryCandidate(
+  root: string,
+  candidateRole: string,
+  callerRole: string,
+  id: string,
+): Promise<{ candidate: LearningCandidate; scope: MemoryScope; revision: number }> {
+  const candidate = await readCandidate(root, candidateRole, id);
+  if (!candidate) throw new Error(`learning candidate ${id} not found`);
+  if (candidate.kind !== "memory") {
+    throw new Error(`candidate ${id} is not a memory candidate`);
+  }
+  if (candidate.status !== "draft") {
+    throw new Error(`candidate ${id} is already ${candidate.status}`);
+  }
+  const ops = memoryOpsFromCandidates([candidate]);
+  if (ops.length === 0) throw new Error(`candidate ${id} has no memory ops`);
+  const scope: MemoryScope =
+    candidate.scope === "team"
+      ? { kind: "team" }
+      : {
+          kind: "agent",
+          role: candidate.scope.startsWith("agent:")
+            ? candidate.scope.slice("agent:".length)
+            : candidate.role,
+        };
+  if (scope.kind === "agent") {
+    if (!scope.role || !existsSync(roleDir(root, scope.role))) {
+      throw new Error(`unknown target role: ${scope.role ?? "(empty)"}`);
+    }
+  } else if (candidate.role && !existsSync(roleDir(root, candidate.role))) {
+    throw new Error(`unknown target role: ${candidate.role}`);
+  }
+
+  return withMemoryProjectLock(root, async () => {
+    const before = await readEntries(root, scope);
+    for (const op of ops) {
+      if (op.op === "add") continue;
+      if (!before.some((entry) => entry.id === op.id)) {
+        throw new Error(`memory target not found: ${op.id}`);
+      }
+    }
+    const mutation = await mutateMemory(
+      root,
+      scope,
+      () => ({ ops, reason: "learning-apply" }),
+      callerRole,
+      { projectLockHeld: true },
+    );
+    if (mutation.removed.length > 0) {
+      await writeMemory(root, scope, before, {
+        by: callerRole,
+        op: "learning-apply-rollback",
+        reason: "learning apply overflow",
+      });
+      throw new Error("learning apply overflowed memory; no changes were applied");
+    }
+    const now = new Date().toISOString();
+    let written: LearningCandidate;
+    try {
+      written = await writeCandidate(root, candidateRole, {
+        ...candidate,
+        status: "promoted",
+        appliedAt: now,
+        updatedAt: now,
+      });
+    } catch (error) {
+      await writeMemory(root, scope, before, {
+        by: callerRole,
+        op: "learning-apply-rollback",
+        reason: "learning apply candidate write failed",
+      });
+      throw error;
+    }
+    return { candidate: written, scope, revision: mutation.revision };
+  });
 }
 
 function optionFlag(ctx: Ctx, key: string): boolean {
@@ -842,6 +928,40 @@ export async function registerLearningTools(
     });
 
     editor.add({
+      name: "apply",
+      description:
+        "Apply a draft memory candidate to its agent or team memory (Chief only).",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          role: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["id", "role"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { id: string; role?: string };
+        const role = targetRole(caller, value.role);
+        const result = await applyMemoryCandidate(root, role, caller.role, value.id);
+        const scope = result.scope.kind === "team" ? "team" : `agent:${result.scope.role}`;
+        return {
+          content: `learning_apply: committed candidate=${result.candidate.id} scope=${scope} revision=${result.revision}`,
+          metadata: {
+            candidate: result.candidate.id,
+            scope,
+            revision: result.revision,
+          },
+        };
+      },
+    });
+
+    editor.add({
       name: "promote",
       description:
         "Promote a draft skill candidate to active skills.json + SKILL.md (Chief only).",
@@ -901,7 +1021,7 @@ export async function registerLearningTools(
     editor.add({
       name: "candidates",
       description:
-        "Chief review entry: list draft learning candidates; bodies are returned only with includeBody. Promote or reject with learning.promote / learning.reject.",
+        "Chief review entry: list draft learning candidates; bodies are returned only with includeBody. Promote skill candidates with learning.promote, reject with learning.reject, and apply memory candidates with learning.apply.",
       input: {
         type: "object",
         properties: {
