@@ -55,7 +55,7 @@ async function docsEntries(root, indexFile) {
   const files = await walkAbsolute(join(root, "docs"), (path) => path.endsWith(".md"));
   const entries = await Promise.all(
     files
-      .filter((file) => file !== indexFile)
+      .filter((file) => file !== indexFile && !file.includes("/docs/archive/"))
       .map(async (file) => {
         const text = await readText(file);
         return {

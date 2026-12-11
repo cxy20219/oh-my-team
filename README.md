@@ -216,6 +216,7 @@ pnpm curate --dry-run   # default applies; --dry-run previews
 - [Install in OpenCode](docs/install.md)
 - [Final plan](docs/plans/final-plan-v2.md)
 - [Cleanup inventory](docs/audits/p0-inventory.md)
+- [Full index](docs/INDEX.md)
 
 ## License
 

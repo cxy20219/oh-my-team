@@ -27,6 +27,7 @@ import {
 import { runMaintenance } from "./memory-maintenance.js";
 import { containsSecretText } from "./learning-extract.js";
 import { runDailyLearning } from "./learning-tools.js";
+import { maybeRunWeeklyCurator } from "./learning-curate.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import { recordAssistantSnapshot } from "./session-latest.js";
 import { resolveTeamRole, type TeamRole } from "./team-role.js";
@@ -100,6 +101,16 @@ export async function applyInstantMemory(
     `instant:${role.role}`,
   );
   return true;
+}
+
+/** ISO week key; tidy runs weekly (or on overflow), not every day. */
+export function weekKey(date = new Date()): string {
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
 }
 
 function idleDebounced(root: string, sessionID: string, now = Date.now()): boolean {
@@ -352,18 +363,25 @@ export async function registerMemoryHooks(
         log(root, "ERROR", "daily learning review failed", { role: role.role }, error);
       }
     }
+    if (ctx.options.curatorAuto !== false) {
+      try {
+        await maybeRunWeeklyCurator(root);
+      } catch (error) {
+        log(root, "ERROR", "weekly curator failed", undefined, error);
+      }
+    }
     // L1 must stay model-free: a write in this pass must not immediately
     // enqueue a tidy that would call the maintenance model.
     if (!instantWrote) {
-      const today = new Date().toISOString().slice(0, 10);
+      const week = weekKey();
       const tidied = await readTidyState(root);
       const ownEntries = await readEntries(root, role.scope);
-      if (ownEntries.length > 0 && tidied[`agent:${role.role}`] !== today) {
+      if (ownEntries.length > 0 && tidied[`agent:${role.role}`] !== week) {
         await enqueue(root, role.scope, "tidy", role.role === "chief" ? 30 : 20);
       }
       if (role.role === "chief") {
         const teamEntries = await readEntries(root, { kind: "team" });
-        if (teamEntries.length > 0 && tidied.team !== today) {
+        if (teamEntries.length > 0 && tidied.team !== week) {
           await enqueue(root, { kind: "team" }, "tidy", 20);
         }
       }

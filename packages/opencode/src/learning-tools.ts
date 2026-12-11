@@ -50,7 +50,43 @@ function optionFlag(ctx: Ctx, key: string): boolean {
   return ctx.options[key] === true;
 }
 
-async function generate(ctx: Ctx, sessionID: string, prompt: string): Promise<string> {
+export type DailyReflectModel = {
+  providerID: string;
+  id: string;
+  variant?: string;
+};
+
+/** Accept "provider/model#variant" or { providerID, id, variant }. */
+export function parseDailyReflectModel(value: unknown): DailyReflectModel | undefined {
+  if (typeof value === "string") {
+    const [providerID, rest] = value.split("/");
+    if (!providerID || !rest) return undefined;
+    const [id, variant] = rest.split("#");
+    if (!id) return undefined;
+    return { providerID, id, ...(variant ? { variant } : {}) };
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const item = value as { providerID?: unknown; id?: unknown; variant?: unknown };
+    if (typeof item.providerID !== "string" || typeof item.id !== "string") return undefined;
+    return {
+      providerID: item.providerID,
+      id: item.id,
+      ...(typeof item.variant === "string" ? { variant: item.variant } : {}),
+    };
+  }
+  return undefined;
+}
+
+async function generate(
+  ctx: Ctx,
+  sessionID: string,
+  prompt: string,
+  override?: DailyReflectModel,
+): Promise<string> {
+  if (override) {
+    const result = await ctx.experimental.generate.text({ model: override, prompt });
+    return result.text;
+  }
   let model: unknown;
   try {
     const info = await ctx.session.get({ sessionID });
@@ -165,6 +201,7 @@ async function runReview(
   input: { scope?: "own" | "team"; force?: boolean; dryRun?: boolean },
   context: { sessionID: string; agent?: string },
   internal = false,
+  modelOverride?: DailyReflectModel,
 ): Promise<{ content: string; metadata?: Record<string, unknown> }> {
   const scope = input.scope ?? "own";
   if (scope !== "own" && scope !== "team") throw new Error("invalid scope");
@@ -235,7 +272,7 @@ async function runReview(
 
   let raw: unknown;
   try {
-    const answer = await generate(ctx, context.sessionID, prompt);
+    const answer = await generate(ctx, context.sessionID, prompt, modelOverride);
     raw = parseLearningResult(answer);
     if (!raw) throw new Error("learning review returned no JSON");
   } catch (error) {
@@ -374,6 +411,7 @@ export async function runDailyLearning(
       { scope: "own" },
       { sessionID },
       true,
+      parseDailyReflectModel(ctx.options.dailyReflectModel),
     );
     const deviceID = await learningDeviceID(root);
     const skipped = result.metadata?.status === "skipped";
