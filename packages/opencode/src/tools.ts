@@ -1184,7 +1184,10 @@ export async function registerTools(
             root,
             session.role,
             failures.length === 0 ? "success" : "failure",
-            { ...(session.sessionID ? { sessionID: session.sessionID } : {}) },
+            {
+              ...(session.sessionID ? { sessionID: session.sessionID } : {}),
+              onlyRead: true,
+            },
           ).catch((error) => {
             log(root, "WARN", "skill outcome record failed", { role: session.role }, error);
           });
