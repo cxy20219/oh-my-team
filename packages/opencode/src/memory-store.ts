@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import {
   appendFile,
   chmod,
+  open,
   readdir,
   readFile,
   rename,
@@ -145,7 +146,24 @@ export interface SkillInfo {
   title?: string;
   description?: string;
   path: string;
+  status?: "active" | "candidate" | "retired";
+  trigger?: string[];
+  keywords?: string[];
+  confidence?: number;
+  source?: string;
+  [key: string]: unknown;
 }
+
+/** SELF-02 read-path limits for skills.json and SKILL.md. */
+export const SKILLS_FILE_MAX_BYTES = 256 * 1024;
+export const SKILLS_MAX_ENTRIES = 100;
+export const SKILL_ACTIVE_MAX = { agent: 20, team: 50 } as const;
+export const SKILL_ACTIVE_CHARS = { agent: 20_000, team: 50_000 } as const;
+export const SKILL_BODY_MAX = 4_000;
+export const SKILL_READ_MAX_BYTES = 256 * 1024;
+
+const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SKILL_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
 const ensureLocks = new Map<string, Promise<void>>();
 const writeLocks = new Map<string, Promise<void>>();
@@ -593,8 +611,8 @@ async function writeMemoryUnlocked(
   const pending = {
     id: `${Date.now()}-${scopeKey(scope)}`,
     path,
-    before: renderMemory(scope, before),
-    after: renderMemory(scope, next.entries),
+    before: renderMemory(scope, before, { escape: false }),
+    after: renderMemory(scope, next.entries, { escape: false }),
     scope: key,
   };
   await writeJson(projectRoot, memoryPaths(projectRoot).pending, pending);
@@ -883,30 +901,187 @@ export async function updateReviewed(
   });
 }
 
-export async function listSkills(root: string, role: string): Promise<SkillInfo[]> {
+function skillText(value: unknown, max: number): string | undefined {
+  if (value === undefined) return "";
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  if (Array.from(text).length > max || SKILL_CONTROL_PATTERN.test(text)) return undefined;
+  return text;
+}
+
+function skillList(value: unknown, maxItems: number, maxItem: number): string[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > maxItems) return undefined;
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") return undefined;
+    const text = item.trim();
+    const size = Array.from(text).length;
+    if (size < 2 || size > maxItem || SKILL_CONTROL_PATTERN.test(text)) return undefined;
+    result.push(text);
+  }
+  return result;
+}
+
+/**
+ * Read and validate a skills index. Candidate/retired entries are never
+ * returned. A malformed, oversized or over-budget file is rejected as a whole
+ * (never silently treated as an empty set) so it cannot be injected.
+ */
+async function readSkillIndex(
+  root: string,
+  role: string,
+): Promise<SkillInfo[] | undefined> {
   const path = join(roleDir(root, role), "skills.json");
-  checkRoot(root, path);
-  const value = await readJson<{ skills?: SkillInfo[] }>(path, { skills: [] });
-  return (value.skills ?? []).filter(
-    (skill) => skill && typeof skill.id === "string" && typeof skill.path === "string",
-  );
+  try {
+    checkRoot(root, path);
+  } catch (error) {
+    log(root, "WARN", "skills.json rejected: unsafe path", { role, path }, error);
+    return undefined;
+  }
+  let raw: Buffer;
+  try {
+    raw = await readFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    log(root, "WARN", "skills.json read failed", { role, path }, error);
+    return undefined;
+  }
+  if (raw.byteLength > SKILLS_FILE_MAX_BYTES) {
+    log(root, "WARN", "skills.json rejected: file too large", {
+      role,
+      bytes: raw.byteLength,
+      limit: SKILLS_FILE_MAX_BYTES,
+    });
+    return undefined;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.toString("utf8"));
+  } catch (error) {
+    log(root, "WARN", "skills.json rejected: invalid JSON", { role, path }, error);
+    return undefined;
+  }
+  if (!value || typeof value !== "object") {
+    log(root, "WARN", "skills.json rejected: invalid root", { role });
+    return undefined;
+  }
+  const index = value as { version?: unknown; skills?: unknown };
+  if (index.version !== undefined && index.version !== 1) {
+    log(root, "WARN", "skills.json rejected: unsupported version", {
+      role,
+      version: index.version,
+    });
+    return undefined;
+  }
+  if (!Array.isArray(index.skills)) {
+    log(root, "WARN", "skills.json rejected: skills is not an array", { role });
+    return undefined;
+  }
+  if (index.skills.length > SKILLS_MAX_ENTRIES) {
+    log(root, "WARN", "skills.json rejected: too many entries", {
+      role,
+      count: index.skills.length,
+      limit: SKILLS_MAX_ENTRIES,
+    });
+    return undefined;
+  }
+  const skills: SkillInfo[] = [];
+  const seen = new Set<string>();
+  let chars = 0;
+  for (const item of index.skills) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const status = entry.status;
+    if (status !== undefined && status !== "active") continue;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!SKILL_ID_PATTERN.test(id) || seen.has(id)) {
+      log(root, "WARN", "skill entry rejected: invalid or duplicate id", { role, id });
+      continue;
+    }
+    if (entry.path !== `skills/${id}/SKILL.md`) {
+      log(root, "WARN", "skill entry rejected: invalid path", { role, id });
+      continue;
+    }
+    const title = skillText(entry.title, 120);
+    const description = skillText(entry.description, 300);
+    const trigger = skillList(entry.trigger, 8, 64);
+    const keywords = skillList(entry.keywords, 20, 64);
+    if (title === undefined || description === undefined || !trigger || !keywords) {
+      log(root, "WARN", "skill entry rejected: invalid metadata", { role, id });
+      continue;
+    }
+    const skill: SkillInfo = {
+      id,
+      path: entry.path,
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(trigger.length > 0 ? { trigger } : {}),
+      ...(keywords.length > 0 ? { keywords } : {}),
+      ...(typeof entry.confidence === "number" ? { confidence: entry.confidence } : {}),
+      ...(typeof entry.source === "string" ? { source: entry.source } : {}),
+      status: "active",
+    };
+    const size =
+      Array.from(id).length +
+      Array.from(title).length +
+      Array.from(description).length +
+      Array.from(entry.path).length;
+    seen.add(id);
+    chars += size;
+    skills.push(skill);
+  }
+  const max = SKILL_ACTIVE_MAX.agent;
+  if (skills.length > max || chars > SKILL_ACTIVE_CHARS.agent) {
+    log(root, "WARN", "skills.json rejected: active budget exceeded", {
+      role,
+      count: skills.length,
+      chars,
+      maxEntries: max,
+      maxChars: SKILL_ACTIVE_CHARS.agent,
+    });
+    return undefined;
+  }
+  return skills;
+}
+
+export async function listSkills(root: string, role: string): Promise<SkillInfo[]> {
+  return (await readSkillIndex(root, role)) ?? [];
 }
 
 export async function readSkill(
   root: string,
   role: string,
   skillID: string,
-): Promise<{ info: SkillInfo; content: string } | undefined> {
+): Promise<{ info: SkillInfo; content: string; truncated: boolean } | undefined> {
+  if (!SKILL_ID_PATTERN.test(skillID)) return undefined;
   const skills = await listSkills(root, role);
   const info = skills.find((skill) => skill.id === skillID);
   if (!info) return undefined;
-  const path = resolve(join(roleDir(root, role), info.path));
-  checkRoot(root, path);
-  assertProjectLocal(roleDir(root, role), path);
+  const base = roleDir(root, role);
+  const path = resolve(join(base, info.path));
+  let handle;
   try {
-    return { info, content: await readFile(path, "utf8") };
-  } catch {
+    checkRoot(root, path);
+    assertProjectLocal(base, path);
+    const link = await stat(path);
+    if (!link.isFile()) return undefined;
+    handle = await open(path, "r");
+    const buffer = Buffer.alloc(SKILL_READ_MAX_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const truncated = bytesRead > SKILL_READ_MAX_BYTES || link.size > SKILL_READ_MAX_BYTES;
+    return {
+      info,
+      content: buffer.subarray(0, Math.min(bytesRead, SKILL_READ_MAX_BYTES)).toString("utf8"),
+      truncated,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      log(root, "WARN", "skill body read failed", { role, skillID, path }, error);
+    }
     return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 

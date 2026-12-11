@@ -255,6 +255,7 @@ describe("plugin init lifecycle", () => {
     await command.execute({ sessionID: "ses_chief" });
     expect(run.tools.has("spawn")).toBe(true);
     expect(run.tools.has("remember")).toBe(true);
+    expect(run.tools.has("review")).toBe(true);
     expect(run.bus.subscribeCount).toBe(1);
   });
 });
