@@ -206,14 +206,21 @@ export async function injectMemory(
     };
     await writeSnapshot(root, sessionID, next);
   });
-  injectionLocks.set(
-    key,
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
   );
-  await run;
+  injectionLocks.set(key, tail);
+  try {
+    await run;
+  } finally {
+    if (injectionLocks.get(key) === tail) injectionLocks.delete(key);
+  }
+}
+
+/** Test/diagnostic helper for the per-session injection queue map. */
+export function injectionLockCount(): number {
+  return injectionLocks.size;
 }
 
 export async function registerMemoryHooks(

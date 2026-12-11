@@ -27,6 +27,7 @@ import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
 import {
+  deleteSnapshot,
   ensureProjectWorkspace,
   ensureAgentWorkspace,
   invalidateProjectWorkspaceCache,
@@ -34,6 +35,7 @@ import {
   readEntries,
 } from "./memory-store.js";
 import { invalidateRoleSessionCache } from "./cross-device.js";
+import { forgetAssistantSnapshot } from "./session-latest.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
@@ -308,6 +310,14 @@ async function handleEvent(
 ): Promise<void> {
   const sessionID = event.data?.sessionID;
   if (!sessionID) return;
+  if (event.type === "session.deleted") {
+    forgetAssistantSnapshot(sessionID);
+    invalidateRoleSessionCache(root);
+    await deleteSnapshot(root, sessionID).catch((error) => {
+      log(root, "ERROR", "snapshot cleanup failed", { sessionID }, error);
+    });
+    return;
+  }
   let notify = false;
   const saved = await updateTeamState(root, (state) => {
     const session = state.sessions.find((item) => item.sessionID === sessionID);
@@ -417,6 +427,7 @@ export async function watchEvents(
       "session.execution.failed",
       "session.execution.interrupted",
       "session.idle",
+      "session.deleted",
       "permission.asked",
       "form.created",
     ],

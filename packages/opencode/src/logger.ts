@@ -115,7 +115,16 @@ export async function writeLog(
     .then(() => append(file, line, maxBytes, maxBackups))
     .catch(() => undefined);
   queues.set(file, run);
-  await run;
+  try {
+    await run;
+  } finally {
+    if (queues.get(file) === run) queues.delete(file);
+  }
+}
+
+/** Test/diagnostic helper for the per-log-file write queue map. */
+export function logQueueDepth(): number {
+  return queues.size;
 }
 
 /** Fire-and-forget logging for hot paths. */

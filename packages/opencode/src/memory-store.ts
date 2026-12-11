@@ -169,6 +169,11 @@ export function invalidateProjectWorkspaceCache(root?: string): void {
   }
 }
 
+/** Test/diagnostic helper for per-project lock-map retention. */
+export function memoryLockCount(): number {
+  return ensureLocks.size + writeLocks.size + projectLocks.size;
+}
+
 function projectWorkspaceReady(root: string): boolean {
   const paths = memoryPaths(root);
   return [
@@ -225,15 +230,13 @@ function lock<T>(
 ): Promise<T> {
   const previous = map.get(key) ?? Promise.resolve();
   const run = previous.then(work);
-  map.set(
-    key,
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
   );
+  map.set(key, tail);
   return run.finally(() => {
-    if (map.get(key) === undefined) return;
+    if (map.get(key) === tail) map.delete(key);
   });
 }
 
@@ -510,6 +513,8 @@ export async function readEntriesWithRevision(
   };
 }
 
+export const MAX_SNAPSHOTS = 200;
+
 export async function readSnapshot(
   root: string,
   sessionID: string,
@@ -517,6 +522,41 @@ export async function readSnapshot(
   const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
   checkRoot(root, path);
   return readJson<MemorySnapshot | undefined>(path, undefined);
+}
+
+export async function deleteSnapshot(root: string, sessionID: string): Promise<void> {
+  const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
+  checkRoot(root, path);
+  await rm(path, { force: true });
+}
+
+/** Keep the snapshot directory bounded by file count, oldest first. */
+export async function pruneSnapshots(
+  root: string,
+  keep = MAX_SNAPSHOTS,
+): Promise<number> {
+  const dir = memoryPaths(root).snapshots;
+  checkRoot(root, dir);
+  let files: string[];
+  try {
+    files = (await readdir(dir)).filter((file) => file.endsWith(".json"));
+  } catch {
+    return 0;
+  }
+  if (files.length <= keep) return 0;
+  const stats = await Promise.all(
+    files.map(async (file) => {
+      try {
+        return { file, mtime: (await stat(join(dir, file))).mtimeMs };
+      } catch {
+        return { file, mtime: 0 };
+      }
+    }),
+  );
+  stats.sort((a, b) => a.mtime - b.mtime);
+  const remove = stats.slice(0, Math.max(0, stats.length - keep));
+  await Promise.all(remove.map((item) => rm(join(dir, item.file), { force: true })));
+  return remove.length;
 }
 
 export async function writeSnapshot(
@@ -527,6 +567,7 @@ export async function writeSnapshot(
   const path = join(memoryPaths(root).snapshots, `${sessionID}.json`);
   checkRoot(root, path);
   await writeJson(root, path, snapshot);
+  await pruneSnapshots(root);
 }
 
 async function writeMemoryUnlocked(
