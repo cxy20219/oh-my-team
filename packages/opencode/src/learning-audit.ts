@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, rm } from "node:fs/promises";
-import { dirname, join, relative, sep } from "node:path";
+import { lstat, readFile, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertProjectLocal,
   ensurePrivateDir,
@@ -11,6 +11,7 @@ import type { LearningBatch } from "./learning-cursor.js";
 import { commitCursor, dateKey } from "./learning-cursor.js";
 import {
   candidateFilePath,
+  learningPaths,
   listAudits,
   mergeCandidate,
   mergeSchedule,
@@ -32,6 +33,8 @@ import { log } from "./logger.js";
 
 const SNAPSHOT_MAX = 32 * 1024;
 const BATCH_SNAPSHOT_MAX = 128 * 1024;
+const CANDIDATE_FILE_PATTERN = /^cand-[0-9a-f]{12}\.json$/;
+const SKILL_FILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}\/SKILL\.md$/;
 
 export interface ScheduleSnapshot {
   deviceID: string;
@@ -100,6 +103,90 @@ function auditPath(root: string, role: string, batch: string): string {
 
 function relativePath(root: string, path: string): string {
   return relative(root, path).split(sep).join("/");
+}
+
+function isOutside(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+/** Reject symlinks in every existing component of `target`. */
+async function assertNoSymlinkSegments(root: string, target: string): Promise<void> {
+  const rootPath = resolve(root);
+  const targetPath = resolve(target);
+  const rel = relative(rootPath, targetPath);
+  if (isOutside(rel)) throw new Error(`path escapes project root: ${target}`);
+  if (!rel) return;
+  let current = rootPath;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) {
+        throw new Error(`symbolic link is not allowed: ${current}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw error;
+    }
+  }
+}
+
+/**
+ * Audit changes may only touch learning-owned state:
+ * - review batches: one candidate JSON directly under this role's candidates;
+ * - promote batches: this role's skills.json or skills/<id>/SKILL.md.
+ * Anything else (README, source, state, project.json, other roles) is refused.
+ */
+async function auditChangePath(
+  root: string,
+  role: string,
+  kind: LearningAudit["kind"],
+  value: unknown,
+): Promise<string> {
+  if (typeof value !== "string" || !value.trim() || isAbsolute(value)) {
+    throw new Error(`invalid audit change path: ${String(value)}`);
+  }
+  if (kind !== "review" && kind !== "promote") {
+    throw new Error(`unsupported audit kind: ${kind}`);
+  }
+  const resolved = resolve(root, value);
+  assertProjectLocal(root, resolved);
+  await assertNoSymlinkSegments(root, resolved);
+
+  const paths = learningPaths(root, role);
+  if (kind === "review") {
+    const rel = relative(resolve(paths.candidates), resolved).split(sep).join("/");
+    if (isOutside(rel) || !rel || rel.includes("/") || !CANDIDATE_FILE_PATTERN.test(rel)) {
+      throw new Error(`audit change is outside learning candidates: ${value}`);
+    }
+    return resolved;
+  }
+
+  const roleRoot = dirname(resolve(paths.learning));
+  if (resolved === join(roleRoot, "skills.json")) return resolved;
+  const rel = relative(join(roleRoot, "skills"), resolved).split(sep).join("/");
+  if (isOutside(rel) || !SKILL_FILE_PATTERN.test(rel)) {
+    throw new Error(`audit change is outside learning skills: ${value}`);
+  }
+  return resolved;
+}
+
+async function auditChangePaths(
+  root: string,
+  role: string,
+  audit: LearningAudit,
+): Promise<string[]> {
+  if (audit.agent !== role) {
+    throw new Error(`audit agent ${audit.agent} does not match role ${role}`);
+  }
+  const paths: string[] = [];
+  for (const change of audit.changes) {
+    if (!change || typeof change !== "object") {
+      throw new Error("invalid audit change entry");
+    }
+    paths.push(await auditChangePath(root, role, audit.kind, change.path));
+  }
+  return paths;
 }
 
 export function beginAudit(input: {
@@ -289,10 +376,10 @@ export async function undoBatch(
   if (audit.deviceID !== deviceID) {
     throw new Error("cannot undo another device's learning batch");
   }
+  const paths = await auditChangePaths(root, role, audit);
   const current = new Map<string, string | null>();
-  for (const change of audit.changes) {
-    const path = join(root, change.path);
-    assertProjectLocal(root, path);
+  for (const [index, change] of audit.changes.entries()) {
+    const path = paths[index]!;
     const text = await readText(path);
     if ((text === null ? null : sha256(text)) !== change.afterHash) {
       throw new Error(`candidate changed since review: ${change.path}`);
@@ -308,8 +395,8 @@ export async function undoBatch(
   }
 
   const restored: string[] = [];
-  for (const change of [...audit.changes].reverse()) {
-    const path = join(root, change.path);
+  for (const [index, change] of [...audit.changes.entries()].reverse()) {
+    const path = paths[index]!;
     if (change.before === null) {
       await rm(path, { force: true });
     } else {
@@ -363,17 +450,34 @@ export async function undoBatch(
 export async function reconcileAudits(
   root: string,
   role: string,
-): Promise<{ committed: number; rolledBack: number; removed: number }> {
+): Promise<{ committed: number; rolledBack: number; removed: number; invalid: number }> {
   const audits = await listAudits(root, role);
   let committed = 0;
   let rolledBack = 0;
   let removed = 0;
+  let invalid = 0;
   for (const audit of audits) {
     if (audit.status !== "prepared") continue;
     if (audit.kind !== "review") continue;
+    let paths: string[];
+    try {
+      paths = await auditChangePaths(root, role, audit);
+    } catch (error) {
+      invalid += 1;
+      await writeAudit(root, role, {
+        ...audit,
+        status: "failed",
+        finishedAt: nowIso(),
+        stats: { ...audit.stats, error: `invalid audit change: ${String(error)}` },
+      }).catch((writeError) => {
+        log(root, "ERROR", "invalid audit status write failed", { role, batch: audit.batch }, writeError);
+      });
+      log(root, "WARN", "prepared audit rejected", { role, batch: audit.batch }, error);
+      continue;
+    }
     const states: Array<"after" | "before" | "other"> = [];
-    for (const change of audit.changes) {
-      const path = join(root, change.path);
+    for (const [index, change] of audit.changes.entries()) {
+      const path = paths[index]!;
       let text: string | null = null;
       try {
         text = await readFile(path, "utf8");
@@ -399,8 +503,8 @@ export async function reconcileAudits(
       continue;
     }
     if (states.some((state) => state === "after")) {
-      for (const change of [...audit.changes].reverse()) {
-        const path = join(root, change.path);
+      for (const [index, change] of [...audit.changes.entries()].reverse()) {
+        const path = paths[index]!;
         if (change.before === null) await rm(path, { force: true });
         else await writeTextAtomic(root, path, change.before);
       }
@@ -416,5 +520,5 @@ export async function reconcileAudits(
     await rm(auditPath(root, role, audit.batch), { force: true });
     removed += 1;
   }
-  return { committed, rolledBack, removed };
+  return { committed, rolledBack, removed, invalid };
 }
