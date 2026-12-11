@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   TEAM_STATUSES,
@@ -10,6 +10,11 @@ import {
 } from "./types.js";
 
 export const TEAM_DIR = ".oh-my-team";
+
+export const MARK_LIMITS = {
+  current: 500,
+  blocker: 2_000,
+} as const;
 
 export function nowIso(): string {
   return new Date().toISOString();
@@ -29,6 +34,21 @@ export function sessionStateFile(projectRoot: string): string {
 
 export function worktreesDir(projectRoot: string): string {
   return join(teamRoot(projectRoot), "worktrees");
+}
+
+/**
+ * Runtime data can contain user facts, paths and session IDs. Create owned
+ * directories as 0700 and correct the mode explicitly instead of trusting the
+ * process umask.
+ */
+export async function ensurePrivateDir(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  await chmod(path, 0o700).catch(() => undefined);
+}
+
+export async function writePrivateFile(path: string, text: string): Promise<void> {
+  await writeFile(path, text, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600).catch(() => undefined);
 }
 
 function isOutside(rel: string): boolean {
@@ -117,9 +137,9 @@ export async function writeTeamState(
   assertProjectLocal(projectRoot, stateFile(projectRoot));
   const next: TeamState = { ...state, updatedAt: nowIso() };
   const path = stateFile(projectRoot);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  await writePrivateFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
   await rename(tmp, path);
   return next;
 }
@@ -200,8 +220,18 @@ export async function markSession(
       }
       session.status = patch.status;
     }
-    if (patch.current !== undefined) session.current = patch.current;
-    if (patch.blocker !== undefined) session.blocker = patch.blocker;
+    if (patch.current !== undefined) {
+      if (patch.current.length > MARK_LIMITS.current) {
+        throw new Error(`current exceeds ${MARK_LIMITS.current} characters`);
+      }
+      session.current = patch.current;
+    }
+    if (patch.blocker !== undefined) {
+      if (patch.blocker.length > MARK_LIMITS.blocker) {
+        throw new Error(`blocker exceeds ${MARK_LIMITS.blocker} characters`);
+      }
+      session.blocker = patch.blocker;
+    }
     if (patch.promptedAt !== undefined) session.promptedAt = patch.promptedAt;
     if (patch.sessionID !== undefined) session.sessionID = patch.sessionID;
     if (patch.directory !== undefined) session.directory = patch.directory;
@@ -214,8 +244,11 @@ export async function markSession(
   return saved;
 }
 
-function mdCell(value: string): string {
-  return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+function mdCell(value: string, limit: number): string {
+  const flat = value.replaceAll("|", "\\|").replaceAll("\n", " ");
+  const chars = Array.from(flat);
+  if (chars.length <= limit) return flat;
+  return `${chars.slice(0, limit).join("")}…[truncated ${chars.length - limit}]`;
 }
 
 export function renderSessionState(state: TeamState): string {
@@ -231,12 +264,15 @@ export function renderSessionState(state: TeamState): string {
   ];
   for (const session of state.sessions) {
     lines.push(
-      `| ${mdCell(session.role)} | ${mdCell(session.title)} | ${mdCell(
+      `| ${mdCell(session.role, 120)} | ${mdCell(session.title, 200)} | ${mdCell(
         session.sessionID ?? "",
-      )} | ${session.status} | ${mdCell(session.current)} | ${mdCell(
+        128,
+      )} | ${session.status} | ${mdCell(session.current, MARK_LIMITS.current)} | ${mdCell(
         session.directory,
-      )} | ${mdCell(session.blocker)} | ${session.updatedAt} | ${mdCell(
+        1_000,
+      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} | ${session.updatedAt} | ${mdCell(
         session.agent ?? "",
+        200,
       )} |`,
     );
   }
@@ -250,9 +286,9 @@ export async function publishSessionState(
 ): Promise<string> {
   const path = sessionStateFile(projectRoot);
   assertProjectLocal(projectRoot, path);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, renderSessionState(state), "utf8");
+  await writePrivateFile(tmp, renderSessionState(state));
   await rename(tmp, path);
   return path;
 }

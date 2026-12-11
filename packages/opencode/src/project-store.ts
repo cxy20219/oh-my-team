@@ -1,14 +1,16 @@
 import { existsSync } from "node:fs";
-import { readFile, readdir, rename, writeFile, mkdir } from "node:fs/promises";
+import { readFile, readdir, rename } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   assertProjectLocal,
   DEFAULT_ROLE_TEMPLATES,
+  ensurePrivateDir,
   readTeamState,
   roleAgentID,
   roleAgentIDForProject,
   sanitizeAgentPart,
+  writePrivateFile,
 } from "@oh-my-team/core";
 import { currentBranch, git } from "./git.js";
 
@@ -195,9 +197,9 @@ export async function ensureProjectInfo(
   if (before !== after) {
     const path = projectFile(root);
     assertProjectLocal(root, path);
-    await mkdir(dirname(path), { recursive: true });
+    await ensurePrivateDir(dirname(path));
     const tmp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
+    await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
     await rename(tmp, path);
   }
   return info;
@@ -219,9 +221,9 @@ export async function upsertProjectRole(
   };
   const path = projectFile(root);
   assertProjectLocal(root, path);
-  await mkdir(dirname(path), { recursive: true });
+  await ensurePrivateDir(dirname(path));
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`, "utf8");
+  await writePrivateFile(tmp, `${JSON.stringify(compact(info), null, 2)}\n`);
   await rename(tmp, path);
   return info;
 }
@@ -236,11 +238,10 @@ export async function ensureDeviceID(root: string): Promise<string> {
   }
   const deviceID = randomUUID();
   assertProjectLocal(root, path);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(
+  await ensurePrivateDir(dirname(path));
+  await writePrivateFile(
     path,
     `${JSON.stringify({ deviceID, createdAt: new Date().toISOString() }, null, 2)}\n`,
-    "utf8",
   );
   return deviceID;
 }

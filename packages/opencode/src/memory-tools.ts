@@ -1,4 +1,5 @@
 import {
+  MEMORY_ENTRY_LIMIT,
   memoryLimit,
   memoryUsage,
   parseOps,
@@ -35,7 +36,7 @@ const opSchema = {
     properties: {
       op: { type: "string", enum: ["add", "update", "remove"] },
       id: { type: "string" },
-      text: { type: "string" },
+      text: { type: "string", maxLength: MEMORY_ENTRY_LIMIT },
       pinned: { type: "boolean" },
     },
     required: ["op"],
@@ -133,7 +134,7 @@ export async function registerMemoryTools(
       input: {
         type: "object",
         properties: {
-          text: { type: "string" },
+          text: { type: "string", maxLength: MEMORY_ENTRY_LIMIT },
           scope: scopeSchema,
           pinned: { type: "boolean" },
         },
