@@ -45,6 +45,15 @@ function harness(projectRoot: string, failures = 0) {
   return { ctx, prompts, attempts: () => attempts };
 }
 
+async function waitFor(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for condition");
+}
+
 const notice = { role: "backend", id: "cand-000000000001", title: "Pagination workflow" };
 
 afterEach(async () => {
@@ -72,45 +81,65 @@ describe("persistent learning notifications", () => {
     expect((await readLearningNotifyState(projectRoot)).sent).toContain(notice.id);
   });
 
-  it("retries once after a failed send and then stops", async () => {
+  it("automatically retries once after a failed send without a new candidate", async () => {
     const projectRoot = await project();
     const run = harness(projectRoot, 1);
     const notifier = new LearningNotifier({
       ctx: run.ctx,
       root: projectRoot,
       windowMs: 60_000,
-      retryBaseMs: 0,
+      retryBaseMs: 20,
     });
     await notifier.record([notice]);
     await notifier.flush();
     expect(run.attempts()).toBe(1);
     expect((await readLearningNotifyState(projectRoot)).pending[notice.id]?.attempts).toBe(1);
 
-    await notifier.flush();
+    await waitFor(() => run.prompts.length === 1);
     expect(run.attempts()).toBe(2);
     expect(run.prompts).toHaveLength(1);
     expect((await readLearningNotifyState(projectRoot)).pending).toEqual({});
+    expect((await readLearningNotifyState(projectRoot)).sent).toContain(notice.id);
 
     await notifier.flush();
     expect(run.attempts()).toBe(2);
   });
 
-  it("stops after the retry limit", async () => {
+  it("stops scheduling retries after the retry limit", async () => {
     const projectRoot = await project();
     const run = harness(projectRoot, Number.MAX_SAFE_INTEGER);
     const notifier = new LearningNotifier({
       ctx: run.ctx,
       root: projectRoot,
       windowMs: 60_000,
-      retryBaseMs: 0,
+      retryBaseMs: 20,
     });
     await notifier.record([notice]);
     await notifier.flush();
-    await notifier.flush();
+    await waitFor(() => run.attempts() === LEARNING_NOTIFY_MAX_ATTEMPTS);
+    await new Promise((resolve) => setTimeout(resolve, 80));
     expect(run.attempts()).toBe(LEARNING_NOTIFY_MAX_ATTEMPTS);
     expect((await readLearningNotifyState(projectRoot)).pending).toEqual({});
     await notifier.flush();
     expect(run.attempts()).toBe(LEARNING_NOTIFY_MAX_ATTEMPTS);
+  });
+
+  it("clears the retry timer on dispose", async () => {
+    const projectRoot = await project();
+    const run = harness(projectRoot, 1);
+    const notifier = new LearningNotifier({
+      ctx: run.ctx,
+      root: projectRoot,
+      windowMs: 60_000,
+      retryBaseMs: 30,
+    });
+    await notifier.record([notice]);
+    await notifier.flush();
+    expect(run.attempts()).toBe(1);
+    notifier.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(run.attempts()).toBe(1);
+    expect(run.prompts).toHaveLength(0);
   });
 
   it("recovers from a corrupt notification state file", async () => {
