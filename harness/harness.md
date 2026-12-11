@@ -12,7 +12,7 @@ OpenCode 团队编排插件：注册 `chief`、项目级角色 Agent、`team_*` 
 
 - `.oh-my-team/` 是运行时目录，git-ignored；跨设备只手动同步 `project.json`、`plan.json`、团队/Agent 记忆和 skills。
 - 角色 Agent 默认 `hidden: false`；跨设备 bootstrap 先 `ensureRoleAgent`，再创建/复用会话。
-- Chief 只在已初始化项目（存在 `.oh-my-team/project.json`）注册；未初始化项目通过 `/team-init` 创建 `.oh-my-team` 和项目级 `chief` Agent，不再注册全局 Chief。
+- Chief 只在已初始化项目（存在 `.oh-my-team/project.json`）注册；未初始化项目通过 `/team-init` 创建 `.oh-my-team`、项目级 `chief` Agent，并把当前会话切到 Chief。命令不触发模型续跑，初始化应低于 1 秒。
 - 插件 `setup` 的每项注册使用 best-effort，单个注册失败只记日志，不能让整个 location 的请求返回 503。
 - worktree cleanup 保留空占位目录；否则旧 session 的路径会让 `opencode reload` 失败。
 - 新建角色会话继承触发 bootstrap 的 Chief 会话 model，避免会话无模型导致请求失败。

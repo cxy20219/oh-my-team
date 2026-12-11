@@ -54,15 +54,11 @@ async function registerCommands(
       description:
         "Initialize oh-my-team in this project and register the project-local Chief agent.",
       execute: async (input) => {
-        const message = await initializeProject(ctx, root, agentID, input.sessionID);
+        await initializeProject(ctx, root, agentID, input.sessionID);
         try {
-          await ctx.session.synthetic({
-            sessionID: input.sessionID,
-            text: message,
-            description: "oh-my-team init",
-          });
-        } catch {
-          // The command still succeeded if the synthetic notice cannot be shown.
+          await ctx.session.switchAgent({ sessionID: input.sessionID, agent: agentID });
+        } catch (error) {
+          console.error("[oh-my-team] team-init agent switch failed", error);
         }
       },
     });
@@ -101,7 +97,7 @@ async function initializeProject(
   sessionID?: string,
 ): Promise<string> {
   if (isProjectInitialized(root)) {
-    return "oh-my-team is already initialized in this project. Chief is available in the agent selector.";
+    return "oh-my-team is already initialized in this project; switching this session to Chief.";
   }
   await ensureProjectWorkspace(root);
   const state = await readTeamState(root).catch(() => undefined);
@@ -128,7 +124,7 @@ async function initializeProject(
   return [
     "oh-my-team initialized.",
     "Created .oh-my-team/ and the project-local Chief agent.",
-    "Open a new session and select Chief to start planning.",
+    "This session now uses Chief; enter the goal and acceptance criteria.",
   ].join("\n");
 }
 

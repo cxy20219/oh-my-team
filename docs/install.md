@@ -68,9 +68,10 @@ The plugin list should show `oh-my-team`. Then run this in the project TUI:
 /team-init
 ```
 
-`team-init` creates `.oh-my-team/`, writes the project-local Chief agent, and
-registers Chief in the agent selector. Chief is not registered in projects that
-have not been initialized.
+`team-init` creates `.oh-my-team/`, registers the project-local Chief agent, and
+switches the current session to Chief. The command does not ask the model to
+continue, so initialization finishes in well under a second. Chief is not
+registered in projects that have not been initialized.
 
 ```sh
 opencode api get /api/agent/chief

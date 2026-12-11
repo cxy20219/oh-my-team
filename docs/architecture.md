@@ -44,7 +44,8 @@ The plugin never writes `AGENTS.md` or `harness/**`.
 
 Agents are registered only at runtime:
 
-- `team-init` writes `.oh-my-team/project.json` and registers project-local Chief.
+- `team-init` writes `.oh-my-team/project.json`, registers project-local Chief,
+  and switches the current session to Chief without a model turn.
 - Role agents are registered from `project.json` roles and team state.
 - Worktree locations register the same role agents during their plugin setup.
 - No `.opencode/agents` files are generated; all persistent prompts live under
