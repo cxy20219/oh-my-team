@@ -14,6 +14,8 @@ import {
   readEntries,
   readQueue,
 } from "../src/memory-store.js";
+import { listCandidates, readSchedule } from "../src/learning-store.js";
+import { dateKey } from "../src/learning-cursor.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -32,6 +34,7 @@ function harness(
     { id: "msg_2", type: "assistant", content: [{ type: "text", text: "Noted." }] },
   ],
   sessionAgent = "agent-backend",
+  generateText = "{}",
 ) {
   const hooks: Record<string, Function> = {};
   let generates = 0;
@@ -56,7 +59,7 @@ function harness(
       },
       generate: async () => {
         generates += 1;
-        return { text: "{}" };
+        return { text: generateText };
       },
       prompt: async () => undefined,
       instructions: { entry: { put: async () => undefined } },
@@ -121,7 +124,7 @@ describe("P1 idle memory review", () => {
     await writeTeamState(project, state);
     resetIdleHookState();
 
-    const run = harness(project);
+    const run = harness(project, { dailyReflect: false });
     await registerMemoryHooks(run.ctx, "chief");
     const idle = run.hooks["experimental.idle"];
     expect(idle).toBeTypeOf("function");
@@ -186,7 +189,7 @@ describe("P1 idle memory review", () => {
     const messages = [
       { id: "msg_1", type: "user", text: "记住：这个项目用 pnpm。" },
     ];
-    const run = harness(project, { instantMemory: false }, messages);
+    const run = harness(project, { instantMemory: false, dailyReflect: false }, messages);
     await registerMemoryHooks(run.ctx, "chief");
     await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
     const entries = await readEntries(project, { kind: "agent", role: "backend" });
@@ -231,5 +234,62 @@ describe("P1 idle memory review", () => {
     expect(team).toHaveLength(1);
     expect(team[0]?.text).toBe("以后都用 pnpm。");
     expect(team[0]?.source).toBe("instant:chief");
+  });
+
+  it("runs one unified daily review and dedupes the same day (L2)", async () => {
+    const project = await workerProject();
+    const messages = [
+      { id: "msg_1", type: "user", text: "Use pnpm for this project." },
+      { id: "msg_2", type: "assistant", content: [{ type: "text", text: "OK." }] },
+    ];
+    const output = JSON.stringify({
+      memoryOps: [
+        {
+          op: "add",
+          text: "Use pnpm for this project.",
+          evidence: ["msg:ses_backend#msg_1"],
+          confidence: 0.9,
+        },
+      ],
+      skillOps: [
+        {
+          op: "candidate",
+          title: "Use pnpm",
+          description: "Use pnpm for installs.",
+          trigger: ["pnpm"],
+          keywords: ["pnpm"],
+          body: "Run pnpm for installs.",
+          evidence: ["msg:ses_backend#msg_1"],
+          confidence: 0.9,
+        },
+      ],
+    });
+    const run = harness(project, {}, messages, "agent-backend", output);
+    await registerMemoryHooks(run.ctx, "chief");
+    resetIdleHookState();
+
+    await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    expect(run.generates()).toBe(1);
+    const candidates = await listCandidates(project, "backend");
+    expect(candidates.length).toBeGreaterThan(0);
+    const schedule = await readSchedule(project, "backend");
+    expect(schedule.lastReviewDate).toBe(dateKey(new Date(), schedule.timezone));
+
+    resetIdleHookState();
+    await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    expect(run.generates()).toBe(1);
+  });
+
+  it("skips the daily review when dailyReflect is disabled", async () => {
+    const project = await workerProject();
+    const messages = [
+      { id: "msg_1", type: "user", text: "Use pnpm for this project." },
+    ];
+    const run = harness(project, { dailyReflect: false }, messages, "agent-backend", "{}");
+    await registerMemoryHooks(run.ctx, "chief");
+    resetIdleHookState();
+    await run.hooks["experimental.idle"]({ sessionID: "ses_backend", background: [] });
+    expect(run.generates()).toBe(0);
+    expect(await listCandidates(project, "backend")).toHaveLength(0);
   });
 });

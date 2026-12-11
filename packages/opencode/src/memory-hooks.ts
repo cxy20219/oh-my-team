@@ -26,6 +26,7 @@ import {
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
 import { containsSecretText } from "./learning-extract.js";
+import { runDailyLearning } from "./learning-tools.js";
 import { ensureRoleSessions } from "./cross-device.js";
 import { recordAssistantSnapshot } from "./session-latest.js";
 import { resolveTeamRole, type TeamRole } from "./team-role.js";
@@ -341,6 +342,15 @@ export async function registerMemoryHooks(
         messageID: String(latest.id),
         at: Date.now(),
       });
+    }
+    // L2: one unified memory+skill review per role per local day. A pass that
+    // already wrote instant memory stays model-free and defers L2.
+    if (!instantWrote && ctx.options.dailyReflect !== false) {
+      try {
+        await runDailyLearning(ctx, root, role, chiefAgentID, event.sessionID);
+      } catch (error) {
+        log(root, "ERROR", "daily learning review failed", { role: role.role }, error);
+      }
     }
     // L1 must stay model-free: a write in this pass must not immediately
     // enqueue a tidy that would call the maintenance model.

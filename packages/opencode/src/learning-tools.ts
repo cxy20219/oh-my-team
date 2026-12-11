@@ -163,6 +163,7 @@ async function runReview(
   chiefAgentID: string,
   input: { scope?: "own" | "team"; force?: boolean; dryRun?: boolean },
   context: { sessionID: string; agent?: string },
+  internal = false,
 ): Promise<{ content: string; metadata?: Record<string, unknown> }> {
   const scope = input.scope ?? "own";
   if (scope !== "own" && scope !== "team") throw new Error("invalid scope");
@@ -176,7 +177,7 @@ async function runReview(
     throw new Error("only the Chief can review team scope");
   }
   const workerManual = role.role !== "chief" && optionFlag(ctx, "learningManualWorkers");
-  if (role.role !== "chief" && !workerManual) {
+  if (!internal && role.role !== "chief" && !workerManual) {
     throw new Error(
       "worker manual learning review is disabled; ask the Chief or enable learningManualWorkers",
     );
@@ -337,6 +338,57 @@ export async function maybeRunDailyLearning(
   const result = await claimDailyLearning(root, role.role, today, deviceID);
   dailyAttempts.set(key, today);
   return { claimed: result.claimed, reason: result.reason };
+}
+
+/**
+ * P1 L2: run at most one unified memory+skill review per role per local day.
+ * Internal automation bypasses the worker manual gate but keeps the same
+ * validation, candidate and audit path as the Chief's manual review.
+ */
+export async function runDailyLearning(
+  ctx: Ctx,
+  root: string,
+  role: TeamRole,
+  chiefAgentID: string,
+  sessionID: string,
+): Promise<{ ran: boolean; reason: string }> {
+  if (ctx.options.dailyReflect === false) return { ran: false, reason: "disabled" };
+  await ensureLearningWorkspace(root, role.role);
+  const schedule = await readSchedule(root, role.role);
+  const today = dateKey(new Date(), schedule.timezone);
+  if (schedule.lastReviewDate === today) {
+    return { ran: false, reason: "already-reviewed" };
+  }
+  const key = `${root}:${role.role}`;
+  if (dailyAttempts.get(key) === today) {
+    return { ran: false, reason: "already-attempted" };
+  }
+  dailyAttempts.set(key, today);
+  try {
+    const result = await runReview(
+      ctx,
+      root,
+      role,
+      chiefAgentID,
+      { scope: "own" },
+      { sessionID },
+      true,
+    );
+    const deviceID = await learningDeviceID(root);
+    const skipped = result.metadata?.status === "skipped";
+    await mergeSchedule(root, role.role, {
+      deviceID,
+      lastReviewDate: today,
+      lastReviewAt: new Date().toISOString(),
+      lastReviewBy: role.role,
+      lastCheckedAt: new Date().toISOString(),
+      lastResult: skipped ? "skipped-no-new" : "committed",
+    });
+    return { ran: true, reason: skipped ? "skipped-no-new" : "committed" };
+  } catch (error) {
+    await markFailed(root, role.role);
+    throw error;
+  }
 }
 
 export async function registerLearningTools(
