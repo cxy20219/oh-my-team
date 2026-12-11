@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
-  findSession,
   nowIso,
   publishSessionState,
   readTeamState,
@@ -106,13 +105,131 @@ async function initializeLanguage(
   return "en";
 }
 
-async function initializeProject(
+async function reconcileRoleAgents(
+  ctx: Ctx,
+  root: string,
+  logEnabled: boolean,
+): Promise<void> {
+  let state;
+  try {
+    state = await readTeamState(root);
+    registerRolesFromState(state);
+  } catch {
+    // No team state yet.
+  }
+
+  // Project roles are the portable source of role agents. Reconcile them on
+  // load so an agent added to project.json exists before any session uses it.
+  let project: ProjectInfo | undefined;
+  try {
+    if (state || isProjectInitialized(root)) {
+      project = await ensureProjectInfo(root, state?.base);
+    }
+  } catch (error) {
+    log(root, "ERROR", "project role read failed", undefined, error);
+    console.error("[oh-my-team] project role read failed", error);
+    throw error;
+  }
+
+  const roles = new Map<string, { title?: string; agent?: string }>();
+  for (const [role, settings] of Object.entries(project?.roles ?? {})) {
+    roles.set(role, { title: settings.title, agent: settings.agent });
+  }
+  for (const session of state?.sessions ?? []) {
+    if (!session.role || roles.has(session.role)) continue;
+    roles.set(session.role, {
+      title: session.title,
+      ...(session.agent ? { agent: session.agent } : {}),
+    });
+  }
+  const failures: string[] = [];
+  for (const [role, settings] of roles) {
+    if (!role || role === "chief") continue;
+    try {
+      await ensureRoleAgent(ctx, root, {
+        role,
+        ...(settings.title ? { title: settings.title } : {}),
+        ...(settings.agent ? { agent: settings.agent } : {}),
+      });
+    } catch (error) {
+      if (logEnabled) log(root, "ERROR", `role agent ${role} failed`, { role }, error);
+      console.error(`[oh-my-team] role agent ${role} failed`, error);
+      failures.push(`${role}: ${String(error)}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`role agent registration failed: ${failures.join("; ")}`);
+  }
+}
+
+const watchers = new Map<string, AbortController>();
+
+function startEventWatcher(ctx: Ctx, root: string): void {
+  if (watchers.has(root)) return;
+  const controller = new AbortController();
+  watchers.set(root, controller);
+  void watchEvents(ctx, root, controller)
+    .catch((error) => {
+      log(root, "ERROR", "event watcher failed", undefined, error);
+      console.error("[oh-my-team] event watcher failed", error);
+    })
+    .finally(() => {
+      if (watchers.get(root) === controller) watchers.delete(root);
+    });
+}
+
+function stopEventWatcher(root: string): void {
+  const controller = watchers.get(root);
+  if (!controller) return;
+  watchers.delete(root);
+  controller.abort();
+}
+
+/**
+ * Register everything a running project needs: tools, memory hooks, Chief and
+ * role agents, plus the state event watcher. Shared by plugin setup and
+ * /team-init so a project never ends up initialized but unwatched.
+ */
+async function installRuntime(
+  ctx: Ctx,
+  root: string,
+  agentID: string,
+  options: { logEnabled: boolean; strict: boolean },
+): Promise<void> {
+  startEventWatcher(ctx, root);
+  const errors: string[] = [];
+  const run = async (label: string, work: () => Promise<void>): Promise<void> => {
+    try {
+      await work();
+    } catch (error) {
+      if (options.logEnabled) log(root, "ERROR", `${label} failed`, undefined, error);
+      console.error(`[oh-my-team] ${label} failed`, error);
+      errors.push(`${label}: ${String(error)}`);
+    }
+  };
+
+  await run("tool registration", () => registerTools(ctx));
+  await run("memory tool registration", () => registerMemoryTools(ctx, agentID));
+  await run("memory hook registration", () => registerMemoryHooks(ctx, agentID));
+  await run("chief registration", () => registerChief(ctx, root, agentID));
+  await run("role agent registration", () =>
+    reconcileRoleAgents(ctx, root, options.logEnabled),
+  );
+  if (options.strict && errors.length > 0) {
+    throw new Error(`oh-my-team runtime setup incomplete: ${errors.join("; ")}`);
+  }
+}
+
+export async function initializeProject(
   ctx: Ctx,
   root: string,
   agentID: string,
   sessionID?: string,
 ): Promise<string> {
   if (isProjectInitialized(root)) {
+    // project.json can exist after a partial init. Re-run the runtime assembly
+    // (including the watcher) instead of returning early.
+    await installRuntime(ctx, root, agentID, { logEnabled: true, strict: false });
     return "oh-my-team is already initialized in this project; switching this session to Chief.";
   }
   await ensureProjectWorkspace(root);
@@ -132,10 +249,9 @@ async function initializeProject(
       "init",
     );
   }
-  await registerTools(ctx);
-  await registerMemoryTools(ctx, agentID);
-  await registerMemoryHooks(ctx, agentID);
-  await registerChief(ctx, root, agentID);
+  // Strict: surface a partial init so a follow-up /team-init or reload can
+  // retry. The watcher starts first and survives a failed later step.
+  await installRuntime(ctx, root, agentID, { logEnabled: true, strict: true });
   log(root, "INFO", "project initialized", { root, agentID });
   return [
     "oh-my-team initialized.",
@@ -277,60 +393,10 @@ export default Plugin.define({
 
     if (!initialized) {
       await bestEffort(root, "chief removal", () => removeChiefAgent(ctx), false);
-      return () => {};
+      return () => stopEventWatcher(root);
     }
 
-    await bestEffort(root, "tool registration", () => registerTools(ctx));
-    await bestEffort(root, "memory tool registration", () => registerMemoryTools(ctx, agentID));
-    await bestEffort(root, "memory hook registration", () => registerMemoryHooks(ctx, agentID));
-    await bestEffort(root, "chief registration", () => registerChief(ctx, root, agentID));
-
-    let state;
-    try {
-      state = await readTeamState(root);
-      registerRolesFromState(state);
-    } catch {
-      // No team state yet.
-    }
-
-    // Project roles are the portable source of role agents. Reconcile them on
-    // load so an agent added to project.json exists before any session uses it.
-    let project: ProjectInfo | undefined;
-    try {
-      if (state || isProjectInitialized(root)) {
-        project = await ensureProjectInfo(root, state?.base);
-      }
-    } catch (error) {
-      log(root, "ERROR", "project role read failed", undefined, error);
-      console.error("[oh-my-team] project role read failed", error);
-    }
-
-    const roles = new Map<string, { title?: string; agent?: string }>();
-    for (const [role, settings] of Object.entries(project?.roles ?? {})) {
-      roles.set(role, { title: settings.title, agent: settings.agent });
-    }
-    for (const session of state?.sessions ?? []) {
-      if (!session.role || roles.has(session.role)) continue;
-      roles.set(session.role, {
-        title: session.title,
-        ...(session.agent ? { agent: session.agent } : {}),
-      });
-    }
-    for (const [role, settings] of roles) {
-      if (!role || role === "chief") continue;
-      await bestEffort(root, `role agent ${role}`, async () => {
-        await ensureRoleAgent(ctx, root, {
-          role,
-          ...(settings.title ? { title: settings.title } : {}),
-          ...(settings.agent ? { agent: settings.agent } : {}),
-        });
-      });
-    }
-    const controller = new AbortController();
-    void watchEvents(ctx, root, controller).catch((error) => {
-      log(root, "ERROR", "event watcher failed", undefined, error);
-      console.error("[oh-my-team] event watcher failed", error);
-    });
-    return () => controller.abort();
+    await installRuntime(ctx, root, agentID, { logEnabled: true, strict: false });
+    return () => stopEventWatcher(root);
   },
 });
