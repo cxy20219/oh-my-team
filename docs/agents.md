@@ -64,6 +64,28 @@ kept as-is on later activations so the plugin does not rewrite Agent files and
 trigger OpenCode's file watcher; delete the file to regenerate it with the
 current build permissions.
 
+## Per-agent prompt
+
+Every role also has a Markdown prompt next to its memory and skills:
+
+```text
+<project>/.oh-my-team/agents/<role>/prompt.md
+```
+
+The file is created from the role template on first use and is injected by the
+role `context` hook. The generated `.opencode/agents/*.md` body stays empty, so
+the OpenCode base harness prompt still applies; `prompt.md` only adds the role
+responsibilities and team collaboration rules.
+
+`team_spawn` with `instructions` writes the override to this file, so the role
+keeps its own prompt across restarts. Delete the file to regenerate it from the
+template.
+
+The base prompts and definitions extracted from OpenCode are recorded in
+[harness/res/opencode-build-general-prompts.md](../harness/res/opencode-build-general-prompts.md):
+build uses the default primary harness prompt, general uses the default subagent
+prompt, and neither defines a custom `system`.
+
 ## Assignment
 
 `team_spawn` accepts an optional `agent` per session:

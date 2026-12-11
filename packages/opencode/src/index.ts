@@ -19,6 +19,7 @@ import { ensureProjectInfo, projectFile, type ProjectInfo } from "./project-stor
 import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
+import { readRolePrompt } from "./prompts.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 
@@ -31,15 +32,16 @@ function option(ctx: Ctx, key: string, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 
-async function registerChief(ctx: Ctx, agentID: string): Promise<void> {
+async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<void> {
   const build = await getBuildAgent(ctx);
+  const system = readRolePrompt(root, "chief") ?? CHIEF_SYSTEM;
   await ctx.agent.transform((editor) => {
     editor.update(agentID, (agent) => {
       agent.name = "Chief" as typeof agent.name;
       agent.description =
         "Chief 团队总管（仅当前项目）：制定阶段计划，创建并指挥顶层会话，负责分工、跟进、解阻、验收和汇报";
       agent.mode = "primary";
-      agent.system = CHIEF_SYSTEM;
+      agent.system = system;
       agent.hidden = false;
       agent.color = "#3b82f6";
       agent.permissions = [
@@ -169,7 +171,7 @@ export default Plugin.define({
     // One broken registration must not fail plugin activation: a failed setup
     // makes every request in the location return "plugins did not finish
     // activating", which the client shows as repeated request failures.
-    await bestEffort(root, "chief registration", () => registerChief(ctx, agentID));
+    await bestEffort(root, "chief registration", () => registerChief(ctx, root, agentID));
     await bestEffort(root, "tool registration", () => registerTools(ctx));
     await bestEffort(root, "memory tool registration", () => registerMemoryTools(ctx, agentID));
     await bestEffort(root, "memory hook registration", () => registerMemoryHooks(ctx, agentID));

@@ -10,8 +10,13 @@ import {
   roleAgentIDForProject,
   writeTeamState,
 } from "@oh-my-team/core";
-import { ensureRoleAgent, normalizeAgentMarkdown } from "../src/agents.js";
-import { ensureProjectWorkspace } from "../src/memory-store.js";
+import {
+  clearRoleRegistry,
+  ensureRoleAgent,
+  normalizeAgentMarkdown,
+  roleForAgent,
+} from "../src/agents.js";
+import { ensureAgentWorkspace, ensureProjectWorkspace } from "../src/memory-store.js";
 import {
   ensureProjectInfo,
   projectFile,
@@ -197,6 +202,23 @@ describe("project identity", () => {
     expect(transforms).toBe(1);
     await ensureRoleAgent(ctx, project, { role: "backend", title: "后端开发" });
     expect(transforms).toBe(1);
+  });
+
+  it("uses agents/<role>/prompt.md as the role instructions", async () => {
+    const project = await root();
+    const info = await ensureProjectInfo(project, "main");
+    const agentID = roleAgentIDForProject(info.projectID, "backend");
+    await ensureAgentWorkspace(project, "backend");
+    const prompt = join(project, ".oh-my-team", "agents", "backend", "prompt.md");
+    await writeFile(prompt, "# custom role prompt\n", "utf8");
+
+    clearRoleRegistry();
+    const ensured = await ensureRoleAgent(agentCtx(), project, {
+      role: "backend",
+      title: "后端开发",
+    });
+    expect(ensured.agentID).toBe(agentID);
+    expect(roleForAgent(agentID)?.instructions).toBe("# custom role prompt");
   });
 
   it("normalizes permission order when comparing generated agent files", () => {

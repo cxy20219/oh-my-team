@@ -28,6 +28,7 @@ Chief chat on the other device. It is not live multi-device collaboration.
 │       └── snapshots/<sessionID>.json
 ├── agents/<role>/                      # <role> includes chief
 │   ├── memory.md                       # portable
+│   ├── prompt.md                       # portable: per-agent role prompt
 │   ├── skills.json                     # portable
 │   ├── skills/<skill-id>/SKILL.md      # portable
 │   └── archive/                        # device-local
@@ -44,6 +45,7 @@ The portable set is exactly:
 - `.oh-my-team/plan.json`
 - `.oh-my-team/memory/team.md`
 - `.oh-my-team/agents/<role>/memory.md`
+- `.oh-my-team/agents/<role>/prompt.md`
 - `.oh-my-team/agents/<role>/skills.json`
 - `.oh-my-team/agents/<role>/skills/**`
 
@@ -155,6 +157,7 @@ Use this when moving a project to another device or alternating between devices.
 .oh-my-team/plan.json
 .oh-my-team/memory/team.md
 .oh-my-team/agents/<role>/memory.md
+.oh-my-team/agents/<role>/prompt.md
 .oh-my-team/agents/<role>/skills.json
 .oh-my-team/agents/<role>/skills/
 ```
@@ -168,6 +171,7 @@ structure.
 .oh-my-team/state.json
 .oh-my-team/SESSION_STATE.md
 .oh-my-team/runtime/
+.oh-my-team/logs/
 .oh-my-team/memory/meta/
 .oh-my-team/memory/archive/
 .oh-my-team/agents/<role>/archive/

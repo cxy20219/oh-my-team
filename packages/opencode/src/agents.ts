@@ -14,6 +14,7 @@ import type { Ctx } from "./state-sync.js";
 import { ensureAgentWorkspace } from "./memory-store.js";
 import { ensureProjectInfo, projectRoleAgent, upsertProjectRole } from "./project-store.js";
 import { log } from "./logger.js";
+import { readRolePrompt } from "./prompts.js";
 
 export const MANAGED_AGENT_PREFIX = "[oh-my-team]";
 
@@ -74,7 +75,9 @@ export function registerRolesFromState(state: TeamState): void {
     registry.set(session.agent, {
       role: session.role,
       title: session.title,
-      instructions: renderRoleInstructions(session.role),
+      instructions:
+        readRolePrompt(state.projectRoot, session.role) ??
+        renderRoleInstructions(session.role),
       managed: true,
       file: join(state.projectRoot, ".opencode", "agents", `${session.agent}.md`),
     });
@@ -300,11 +303,14 @@ export async function ensureRoleAgent(
   // the existing managed file instead of rewriting it with fallback
   // permissions and triggering another watcher cycle.
   if (!build && fileManaged) {
-    await ensureAgentWorkspace(projectRoot, input.role);
+    await ensureAgentWorkspace(projectRoot, input.role, input.instructions);
+    const instructions =
+      readRolePrompt(projectRoot, input.role) ??
+      renderRoleInstructions(input.role, input.instructions);
     registry.set(agentID, {
       role: input.role,
       title,
-      instructions: renderRoleInstructions(input.role, input.instructions),
+      instructions,
       managed: true,
       file,
     });
@@ -325,7 +331,7 @@ export async function ensureRoleAgent(
     };
   }
 
-  await ensureAgentWorkspace(projectRoot, input.role);
+  await ensureAgentWorkspace(projectRoot, input.role, input.instructions);
   const written = fileManaged
     ? { file, created: false, changed: false }
     : await writeAgentFile({
@@ -388,7 +394,9 @@ export async function ensureRoleAgent(
   registry.set(agentID, {
     role: input.role,
     title,
-    instructions: renderRoleInstructions(input.role, input.instructions),
+    instructions:
+      readRolePrompt(projectRoot, input.role) ??
+      renderRoleInstructions(input.role, input.instructions),
     managed: true,
     file: written.file,
   });

@@ -39,7 +39,26 @@ describe("memory store", () => {
     expect(await readFile(paths.team, "utf8")).toContain("# Team Memory");
     expect(await readFile(join(project, ".oh-my-team", "agents", "chief", "memory.md"), "utf8")).toContain("chief");
     expect(await readFile(join(project, ".oh-my-team", "agents", "backend", "memory.md"), "utf8")).toContain("backend");
+    expect(await readFile(join(project, ".oh-my-team", "agents", "backend", "prompt.md"), "utf8")).toContain(
+      "角色提示词：后端开发",
+    );
+    expect(await readFile(join(project, ".oh-my-team", "agents", "chief", "prompt.md"), "utf8")).toContain(
+      "你是 Chief",
+    );
     expect(await readFile(paths.journal, "utf8")).toBe("");
+  });
+
+  it("keeps a user-edited agent prompt unless explicitly overridden", async () => {
+    const project = await root();
+    await ensureAgentWorkspace(project, "backend");
+    const file = join(project, ".oh-my-team", "agents", "backend", "prompt.md");
+    await writeFile(file, "# custom prompt\n", "utf8");
+
+    await ensureAgentWorkspace(project, "backend");
+    expect(await readFile(file, "utf8")).toBe("# custom prompt\n");
+
+    await ensureAgentWorkspace(project, "backend", "# task override\n");
+    expect(await readFile(file, "utf8")).toBe("# task override\n");
   });
 
   it("writes entries, revisions and journal", async () => {

@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { defaultRolePrompt, rolePromptFile } from "./prompts.js";
 import {
   applyMemoryOps,
   assertProjectLocal,
@@ -305,6 +306,7 @@ export async function ensureProjectWorkspace(
 export async function ensureAgentWorkspace(
   root: string,
   role: string,
+  prompt?: string,
 ): Promise<void> {
   const projectRoot = resolve(root);
   return lock(ensureLocks, `${projectRoot}:${role}`, async () => {
@@ -319,6 +321,16 @@ export async function ensureAgentWorkspace(
     const skills = join(dir, "skills.json");
     if (!existsSync(skills)) {
       await writeFile(skills, `${JSON.stringify({ skills: [] }, null, 2)}\n`, "utf8");
+    }
+    const promptFile = rolePromptFile(projectRoot, role);
+    const content = prompt?.trim() ? `${prompt.trim()}\n` : defaultRolePrompt(role);
+    if (prompt?.trim() || !existsSync(promptFile)) {
+      const current = existsSync(promptFile)
+        ? await readFile(promptFile, "utf8")
+        : undefined;
+      if (current !== content) {
+        await writeFile(promptFile, content, "utf8");
+      }
     }
   });
 }
