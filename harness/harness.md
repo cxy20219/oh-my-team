@@ -20,6 +20,7 @@ OpenCode 团队编排插件：注册 `chief`、项目级角色 Agent、`team_*` 
 - Worker 使用完整自定义 system prompt：`.oh-my-team/agents/base.md` + `team-rules.md` + `<role>/prompt.md`，不继承 build 提示词。
 - Chief 使用 `.oh-my-team/agents/chief/prompt.md` 作为完整 system prompt；权限使用插件默认集合，不复制 build 权限。
 - 诊断日志写入 `.oh-my-team/logs/oh-my-team.log`，1 MiB 轮转，保留 3 份备份；不要同步到其它设备。
+- 记忆条目使用用户当前语言；维护/tidy 不翻译、不强制语言。Chief 的 idle review 同时维护 Chief 记忆和团队记忆。
 
 ## 入口
 

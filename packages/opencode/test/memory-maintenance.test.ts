@@ -56,6 +56,23 @@ describe("memory maintenance", () => {
     expect((await readReviewed(project)).backend).toBe("msg_2");
   });
 
+  it("reviews Chief conversation into team memory", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await enqueue(project, { kind: "team" }, "review", 45);
+    const result = await runMaintenance(
+      ctxWith(),
+      project,
+      { role: "chief", scope: { kind: "agent", role: "chief" } },
+      "ses_chief",
+    );
+    expect(result.changed).toBe(true);
+    expect(result.scope).toEqual({ kind: "team" });
+    const entries = await readEntries(project, { kind: "team" });
+    expect(entries.some((entry) => entry.text.includes("v2"))).toBe(true);
+    expect((await readReviewed(project)).team).toBe("msg_2");
+  });
+
   it("does not remove pinned entries during tidy", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

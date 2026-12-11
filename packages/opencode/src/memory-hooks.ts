@@ -255,6 +255,9 @@ export async function registerMemoryHooks(
     if (latest && reviewed[role.role] !== latest.id) {
       await enqueue(root, role.scope, "review", 50);
     }
+    if (role.role === "chief" && latest && reviewed.team !== latest.id) {
+      await enqueue(root, { kind: "team" }, "review", 45);
+    }
     const today = new Date().toISOString().slice(0, 10);
     const tidied = await readTidyState(root);
     const ownEntries = await readEntries(root, role.scope);

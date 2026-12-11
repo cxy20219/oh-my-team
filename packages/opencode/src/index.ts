@@ -25,7 +25,12 @@ import { STATE_KEY, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
-import { ensureProjectWorkspace, ensureAgentWorkspace } from "./memory-store.js";
+import {
+  ensureProjectWorkspace,
+  ensureAgentWorkspace,
+  mutateMemory,
+  readEntries,
+} from "./memory-store.js";
 import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 
@@ -49,7 +54,7 @@ async function registerCommands(
       description:
         "Initialize oh-my-team in this project and register the project-local Chief agent.",
       execute: async (input) => {
-        const message = await initializeProject(ctx, root, agentID);
+        const message = await initializeProject(ctx, root, agentID, input.sessionID);
         try {
           await ctx.session.synthetic({
             sessionID: input.sessionID,
@@ -64,10 +69,36 @@ async function registerCommands(
   });
 }
 
+async function initializeLanguage(ctx: Ctx, sessionID: string): Promise<"zh" | "en"> {
+  try {
+    const messages = await ctx.session.context({ sessionID });
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index] as {
+        type?: string;
+        text?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      if (message.type !== "user") continue;
+      const text =
+        message.text ??
+        (message.content ?? [])
+          .filter((part) => part.type === "text")
+          .map((part) => part.text ?? "")
+          .join(" ");
+      if (!text) continue;
+      return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
+    }
+  } catch {
+    // Fall back to a neutral default when the session cannot be read.
+  }
+  return "en";
+}
+
 async function initializeProject(
   ctx: Ctx,
   root: string,
   agentID: string,
+  sessionID?: string,
 ): Promise<string> {
   if (isProjectInitialized(root)) {
     return "oh-my-team is already initialized in this project. Chief is available in the agent selector.";
@@ -75,6 +106,20 @@ async function initializeProject(
   await ensureProjectWorkspace(root);
   const state = await readTeamState(root).catch(() => undefined);
   if (state) await publishSessionState(root, state);
+  const teamEntries = await readEntries(root, { kind: "team" });
+  if (teamEntries.length === 0) {
+    const language = sessionID ? await initializeLanguage(ctx, sessionID) : "en";
+    const text =
+      language === "zh"
+        ? "项目已用 oh-my-team 初始化；Chief 负责任务规划、分工和验收，角色从 project.json 的 roles 创建。"
+        : "Project initialized with oh-my-team; Chief plans, delegates, and verifies while roles come from project.json.";
+    await mutateMemory(
+      root,
+      { kind: "team" },
+      () => ({ ops: [{ op: "add", text }], reason: "init" }),
+      "init",
+    );
+  }
   await registerTools(ctx);
   await registerMemoryTools(ctx, agentID);
   await registerMemoryHooks(ctx, agentID);

@@ -100,14 +100,19 @@ Each project team agent has a project-local directory:
 
 ```text
 .oh-my-team/agents/<role>/
+├── prompt.md
 ├── memory.md
 ├── skills.json
 └── skills/<skill-id>/SKILL.md
 ```
 
 The team shares `.oh-my-team/memory/team.md` (8000 characters). Agent memory is
-1000 characters; Chief memory is 3000 characters. The Chief directory is created
-lazily on the first Chief chat in a project.
+1000 characters; Chief memory is 3000 characters. `team-init` creates the Chief
+directory and a baseline team memory entry.
+
+Memory entries use the language the user used in the conversation. Maintenance
+does not translate entries. Chief idle reviews write both Chief memory and
+team-level facts into team memory.
 
 Memory tools:
 

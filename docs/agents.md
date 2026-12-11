@@ -76,6 +76,13 @@ For comparison, the original OpenCode build/general definitions are recorded in
 [harness/res/opencode-build-general-prompts.md](../harness/res/opencode-build-general-prompts.md).
 They are no longer the worker base.
 
+## Memory language
+
+Memory entries are written in the language the user used in the conversation.
+Maintenance and tidy must not translate entries or force another language. On
+first initialization, team memory gets one baseline project entry in the
+initiating session's language; later Chief reviews add team-level facts.
+
 ## Assignment
 
 `team_spawn` accepts an optional `agent` per session:

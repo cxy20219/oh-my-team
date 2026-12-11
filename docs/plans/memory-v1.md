@@ -19,7 +19,10 @@ provider prefix cache stays warm.
 - Maintenance: L1 mechanical archive, L2 idle review, L3 tidy.
 - Maintenance runs through `experimental.generate.text` when available, with a
   queued session prompt as fallback.
-- Automatic review writes only agent memory. Team memory changes are explicit.
+- Automatic review writes the owner's agent memory; a Chief review also writes
+  team memory for cross-role durable facts.
+- Memory entries use the user's language. Maintenance must not translate or
+  force a language; it preserves names, commands and paths as written.
 - Agent skills stay project-local under the agent directory and are read through
   a role-checked tool. They are not registered in the global skill registry.
 - v1 uses single Markdown memory files, not topics, vectors or automatic recall.
@@ -80,12 +83,13 @@ is not synced. See [cross-device.md](../cross-device.md).
 
 - L1: on overflow, archive oldest unpinned entries immediately; queue overflow.
 - L2: on `experimental.idle` with empty background, review new messages since
-  `reviewed.json` cursor; write only the owner's memory.
+  the scope cursor in `reviewed.json`. Role reviews write the owner's memory;
+  Chief reviews write both Chief memory and team memory.
 - L3: overflow/daily/manual tidy; max 1/5 entries per pass; pinned untouched;
   soft archive; batch file for undo.
 - Queue: priority team overflow > Chief overflow > agent overflow > review >
   tidy; one running per scope; retry/backoff; no cursor advance on failure.
-- Team tidy is owned by Chief; agent review/tidy by the owner.
+- Team tidy/review is owned by Chief; agent review/tidy by the owner.
 - After maintenance, increment revision and append a small delta entry.
 
 ## Isolation
