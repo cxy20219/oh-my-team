@@ -1,14 +1,23 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL("../../../scripts/curate.mjs", import.meta.url));
+const REPO = fileURLToPath(new URL("../../..", import.meta.url));
+const CURATOR_DIST = join(REPO, "packages/opencode/dist/learning-curate.js");
 const roots: string[] = [];
+
+beforeAll(() => {
+  if (!existsSync(CURATOR_DIST)) {
+    execFileSync("pnpm", ["-s", "build"], { cwd: REPO, stdio: "ignore" });
+  }
+});
 
 async function root(): Promise<string> {
   const value = await mkdtemp(join(tmpdir(), "oh-my-team-curator-"));
@@ -73,5 +82,42 @@ describe("curator regression fixture (P2)", () => {
     expect(regressionLog).toContain("needs-regression");
     expect(regressionLog).toContain("bad-skill");
     expect(regressionLog).toContain("harmful-skill");
+  });
+
+  it("does not let the CLI move a project directory via a traversal skill id", async () => {
+    const project = await root();
+    const agent = join(project, ".oh-my-team", "agents", "backend");
+    await mkdir(join(agent, "learning"), { recursive: true });
+    await mkdir(join(agent, "skills", "good-skill"), { recursive: true });
+    await mkdir(join(project, "src"), { recursive: true });
+    await writeFile(join(project, "src", "marker.txt"), "keep\n", "utf8");
+    await writeFile(
+      join(agent, "skills.json"),
+      JSON.stringify({
+        skills: [
+          { id: "good-skill", title: "Good", path: "skills/good-skill/SKILL.md" },
+          { id: "../../../../src", title: "src", path: "skills/src/SKILL.md" },
+        ],
+      }) + "\n",
+      "utf8",
+    );
+    await writeFile(
+      join(agent, "learning", "usage.jsonl"),
+      JSON.stringify({
+        version: 1,
+        at: new Date().toISOString(),
+        role: "backend",
+        kind: "skill",
+        id: "good-skill",
+        event: "success",
+      }) + "\n",
+      "utf8",
+    );
+    await writeFile(join(project, ".oh-my-team", "state.json"), "{}\n", "utf8");
+
+    const { stdout } = await execFileAsync(process.execPath, [SCRIPT, "--root", project, "--json"]);
+    const result = JSON.parse(stdout) as { archived: Array<{ id: string }> };
+    expect(result.archived).toEqual([]);
+    expect(await readFile(join(project, "src", "marker.txt"), "utf8")).toBe("keep\n");
   });
 });
