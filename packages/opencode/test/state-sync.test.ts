@@ -111,6 +111,8 @@ describe("state sync", () => {
     expect(chief).toContain("| role | title | sessionID |");
     expect(chief).toContain("| test | test |");
     expect(chief).toContain("ses_backend");
+    expect(chief).not.toContain("Updated:");
+    expect(chief).not.toContain("updatedAt");
 
     const worker = bySession.get("ses_backend");
     expect(worker).toContain("| backend | running |");
@@ -127,6 +129,8 @@ describe("state sync", () => {
     );
     expect(published).toContain("| role | title | sessionID |");
     expect(published).toContain("| test | test |");
+    expect(published).toContain("Updated:");
+    expect(published).toContain("updatedAt");
   });
 
   it("injects the caller plus only sessions whose status/current/blocker changed", async () => {
@@ -159,7 +163,8 @@ describe("state sync", () => {
     expect(first.get("ses_chief")).toContain("| role | title | sessionID |");
     expect(first.get("ses_backend")).not.toContain("sessionID");
 
-    // updatedAt/notifiedAt alone must not invalidate worker instructions.
+    // updatedAt/notifiedAt alone must not invalidate any instruction, including
+    // the caller: the stable value is unchanged, so skip the duplicate put.
     values.length = 0;
     await saveAndPublish(
       ctx,
@@ -173,7 +178,7 @@ describe("state sync", () => {
       },
       ["ses_chief"],
     );
-    expect(values.map((entry) => entry.sessionID)).toEqual(["ses_chief"]);
+    expect(values).toEqual([]);
   });
 
   it("injects only the caller or explicit IDs when update is false", async () => {
@@ -192,10 +197,31 @@ describe("state sync", () => {
 
     values.length = 0;
     await saveAndPublish(ctx, project, false, ["ses_chief", "ses_frontend"]);
-    expect(values.map((entry) => entry.sessionID).sort()).toEqual([
-      "ses_chief",
-      "ses_frontend",
-    ]);
+    expect(values.map((entry) => entry.sessionID)).toEqual(["ses_frontend"]);
+  });
+
+  it("does not re-put the caller on spawn's final unchanged sync", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push(session("backend", "ses_backend"));
+    await writeTeamState(project, state);
+    const values: Array<{ sessionID: string; key: string; value: string }> = [];
+    const ctx = fakeCtx([], values);
+
+    await saveAndPublish(
+      ctx,
+      project,
+      (latest) => {
+        latest.sessions[0]!.current = "started";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    expect(values.filter((entry) => entry.sessionID === "ses_chief")).toHaveLength(1);
+
+    values.length = 0;
+    await saveAndPublish(ctx, project, false, ["ses_chief"]);
+    expect(values).toEqual([]);
   });
 
   it("applies tool writes to the latest state instead of a stale snapshot (P1-2)", async () => {

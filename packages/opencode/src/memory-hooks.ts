@@ -152,6 +152,20 @@ export function memoryCompactionKeys(role: string): {
   team: string;
   agent: string;
 } {
+  // Snapshots must sort before every delta key so later deltas append after
+  // them (the host renders instructions in key order). Alpha keys used to sort
+  // after numeric deltas and made every new delta insert before the snapshot.
+  return {
+    team: memoryKey(0, "team", "snapshot"),
+    agent: memoryKey(0, `agent.${safePart(role)}`, "snapshot"),
+  };
+}
+
+/** Alpha snapshot keys written by earlier compaction versions. */
+export function legacyMemoryCompactionKeys(role: string): {
+  team: string;
+  agent: string;
+} {
   return {
     team: "oh-my-team.memory.team.snapshot",
     agent: `oh-my-team.memory.agent.${safePart(role)}.snapshot`,

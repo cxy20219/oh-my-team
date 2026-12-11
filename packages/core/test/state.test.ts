@@ -12,6 +12,8 @@ import {
   renderLocalSessionState,
   renderSessionState,
   renderSessionStateFor,
+  renderSessionStateForInstruction,
+  renderSessionStateInstruction,
   renderStateSummary,
   sessionStateFile,
   stateFile,
@@ -111,6 +113,19 @@ describe("team state", () => {
     expect(renderSessionStateFor(state, "ses_backend")).toBe(local);
     expect(renderSessionStateFor(state, "ses_chief")).toBe(renderSessionState(state));
     expect(renderSessionStateFor(state, undefined)).toBe(renderSessionState(state));
+
+    // Instruction views are stable: no volatile timestamps. The human-facing
+    // full render used by SESSION_STATE.md/team_status keeps them.
+    const full = renderSessionState(state);
+    expect(full).toContain("Updated:");
+    expect(full).toContain("updatedAt");
+    const stable = renderSessionStateInstruction(state);
+    expect(stable).toContain("| role | title | sessionID |");
+    expect(stable).not.toContain("Updated:");
+    expect(stable).not.toContain("updatedAt");
+    expect(renderSessionStateForInstruction(state, "ses_chief")).toBe(stable);
+    expect(renderSessionStateForInstruction(state, undefined)).toBe(stable);
+    expect(renderSessionStateForInstruction(state, "ses_backend")).toBe(local);
 
     expect(renderStateSummary(state)).toBe(
       "state: 4 session(s) (running=1, blocked=1, review=1, done=1)",

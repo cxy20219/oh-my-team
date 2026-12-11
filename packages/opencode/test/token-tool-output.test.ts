@@ -216,7 +216,11 @@ describe("tool results stay compact", () => {
     expect(full.content).toContain("# Team State");
     expect(full.content).toContain("| role | title | sessionID |");
     expect(full.content).toContain("ses_backend");
+    expect(full.content).toContain("Updated:");
+    expect(full.content).toContain("updatedAt");
     expect(run.puts).toHaveLength(1);
+    expect(run.puts[0]?.value).not.toContain("Updated:");
+    expect(run.puts[0]?.value).not.toContain("updatedAt");
 
     await run.tools.get("status").execute({ detail: "full" }, CHIEF);
     expect(run.puts).toHaveLength(1);

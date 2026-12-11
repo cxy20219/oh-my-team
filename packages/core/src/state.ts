@@ -322,6 +322,59 @@ export function renderSessionStateFor(
   return renderLocalSessionState(state, session.role);
 }
 
+/**
+ * Stable full state table for instruction injection: same fields as
+ * `renderSessionState` minus the volatile `Updated` header and per-row
+ * `updatedAt` values. Those timestamps change on every state write and would
+ * otherwise churn STATE_KEY (and its prompt-cache tail) without telling the
+ * model anything it needs for coordination. The human-facing
+ * `SESSION_STATE.md` keeps the full table with timestamps.
+ */
+export function renderSessionStateInstruction(state: TeamState): string {
+  const lines = [
+    "# Team State",
+    "",
+    `Project: \`${state.projectRoot}\``,
+    `Base: ${state.base}`,
+    "",
+    "| role | title | sessionID | status | current | worktree | blocker | agent |",
+    "|---|---|---|---|---|---|---|---|",
+  ];
+  for (const session of state.sessions) {
+    lines.push(
+      `| ${mdCell(session.role, 120)} | ${mdCell(session.title, 200)} | ${mdCell(
+        session.sessionID ?? "",
+        128,
+      )} | ${session.status} | ${mdCell(session.current, MARK_LIMITS.current)} | ${mdCell(
+        session.directory,
+        1_000,
+      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} | ${mdCell(
+        session.agent ?? "",
+        200,
+      )} |`,
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Pick the stable instruction view for one target session. Workers get the
+ * already-stable local view; Chief/unknown sessions get the stable full table.
+ */
+export function renderSessionStateForInstruction(
+  state: TeamState,
+  sessionID: string | undefined,
+): string {
+  const session = sessionID
+    ? state.sessions.find((item) => item.sessionID === sessionID)
+    : undefined;
+  if (!session || session.role === "chief") {
+    return renderSessionStateInstruction(state);
+  }
+  return renderLocalSessionState(state, session.role);
+}
+
 /** One-line state tally for tool results; never echoes the full table. */
 export function renderStateSummary(state: TeamState): string {
   const counts = new Map<TeamStatus, number>();
