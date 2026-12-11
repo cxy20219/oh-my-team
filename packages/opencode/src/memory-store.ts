@@ -62,6 +62,18 @@ export interface MemoryPaths {
   archive: string;
 }
 
+export interface MemoryCompaction {
+  version: 1;
+  at: string;
+  mode: "remove" | "overwrite" | "skip";
+  beforeEntries: number;
+  beforeChars: number;
+  afterEntries: number;
+  afterChars: number;
+  removed?: number;
+  reason?: string;
+}
+
 export interface MemorySnapshot {
   teamRevision: number;
   agentRevision?: number;
@@ -72,6 +84,7 @@ export interface MemorySnapshot {
   teamHash?: string;
   agentHash?: string;
   skillsHash?: string;
+  compaction?: MemoryCompaction;
 }
 
 export interface MemoryQueueItem {

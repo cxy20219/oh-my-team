@@ -143,6 +143,388 @@ function wrap(
   return `<oh-my-team-memory scope="${scope}" revision="${revision}" mode="${mode}">\n${text}\n</oh-my-team-memory>`;
 }
 
+export const MEMORY_COMPACTION_MAX_ENTRIES = 30;
+export const MEMORY_COMPACTION_MAX_CHARS = 12_000;
+export const CHIEF_MEMORY_COMPACTION_MAX_CHARS = 20_000;
+export const MEMORY_COMPACTION_RETRY_MS = 10 * 60_000;
+
+export function memoryCompactionKeys(role: string): {
+  team: string;
+  agent: string;
+} {
+  return {
+    team: "oh-my-team.memory.team.snapshot",
+    agent: `oh-my-team.memory.agent.${safePart(role)}.snapshot`,
+  };
+}
+
+function isTeamAgentMemoryKey(key: string): boolean {
+  return (
+    key.startsWith("oh-my-team.memory.") &&
+    (key.includes(".team.") || key.includes(".agent."))
+  );
+}
+
+interface InstructionEntryInfo {
+  key: string;
+  value: unknown;
+}
+
+interface InstructionEntryApi {
+  list?: (input: { sessionID: string }) => Promise<InstructionEntryInfo[]>;
+  put: (input: { sessionID: string; key: string; value: string }) => Promise<void>;
+  remove?: (input: { sessionID: string; key: string }) => Promise<void>;
+}
+
+function instructionEntryApi(ctx: Ctx): InstructionEntryApi | undefined {
+  const value = (
+    ctx.session as {
+      instructions?: { entry?: InstructionEntryApi };
+    }
+  ).instructions?.entry;
+  return value && typeof value.put === "function" ? value : undefined;
+}
+
+async function sessionIsBusy(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<boolean> {
+  const state = await readTeamState(root).catch(() => undefined);
+  const tracked = state?.sessions.find((item) => item.sessionID === sessionID);
+  if (tracked?.status === "running") return true;
+  const get = (
+    ctx.session as {
+      get?: (input: { sessionID: string }) => Promise<{
+        time?: { busy?: number; idle?: number };
+      }>;
+    }
+  ).get;
+  if (!get) return false;
+  try {
+    const info = await get({ sessionID });
+    const busy = info.time?.busy;
+    const idle = info.time?.idle;
+    return busy !== undefined && (idle === undefined || idle < busy);
+  } catch {
+    return false;
+  }
+}
+
+function entryChars(value: unknown): number {
+  return [...String(value ?? "")].length;
+}
+
+function maxSequence(entries: InstructionEntryInfo[]): number {
+  let max = 0;
+  for (const entry of entries) {
+    const match = /^oh-my-team\.memory\.(\d+)\./.exec(entry.key);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return max;
+}
+
+export interface CompactMemoryOptions {
+  /** Idle hook already knows the session is between turns. */
+  assumeIdle?: boolean;
+  now?: Date;
+}
+
+export interface CompactMemoryResult {
+  compacted: boolean;
+  mode?: "remove" | "overwrite" | "skip";
+  beforeEntries: number;
+  beforeChars: number;
+  afterEntries: number;
+  afterChars: number;
+  reason?: string;
+}
+
+/**
+ * Bound the per-session memory instruction history.
+ *
+ * The human-readable memory files stay the source of truth. When a session has
+ * accumulated too many team/agent memory instruction deltas, replace them with
+ * one team snapshot and one agent snapshot. This is intentionally conservative:
+ * - it never removes the state key or the skills catalog;
+ * - it writes the replacement snapshots before removing old keys;
+ * - it skips while the session is running and when the host has no list/remove;
+ * - failed remove attempts are recorded and retried after a cooldown.
+ */
+export async function maybeCompactMemory(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  role: TeamRole,
+  options: CompactMemoryOptions = {},
+): Promise<CompactMemoryResult> {
+  const key = `${root}:${sessionID}`;
+  const previous = injectionLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(async (): Promise<CompactMemoryResult> => {
+    const now = options.now ?? new Date();
+    const api = instructionEntryApi(ctx);
+    if (!api?.list) {
+      return {
+        compacted: false,
+        beforeEntries: 0,
+        beforeChars: 0,
+        afterEntries: 0,
+        afterChars: 0,
+        reason: "instruction-list-unavailable",
+      };
+    }
+    if (!options.assumeIdle && (await sessionIsBusy(ctx, root, sessionID))) {
+      return {
+        compacted: false,
+        beforeEntries: 0,
+        beforeChars: 0,
+        afterEntries: 0,
+        afterChars: 0,
+        reason: "session-busy",
+      };
+    }
+
+    let entries: InstructionEntryInfo[];
+    try {
+      entries = await api.list({ sessionID });
+    } catch (error) {
+      log(root, "WARN", "memory compaction list failed", { sessionID }, error);
+      return {
+        compacted: false,
+        beforeEntries: 0,
+        beforeChars: 0,
+        afterEntries: 0,
+        afterChars: 0,
+        reason: "list-failed",
+      };
+    }
+    const memoryEntries = entries.filter((entry) =>
+      isTeamAgentMemoryKey(entry.key),
+    );
+    const beforeChars = memoryEntries.reduce(
+      (total, entry) => total + entryChars(entry.value),
+      0,
+    );
+    const limit =
+      role.role === "chief"
+        ? CHIEF_MEMORY_COMPACTION_MAX_CHARS
+        : MEMORY_COMPACTION_MAX_CHARS;
+    if (
+      memoryEntries.length <= MEMORY_COMPACTION_MAX_ENTRIES &&
+      beforeChars <= limit
+    ) {
+      return {
+        compacted: false,
+        beforeEntries: memoryEntries.length,
+        beforeChars,
+        afterEntries: memoryEntries.length,
+        afterChars: beforeChars,
+        reason: "below-threshold",
+      };
+    }
+
+    const snapshot = await readSnapshot(root, sessionID);
+    const lastAttempt = snapshot?.compaction?.at
+      ? Date.parse(snapshot.compaction.at)
+      : undefined;
+    const failedBefore =
+      snapshot?.compaction?.mode === "skip" ||
+      snapshot?.compaction?.mode === "overwrite";
+    if (
+      failedBefore &&
+      lastAttempt !== undefined &&
+      now.getTime() - lastAttempt < MEMORY_COMPACTION_RETRY_MS
+    ) {
+      return {
+        compacted: false,
+        beforeEntries: memoryEntries.length,
+        beforeChars,
+        afterEntries: memoryEntries.length,
+        afterChars: beforeChars,
+        reason: "retry-cooldown",
+      };
+    }
+
+    const keys = memoryCompactionKeys(role.role);
+    const oldKeys = memoryEntries
+      .map((entry) => entry.key)
+      .filter((entryKey) => entryKey !== keys.team && entryKey !== keys.agent);
+
+    if (!api.remove) {
+      if (snapshot) {
+        await writeSnapshot(root, sessionID, {
+          ...snapshot,
+          updatedAt: now.toISOString(),
+          compaction: {
+            version: 1,
+            at: now.toISOString(),
+            mode: "skip",
+            beforeEntries: memoryEntries.length,
+            beforeChars,
+            afterEntries: memoryEntries.length,
+            afterChars: beforeChars,
+            reason: "instruction-remove-unavailable",
+          },
+        });
+      }
+      log(root, "WARN", "memory compaction skipped: remove unavailable", {
+        sessionID,
+      });
+      return {
+        compacted: false,
+        mode: "skip",
+        beforeEntries: memoryEntries.length,
+        beforeChars,
+        afterEntries: memoryEntries.length,
+        afterChars: beforeChars,
+        reason: "instruction-remove-unavailable",
+      };
+    }
+
+    const team = await readEntriesWithRevision(root, { kind: "team" });
+    const agent = await readEntriesWithRevision(root, role.scope);
+    const teamText = wrap(
+      "team",
+      team.revision,
+      "snapshot",
+      renderMemory({ kind: "team" }, team.entries),
+    );
+    const agentText = wrap(
+      `agent:${role.role}`,
+      agent.revision,
+      "snapshot",
+      renderMemory(role.scope, agent.entries),
+    );
+
+    // Write replacements first so a failed remove can never lose current
+    // memory. Old keys that fail to remove are stale but harmless duplicates.
+    try {
+      await api.put({ sessionID, key: keys.team, value: teamText });
+      await api.put({ sessionID, key: keys.agent, value: agentText });
+    } catch (error) {
+      log(root, "WARN", "memory compaction snapshot write failed", {
+        sessionID,
+      }, error);
+      return {
+        compacted: false,
+        beforeEntries: memoryEntries.length,
+        beforeChars,
+        afterEntries: memoryEntries.length,
+        afterChars: beforeChars,
+        reason: "snapshot-write-failed",
+      };
+    }
+
+    let removed = 0;
+    let mode: "remove" | "overwrite" = "remove";
+    let reason: string | undefined;
+    try {
+      if (oldKeys.length > 0) {
+        await api.remove({ sessionID, key: oldKeys[0]! });
+        removed += 1;
+      }
+      for (const oldKey of oldKeys.slice(1)) {
+        await api.remove({ sessionID, key: oldKey });
+        removed += 1;
+      }
+    } catch (error) {
+      mode = "overwrite";
+      reason = String(error);
+      log(root, "WARN", "memory compaction remove failed", {
+        sessionID,
+        removed,
+      }, error);
+    }
+
+    let afterEntries = memoryEntries.length - removed + 2;
+    let afterChars = entryChars(teamText) + entryChars(agentText);
+    try {
+      const remaining = await api.list({ sessionID });
+      const memoryRemaining = remaining.filter((entry) =>
+        isTeamAgentMemoryKey(entry.key),
+      );
+      afterEntries = memoryRemaining.length;
+      afterChars = memoryRemaining.reduce(
+        (total, entry) => total + entryChars(entry.value),
+        0,
+      );
+    } catch {
+      // Conservative estimate from the old list; no user-visible effect.
+    }
+
+    const nextSeq = Math.max(
+      snapshot?.nextSeq ?? 0,
+      maxSequence(entries) + 1,
+    );
+    const baseSnapshot: MemorySnapshot = snapshot ?? {
+      teamRevision: team.revision,
+      agentRevision: agent.revision,
+      nextSeq,
+      updatedAt: now.toISOString(),
+    };
+    await writeSnapshot(root, sessionID, {
+      ...baseSnapshot,
+      teamRevision: team.revision,
+      agentRevision: agent.revision,
+      nextSeq,
+      updatedAt: now.toISOString(),
+      teamEntries: team.entries,
+      agentEntries: agent.entries,
+      teamHash: createHash("sha1")
+        .update(JSON.stringify(team.entries))
+        .digest("hex"),
+      agentHash: createHash("sha1")
+        .update(JSON.stringify(agent.entries))
+        .digest("hex"),
+      skillsHash: createHash("sha1")
+        .update(JSON.stringify(await listSkills(root, role.role)))
+        .digest("hex"),
+      compaction: {
+        version: 1,
+        at: now.toISOString(),
+        mode,
+        beforeEntries: memoryEntries.length,
+        beforeChars,
+        afterEntries,
+        afterChars,
+        removed,
+        ...(reason ? { reason } : {}),
+      },
+    });
+
+    log(root, "INFO", "memory instructions compacted", {
+      sessionID,
+      role: role.role,
+      mode,
+      beforeEntries: memoryEntries.length,
+      beforeChars,
+      afterEntries,
+      afterChars,
+      removed,
+    });
+    return {
+      compacted: true,
+      mode,
+      beforeEntries: memoryEntries.length,
+      beforeChars,
+      afterEntries,
+      afterChars,
+      ...(reason ? { reason } : {}),
+    };
+  });
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  injectionLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (injectionLocks.get(key) === tail) injectionLocks.delete(key);
+  }
+}
+
+
 async function roleFor(
   root: string,
   sessionID: string,
@@ -387,6 +769,15 @@ export async function registerMemoryHooks(
       }
     }
     await runMaintenance(ctx, root, role, event.sessionID);
+    try {
+      await maybeCompactMemory(ctx, root, event.sessionID, role, {
+        assumeIdle: true,
+      });
+    } catch (error) {
+      log(root, "WARN", "memory compaction skipped", {
+        sessionID: event.sessionID,
+      }, error);
+    }
   });
 }
 
@@ -407,9 +798,24 @@ export async function syncMemoryScope(
       role: session.role,
       scope: { kind: "agent", role: session.role },
     });
+    try {
+      await maybeCompactMemory(ctx, root, session.sessionID, {
+        role: session.role,
+        scope: { kind: "agent", role: session.role },
+      });
+    } catch (error) {
+      log(root, "WARN", "memory compaction skipped", {
+        sessionID: session.sessionID,
+      }, error);
+    }
   }
   if (sessionID && !seen.has(sessionID)) {
     await injectMemory(ctx, root, sessionID, role);
+    try {
+      await maybeCompactMemory(ctx, root, sessionID, role);
+    } catch (error) {
+      log(root, "WARN", "memory compaction skipped", { sessionID }, error);
+    }
   }
 }
 
