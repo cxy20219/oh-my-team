@@ -248,6 +248,25 @@ describe("learning.candidate tool", () => {
     expect(text.match(/<\/oh-my-team-learning-candidates>/g)).toHaveLength(1);
   });
 
+  it("creates a skill candidate for a pure Chinese title with a hash fallback id", async () => {
+    const project = await projectWithManager();
+    const run = harness(project);
+    await registerLearningTools(run.ctx, chief);
+    const result = await run.tools.get("candidate").execute(
+      validCandidate({
+        title: "中文分页流程",
+        description: "适用于大型列表接口的分页流程。",
+        trigger: ["分页", "列表"],
+        keywords: ["游标"],
+        body: "当接口需要处理大型列表时，优先使用游标分页，并在测试中验证边界条件、空结果与失败重试策略。",
+      }),
+      { sessionID: "ses_backend", agent: backendAgent },
+    );
+    expect(result.content).toContain("learning_candidate: committed");
+    const candidate = await readCandidate(project, "backend", result.metadata.id as string);
+    expect(candidate?.proposedSkillID).toMatch(/^skill-[0-9a-f]{8}$/);
+  });
+
   it("returns duplicate without writing or notifying twice", async () => {
     const project = await projectWithManager();
     const run = harness(project);
@@ -394,7 +413,7 @@ describe("learning.candidate tool", () => {
       skillOps: [
         {
           op: "candidate",
-          title: "Review workflow",
+          title: "中文复盘流程",
           description: "Useful review workflow for large endpoint changes.",
           trigger: ["review", "endpoint"],
           keywords: ["workflow"],
@@ -418,6 +437,8 @@ describe("learning.candidate tool", () => {
     await waitFor(() => run.prompts.length === 1);
     expect(run.prompts[0]?.text).toContain("backend");
     expect(run.prompts[0]?.text).toContain(id);
-    expect(run.prompts[0]?.text).toContain("Review workflow");
+    expect(run.prompts[0]?.text).toContain("中文复盘流程");
+    const stored = await readCandidate(project, "backend", id);
+    expect(stored?.proposedSkillID).toMatch(/^skill-[0-9a-f]{8}$/);
   });
 });

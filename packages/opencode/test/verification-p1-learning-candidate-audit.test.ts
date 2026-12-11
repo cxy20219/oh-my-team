@@ -183,7 +183,7 @@ describe("self-improve P1 verification: candidates and audit", () => {
     });
 
     expect(committed.audit.status).toBe("committed");
-    expect(committed.audit.changes).toHaveLength(1);
+    expect(committed.audit.changes).toHaveLength(2);
     const stored = await readCandidate(project, "backend", candidate.id);
     expect(stored?.auditBatch).toBe(committed.audit.batch);
     expect((await readAudit(project, "backend", committed.audit.batch))?.status).toBe("committed");
@@ -200,7 +200,7 @@ describe("self-improve P1 verification: candidates and audit", () => {
 
     await writeFile(file, original, "utf8");
     const undone = await undoBatch(project, "backend", committed.audit.batch, "dev-verify");
-    expect(undone.restored).toHaveLength(1);
+    expect(undone.restored).toHaveLength(2);
     expect(await readCandidate(project, "backend", candidate.id)).toBeUndefined();
     const restored = await readSchedule(project, "backend");
     expect(restored.lastReviewDate).toBeNull();

@@ -116,11 +116,13 @@ function stringList(
 }
 
 function slugify(title: string): string {
-  return title
+  const slug = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
+  if (slug.length >= 3) return slug;
+  return `skill-${sha(title).slice(0, 8)}`;
 }
 
 /** Validate and map evidence refs against the batch that produced them. */

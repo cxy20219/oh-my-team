@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { escapeBoundaryText } from "@oh-my-team/core";
 import {
   assertTeamAgentID,
@@ -182,11 +183,13 @@ function candidateConfidence(value: unknown): number {
 }
 
 function slugifyCandidateTitle(title: string): string {
-  return title
+  const slug = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
+  if (slug.length >= 3) return slug;
+  return `skill-${createHash("sha256").update(title).digest("hex").slice(0, 8)}`;
 }
 
 function validateCandidateInput(input: unknown): CandidateInput {
@@ -229,9 +232,6 @@ async function createSkillCandidate(
   sessionID: string,
 ): Promise<{ duplicate: boolean; candidate: LearningCandidate; notified: boolean }> {
   const proposedSkillID = slugifyCandidateTitle(input.title);
-  if (proposedSkillID.length < 3) {
-    throw new Error("invalid title: cannot produce a skill id of at least 3 characters");
-  }
   const hash = candidateHash({
     kind: "skill",
     scope: `agent:${role.role}`,

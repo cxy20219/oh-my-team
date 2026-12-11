@@ -99,6 +99,25 @@ describe("learning extract", () => {
     );
   });
 
+  it("falls back to a hash-based skill id for non-latin titles", () => {
+    const result = validateLearningOps(
+      {
+        memoryOps: [],
+        skillOps: [
+          {
+            ...valid.skillOps[0],
+            title: "中文分页流程",
+          },
+        ],
+      },
+      input(),
+    );
+    expect(result.rejected).toEqual([]);
+    expect(result.skillOps).toBe(1);
+    const skill = result.candidates.find((candidate) => candidate.kind === "skill");
+    expect(skill?.proposedSkillID).toMatch(/^skill-[0-9a-f]{8}$/);
+  });
+
   it("drops ops without valid evidence and rejects retire/unknown refs", () => {
     const result = validateLearningOps(
       {

@@ -137,7 +137,6 @@ describe("learning tools", () => {
     const project = await projectWithState();
     const memoryFile = join(project, ".oh-my-team", "agents", "chief", "memory.md");
     await writeFile(memoryFile, "# Agent Memory: chief\n");
-    const before = createHash("sha1").update(await readFile(memoryFile)).digest("hex");
     const run = await harness(project);
     const review = run.tools.get("review");
 
@@ -156,7 +155,7 @@ describe("learning tools", () => {
     expect(
       await readFile(join(learningPaths(project, "chief").audit, `${result.metadata.batch}.json`), "utf8"),
     ).toContain('"status": "committed"');
-    expect(createHash("sha1").update(await readFile(memoryFile)).digest("hex")).toBe(before);
+    expect(await readFile(memoryFile, "utf8")).toContain("List endpoints prefer cursor pagination.");
 
     const skipped = await review.execute(
       { scope: "own" },

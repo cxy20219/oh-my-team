@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ import {
   sha256,
   undoBatch,
 } from "../src/learning-audit.js";
-import { mutateMemory, withMemoryProjectLock } from "../src/memory-store.js";
+import { mutateMemory, memoryFile, memoryPaths, withMemoryProjectLock } from "../src/memory-store.js";
 import {
   candidateFilePath,
   ensureLearningWorkspace,
@@ -82,6 +82,21 @@ function candidate(id: string): LearningCandidate {
   };
 }
 
+function skillCandidate(id: string): LearningCandidate {
+  const { ops: _ops, ...base } = candidate(id);
+  return {
+    ...base,
+    kind: "skill",
+    op: "candidate",
+    proposedSkillID: "auto-memory-skill",
+    title: "Auto memory skill",
+    description: "A skill candidate committed alongside memory auto-apply.",
+    trigger: ["memory"],
+    keywords: ["auto-apply"],
+    body: "A skill candidate that must still be written when memory auto-apply fails.",
+  };
+}
+
 afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((value) =>
@@ -108,7 +123,7 @@ describe("learning audit", () => {
       reviewAt: "2026-12-11T10:00:00.000Z",
     });
     expect(committed.audit.status).toBe("committed");
-    expect(committed.audit.changes).toHaveLength(2);
+    expect(committed.audit.changes).toHaveLength(3);
     expect(await readCandidate(project, "backend", first.id)).toBeTruthy();
     expect((await readAudit(project, "backend", committed.audit.batch))?.status).toBe(
       "committed",
@@ -122,7 +137,7 @@ describe("learning audit", () => {
     ).rejects.toThrow("another device");
 
     const undone = await undoBatch(project, "backend", committed.audit.batch, "dev-test");
-    expect(undone.restored).toHaveLength(2);
+    expect(undone.restored).toHaveLength(3);
     expect(await readCandidate(project, "backend", first.id)).toBeUndefined();
     const after = await readSchedule(project, "backend");
     expect(after.lastReviewDate).toBeNull();
@@ -342,5 +357,197 @@ describe("learning audit", () => {
       undoBatch(project, "backend", audit.batch, "dev-test"),
     ).rejects.toThrow(/outside|invalid/i);
     expect(await readFile(readme, "utf8")).toBe(original);
+  });
+
+  it("applies memory candidates and restores memory.md on undo", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const memoryPath = memoryFile(project, { kind: "agent", role: "backend" });
+    const before = "# Agent Memory: backend\n";
+    await writeFile(memoryPath, before, "utf8");
+    const value = candidate("cand-000000000010");
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [value],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    expect(await readFile(memoryPath, "utf8")).toContain("Use cursor pagination.");
+    const memoryChange = committed.audit.changes.find(
+      (change) => change.path === ".oh-my-team/agents/backend/memory.md",
+    );
+    expect(memoryChange).toMatchObject({
+      before,
+      beforeHash: sha256(before),
+    });
+    expect(memoryChange?.after).toContain("Use cursor pagination.");
+
+    await undoBatch(project, "backend", committed.audit.batch, "dev-test");
+    expect(await readFile(memoryPath, "utf8")).toBe(before);
+  });
+
+  it("applies memory add/update/remove ops and restores the original file on undo", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const seed = await mutateMemory(
+      project,
+      { kind: "agent", role: "backend" },
+      () => ({
+        ops: [
+          { op: "add", text: "First existing memory fact." },
+          { op: "add", text: "Second existing memory fact." },
+        ],
+        reason: "seed",
+      }),
+      "seed",
+    );
+    const memoryPath = memoryFile(project, { kind: "agent", role: "backend" });
+    const before = await readFile(memoryPath, "utf8");
+    const firstID = seed.entries[0]!.id;
+    const secondID = seed.entries[1]!.id;
+    const value: LearningCandidate = {
+      ...candidate("cand-000000000014"),
+      ops: [
+        {
+          op: "update",
+          id: firstID,
+          text: "Updated existing memory fact.",
+          source: "learning",
+          evidence: ["msg:ses_a#msg_1"],
+          confidence: 0.8,
+        },
+        {
+          op: "remove",
+          id: secondID,
+          source: "learning",
+          evidence: ["msg:ses_a#msg_1"],
+          confidence: 0.8,
+        },
+      ],
+    };
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [value],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+    const after = await readFile(memoryPath, "utf8");
+    expect(after).toContain("Updated existing memory fact.");
+    expect(after).not.toContain("Second existing memory fact.");
+    expect(committed.audit.changes.some((change) => change.path.endsWith("memory.md"))).toBe(true);
+
+    await undoBatch(project, "backend", committed.audit.batch, "dev-test");
+    expect(await readFile(memoryPath, "utf8")).toBe(before);
+  });
+
+  it("records memorySkipped when memory exceeds the limit without blocking skill candidates", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const oversized: LearningCandidate = {
+      ...candidate("cand-000000000015"),
+      ops: [
+        {
+          op: "add",
+          text: "x".repeat(1_500),
+          source: "learning",
+          evidence: ["msg:ses_a#msg_1"],
+          confidence: 0.7,
+        },
+      ],
+    };
+    const skill = skillCandidate("cand-000000000016");
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [oversized, skill],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    expect(committed.audit.status).toBe("committed");
+    expect(committed.audit.stats?.memorySkipped).toBe(true);
+    expect(await readCandidate(project, "backend", skill.id)).toBeTruthy();
+  });
+
+  it("applies team-scope memory candidates to team memory", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const teamPath = memoryPaths(project).team;
+    const before = "# Team Memory\n";
+    await mkdir(join(project, ".oh-my-team", "memory"), { recursive: true });
+    await writeFile(teamPath, before, "utf8");
+    const value = candidate("cand-000000000011");
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "team",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [value],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    expect(await readFile(teamPath, "utf8")).toContain("Use cursor pagination.");
+    expect(
+      committed.audit.changes.some((change) => change.path === ".oh-my-team/memory/team.md"),
+    ).toBe(true);
+
+    await undoBatch(project, "backend", committed.audit.batch, "dev-test");
+    expect(await readFile(teamPath, "utf8")).toBe(before);
+  });
+
+  it("records memorySkipped without blocking skill candidates", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const badMemory: LearningCandidate = {
+      ...candidate("cand-000000000012"),
+      ops: [
+        {
+          op: "remove",
+          id: "missing-entry",
+          source: "learning",
+          evidence: ["msg:ses_a#msg_1"],
+          confidence: 0.7,
+        },
+      ],
+    };
+    const skill = skillCandidate("cand-000000000013");
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [badMemory, skill],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    expect(committed.audit.status).toBe("committed");
+    expect(committed.audit.stats?.memorySkipped).toBe(true);
+    expect(await readCandidate(project, "backend", skill.id)).toBeTruthy();
   });
 });

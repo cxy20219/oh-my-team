@@ -6,9 +6,17 @@ import {
   ensurePrivateDir,
   nowIso,
   writePrivateFile,
+  type MemoryOp,
+  type MemoryScope,
 } from "@oh-my-team/core";
 import type { LearningBatch } from "./learning-cursor.js";
 import { commitCursor, dateKey } from "./learning-cursor.js";
+import {
+  memoryFile,
+  memoryPaths,
+  mutateMemory,
+  readEntries,
+} from "./memory-store.js";
 import {
   candidateFilePath,
   learningPaths,
@@ -133,7 +141,8 @@ async function assertNoSymlinkSegments(root: string, target: string): Promise<vo
 
 /**
  * Audit changes may only touch learning-owned state:
- * - review batches: one candidate JSON directly under this role's candidates;
+ * - review batches: one candidate JSON directly under this role's candidates,
+ *   this role's memory.md, or team memory.md;
  * - promote batches: this role's skills.json or skills/<id>/SKILL.md.
  * Anything else (README, source, state, project.json, other roles) is refused.
  */
@@ -156,10 +165,14 @@ async function auditChangePath(
   const paths = learningPaths(root, role);
   if (kind === "review") {
     const rel = relative(resolve(paths.candidates), resolved).split(sep).join("/");
-    if (isOutside(rel) || !rel || rel.includes("/") || !CANDIDATE_FILE_PATTERN.test(rel)) {
-      throw new Error(`audit change is outside learning candidates: ${value}`);
+    if (!isOutside(rel) && rel && !rel.includes("/") && CANDIDATE_FILE_PATTERN.test(rel)) {
+      return resolved;
     }
-    return resolved;
+    const roleMemory = memoryFile(root, { kind: "agent", role });
+    if (resolved === roleMemory || resolved === memoryPaths(root).team) {
+      return resolved;
+    }
+    throw new Error(`audit change is outside learning state: ${value}`);
   }
 
   const roleRoot = dirname(resolve(paths.learning));
@@ -285,6 +298,65 @@ async function buildChanges(
   return changes;
 }
 
+function memoryScopeFor(input: CommitReviewInput): MemoryScope {
+  return input.scope === "team"
+    ? { kind: "team" }
+    : { kind: "agent", role: input.agent };
+}
+
+function memoryOpsFromCandidates(candidates: LearningCandidate[]): MemoryOp[] {
+  const ops: MemoryOp[] = [];
+  for (const candidate of candidates) {
+    if (candidate.kind !== "memory" || !Array.isArray(candidate.ops)) continue;
+    for (const op of candidate.ops) {
+      if (!op || typeof op !== "object") {
+        throw new Error("invalid memory op");
+      }
+      if (op.op === "add") {
+        if (typeof op.text !== "string" || !op.text.trim()) {
+          throw new Error("invalid memory add op");
+        }
+        ops.push({
+          op: "add",
+          text: op.text,
+          ...(op.pinned !== undefined ? { pinned: op.pinned === true } : {}),
+        });
+        continue;
+      }
+      if (typeof op.id !== "string" || !op.id) {
+        throw new Error(`invalid memory ${op.op} op: missing id`);
+      }
+      if (op.op === "remove") {
+        ops.push({ op: "remove", id: op.id });
+        continue;
+      }
+      if (op.op === "update") {
+        ops.push({
+          op: "update",
+          id: op.id,
+          ...(typeof op.text === "string" ? { text: op.text } : {}),
+          ...(typeof op.pinned === "boolean" ? { pinned: op.pinned } : {}),
+        });
+        continue;
+      }
+      throw new Error(`unsupported memory op: ${String((op as { op?: unknown }).op)}`);
+    }
+  }
+  return ops;
+}
+
+async function restoreMemory(
+  root: string,
+  path: string,
+  before: string | null,
+): Promise<void> {
+  if (before === null) {
+    await rm(path, { force: true });
+    return;
+  }
+  await writeTextAtomic(root, path, before);
+}
+
 /**
  * Commit one review batch. Caller must hold withMemoryProjectLock.
  * Order: prepared audit -> candidates -> schedule -> committed audit.
@@ -314,6 +386,70 @@ export async function commitReview(
     auditBatch: batch,
   }));
   const changes = await buildChanges(root, role, candidates);
+
+  const memoryScope = memoryScopeFor(input);
+  const memoryOps = memoryOpsFromCandidates(candidates);
+  let memoryPath: string | undefined;
+  let memoryBefore: string | null = null;
+  let memoryChanged = false;
+  let memorySkipped = false;
+  if (memoryOps.length > 0) {
+    memoryPath = memoryFile(root, memoryScope);
+    let memoryWritten = false;
+    try {
+      assertProjectLocal(root, memoryPath);
+      await assertNoSymlinkSegments(root, memoryPath);
+      memoryBefore = await readText(memoryPath);
+      const current = await readEntries(root, memoryScope);
+      for (const op of memoryOps) {
+        if (op.op === "add") continue;
+        if (!current.some((entry) => entry.id === op.id)) {
+          throw new Error(`invalid memory target: ${op.id}`);
+        }
+      }
+      const mutation = await mutateMemory(
+        root,
+        memoryScope,
+        () => ({ ops: memoryOps, reason: "learning" }),
+        input.agent,
+        { projectLockHeld: true },
+      );
+      memoryWritten = true;
+      // mutateMemory archives overflow instead of throwing. Treat any overflow
+      // as a failed learning apply so the original memory is restored and the
+      // audit records memorySkipped rather than silently dropping entries.
+      if (mutation.removed.length > 0) {
+        throw new Error("memory exceeds its limit");
+      }
+      const after = await readText(memoryPath);
+      if (after !== memoryBefore) {
+        if (
+          Buffer.byteLength(memoryBefore ?? "") > SNAPSHOT_MAX ||
+          (after !== null && Buffer.byteLength(after) > SNAPSHOT_MAX)
+        ) {
+          throw new Error(`audit snapshot exceeds ${SNAPSHOT_MAX} bytes for memory`);
+        }
+        changes.push({
+          path: relativePath(root, memoryPath),
+          before: memoryBefore,
+          after,
+          beforeHash: memoryBefore === null ? null : sha256(memoryBefore),
+          afterHash: sha256(after ?? ""),
+        });
+        memoryChanged = true;
+      }
+    } catch (error) {
+      memorySkipped = true;
+      if (memoryWritten && memoryPath) {
+        await restoreMemory(root, memoryPath, memoryBefore).catch((restoreError) => {
+          log(root, "ERROR", "learning memory rollback failed", { role, scope: memoryScope }, restoreError);
+        });
+      }
+      log(root, "WARN", "learning memory apply failed", { role, scope: memoryScope }, error);
+    }
+  }
+
+  const stats = memorySkipped ? { ...input.stats, memorySkipped: true } : input.stats;
   const audit = beginAudit({
     batch,
     agent: input.agent,
@@ -325,8 +461,8 @@ export async function commitReview(
     scheduleAfter: scheduleSnapshot(expectedAfter, input.deviceID),
     rejected: input.rejected,
   });
-  await writeAudit(root, role, audit);
   try {
+    await writeAudit(root, role, audit);
     for (const candidate of candidates) {
       await writeCandidate(root, role, candidate);
     }
@@ -346,10 +482,15 @@ export async function commitReview(
         before: scheduleSnapshot(before, input.deviceID),
         after: scheduleSnapshot(schedule, input.deviceID),
       },
-    }, input.stats);
+    }, stats);
     await pruneLearning(root, role).catch(() => 0);
     return { audit: committed, schedule };
   } catch (error) {
+    if (memoryChanged && memoryPath) {
+      await restoreMemory(root, memoryPath, memoryBefore).catch((rollbackError) => {
+        log(root, "ERROR", "learning memory rollback failed", { role, scope: memoryScope }, rollbackError);
+      });
+    }
     await failAudit(root, role, audit, error);
     throw error;
   }

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,7 +113,7 @@ afterEach(async () => {
 });
 
 describe("self-improve P1 verification: learning_review authorization and limits", () => {
-  it("allows the Chief, rejects workers by default, and never writes active memory", async () => {
+  it("allows the Chief, rejects workers by default, and applies memory candidates", async () => {
     const project = await projectWithWorker();
     const run = harness(project);
     await registerLearningTools(run.ctx, chiefID);
@@ -126,11 +125,10 @@ describe("self-improve P1 verification: learning_review authorization and limits
     expect(run.generateCalls()).toBe(0);
 
     const memoryFile = join(project, ".oh-my-team", "agents", "chief", "memory.md");
-    const before = createHash("sha1").update(await readFile(memoryFile)).digest("hex");
     const result = await review.execute({ scope: "own" }, chief);
     expect(result.content).toContain("learning_review: committed");
     expect(run.generateCalls()).toBe(1);
-    expect(createHash("sha1").update(await readFile(memoryFile)).digest("hex")).toBe(before);
+    expect(await readFile(memoryFile, "utf8")).toContain("List endpoints prefer cursor pagination.");
 
     const skipped = await review.execute({ scope: "own" }, chief);
     expect(skipped.content).toContain("skipped-no-new");
