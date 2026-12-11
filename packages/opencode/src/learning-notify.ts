@@ -1,11 +1,25 @@
-import { escapeBoundaryText, readTeamState } from "@oh-my-team/core";
+import { randomUUID } from "node:crypto";
+import { readFile, rename } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  assertProjectLocal,
+  ensurePrivateDir,
+  escapeBoundaryText,
+  nowIso,
+  readTeamState,
+  writePrivateFile,
+} from "@oh-my-team/core";
+import { withMemoryProjectLock } from "./memory-store.js";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
 
 export const LEARNING_NOTIFY_WINDOW_MS = 2_000;
+export const LEARNING_NOTIFY_RETRY_MS = 30_000;
+export const LEARNING_NOTIFY_MAX_ATTEMPTS = 2;
 const MAX_PENDING = 200;
 const MAX_SENT = 1_000;
 const TITLE_MAX = 120;
+const ERROR_MAX = 200;
 
 export interface LearningNotice {
   role: string;
@@ -13,11 +27,25 @@ export interface LearningNotice {
   title: string;
 }
 
+export interface LearningPendingNotice extends LearningNotice {
+  attempts: number;
+  nextAt: string;
+  lastError?: string;
+}
+
+export interface LearningNotifyState {
+  version: 1;
+  sent: string[];
+  pending: Record<string, LearningPendingNotice>;
+}
+
 export interface LearningNotifierOptions {
   ctx: Ctx;
   root: string;
   /** Test hook: shorten the aggregation window. */
   windowMs?: number;
+  /** Test hook: shorten the retry backoff (default 30s). */
+  retryBaseMs?: number;
 }
 
 function oneLine(value: string): string {
@@ -50,92 +78,222 @@ export function learningNotificationText(entries: LearningNotice[]): string {
   ].join("\n");
 }
 
+/** State file is runtime metadata for notifications, never candidate/audit data. */
+export function learningNotifyPath(root: string): string {
+  return join(root, ".oh-my-team", "meta", "learning-notify.json");
+}
+
+function emptyState(): LearningNotifyState {
+  return { version: 1, sent: [], pending: {} };
+}
+
+function sanitiseState(value: unknown): LearningNotifyState {
+  if (!value || typeof value !== "object") return emptyState();
+  const raw = value as Partial<LearningNotifyState>;
+  if (raw.version !== 1 || !Array.isArray(raw.sent) || !raw.pending || typeof raw.pending !== "object") {
+    return emptyState();
+  }
+  const sent = [...new Set(raw.sent.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  const pending: Record<string, LearningPendingNotice> = {};
+  for (const [id, entry] of Object.entries(raw.pending)) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Partial<LearningPendingNotice>;
+    if (
+      typeof item.role !== "string" ||
+      typeof item.id !== "string" ||
+      item.id !== id ||
+      typeof item.title !== "string" ||
+      typeof item.attempts !== "number" ||
+      !Number.isFinite(item.attempts) ||
+      item.attempts < 0 ||
+      typeof item.nextAt !== "string"
+    ) {
+      continue;
+    }
+    pending[id] = {
+      role: item.role,
+      id: item.id,
+      title: item.title,
+      attempts: Math.floor(item.attempts),
+      nextAt: item.nextAt,
+      ...(typeof item.lastError === "string" ? { lastError: item.lastError } : {}),
+    };
+  }
+  return { version: 1, sent: sent.slice(-MAX_SENT), pending };
+}
+
+export async function readLearningNotifyState(root: string): Promise<LearningNotifyState> {
+  const path = learningNotifyPath(root);
+  try {
+    assertProjectLocal(root, path);
+    return sanitiseState(JSON.parse(await readFile(path, "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return emptyState();
+    log(root, "WARN", "learning notification state corrupt; resetting", { path }, error);
+    return emptyState();
+  }
+}
+
+export async function writeLearningNotifyState(
+  root: string,
+  state: LearningNotifyState,
+): Promise<void> {
+  const path = learningNotifyPath(root);
+  assertProjectLocal(root, path);
+  await ensurePrivateDir(dirname(path));
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writePrivateFile(tmp, `${JSON.stringify(state, null, 2)}\n`);
+  await rename(tmp, path);
+}
+
 /**
  * Aggregate draft skill candidates and notify the manager once per window.
- * Duplicate candidate ids are dropped. Notification failures are logged after
- * the candidate has already been written and must never roll it back.
+ * Notification state is persisted under `.oh-my-team/meta/` so a reload or a
+ * new notifier instance does not resend or retry past the limit.
  */
 export class LearningNotifier {
   private readonly ctx: Ctx;
   private readonly root: string;
   private readonly windowMs: number;
-  private readonly pending = new Map<string, LearningNotice>();
-  private readonly sent = new Set<string>();
+  private readonly retryBaseMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  private flushing = false;
 
   constructor(options: LearningNotifierOptions) {
     this.ctx = options.ctx;
     this.root = options.root;
     this.windowMs = Math.max(0, options.windowMs ?? LEARNING_NOTIFY_WINDOW_MS);
+    this.retryBaseMs = Math.max(0, options.retryBaseMs ?? LEARNING_NOTIFY_RETRY_MS);
   }
 
-  record(entries: LearningNotice[]): boolean {
+  async record(entries: LearningNotice[]): Promise<boolean> {
     if (this.disposed) return false;
-    let added = false;
-    for (const entry of entries) {
-      if (!entry.id || entry.role === "chief") continue;
-      if (this.sent.has(entry.id) || this.pending.has(entry.id)) continue;
-      this.pending.set(entry.id, entry);
-      added = true;
-    }
-    if (!added) return false;
-    if (this.pending.size > MAX_PENDING) {
-      const oldest = this.pending.keys().next().value;
-      if (oldest !== undefined) this.pending.delete(oldest);
-    }
-    this.schedule();
-    return true;
+    const eligible = entries.filter((entry) => entry.id && entry.role !== "chief");
+    if (eligible.length === 0) return false;
+    const added = await withMemoryProjectLock(this.root, async () => {
+      const state = await readLearningNotifyState(this.root);
+      const pending = { ...state.pending };
+      const sent = new Set(state.sent);
+      const nextAt = nowIso();
+      let changed = false;
+      for (const entry of eligible) {
+        if (sent.has(entry.id) || pending[entry.id]) continue;
+        pending[entry.id] = { ...entry, attempts: 0, nextAt };
+        changed = true;
+      }
+      if (!changed) return false;
+      while (Object.keys(pending).length > MAX_PENDING) {
+        const oldest = Object.keys(pending)[0];
+        if (oldest === undefined) break;
+        delete pending[oldest];
+      }
+      await writeLearningNotifyState(this.root, { version: 1, sent: state.sent, pending });
+      return true;
+    });
+    if (added) this.schedule();
+    return added;
   }
 
   async flush(): Promise<void> {
-    const entries = [...this.pending.values()];
-    this.pending.clear();
-    if (this.disposed || entries.length === 0) return;
-    const state = await readTeamState(this.root).catch(() => undefined);
-    const manager = state?.managerSessionID;
-    if (!manager) return;
-    for (const entry of entries) this.rememberSent(entry.id);
+    if (this.disposed) return;
+    await withFlushLock(this.root, () => this.flushLocked());
+  }
+
+  private async flushLocked(): Promise<void> {
+    if (this.disposed || this.flushing) return;
+    this.flushing = true;
     try {
-      await this.ctx.session.prompt({
-        sessionID: manager,
-        text: learningNotificationText(entries),
-        delivery: "steer",
-        metadata: { "oh-my-team": { learning: true } },
+      const manager = (await readTeamState(this.root).catch(() => undefined))?.managerSessionID;
+      if (!manager) return;
+      const now = Date.now();
+      const due = await withMemoryProjectLock(this.root, async () => {
+        const state = await readLearningNotifyState(this.root);
+        return Object.values(state.pending).filter(
+          (entry) => Date.parse(entry.nextAt) <= now,
+        );
       });
-    } catch (error) {
-      log(
-        this.root,
-        "ERROR",
-        "learning candidate notification failed",
-        { managerSessionID: manager, candidates: entries.map((entry) => entry.id) },
-        error,
-      );
+      if (due.length === 0) return;
+      try {
+        await this.ctx.session.prompt({
+          sessionID: manager,
+          text: learningNotificationText(due),
+          delivery: "steer",
+          metadata: { "oh-my-team": { learning: true } },
+        });
+      } catch (error) {
+        await this.markFailed(due, error);
+        return;
+      }
+      await withMemoryProjectLock(this.root, async () => {
+        const state = await readLearningNotifyState(this.root);
+        const pending = { ...state.pending };
+        for (const entry of due) delete pending[entry.id];
+        const sent = [...state.sent];
+        for (const entry of due) sent.push(entry.id);
+        await writeLearningNotifyState(this.root, {
+          version: 1,
+          sent: [...new Set(sent)].slice(-MAX_SENT),
+          pending,
+        });
+      });
+    } finally {
+      this.flushing = false;
     }
+  }
+
+  private async markFailed(
+    entries: LearningPendingNotice[],
+    error: unknown,
+  ): Promise<void> {
+    const message = String(error).slice(0, ERROR_MAX);
+    log(
+      this.root,
+      "ERROR",
+      "learning candidate notification failed",
+      { candidates: entries.map((entry) => entry.id) },
+      error,
+    );
+    await withMemoryProjectLock(this.root, async () => {
+      const state = await readLearningNotifyState(this.root);
+      const pending = { ...state.pending };
+      const now = Date.now();
+      for (const entry of entries) {
+        const current = pending[entry.id];
+        if (!current) continue;
+        const attempts = current.attempts + 1;
+        if (attempts >= LEARNING_NOTIFY_MAX_ATTEMPTS) {
+          delete pending[entry.id];
+          continue;
+        }
+        pending[entry.id] = {
+          ...current,
+          attempts,
+          nextAt: new Date(
+            now + this.retryBaseMs * 2 ** Math.max(0, attempts - 1),
+          ).toISOString(),
+          lastError: message,
+        };
+      }
+      await writeLearningNotifyState(this.root, { version: 1, sent: state.sent, pending });
+    });
   }
 
   dispose(): void {
     this.disposed = true;
-    this.pending.clear();
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
   }
 
-  private rememberSent(id: string): void {
-    this.sent.add(id);
-    if (this.sent.size > MAX_SENT) {
-      const oldest = this.sent.values().next().value;
-      if (oldest !== undefined) this.sent.delete(oldest);
-    }
-  }
-
   private schedule(): void {
-    if (this.timer !== undefined) return;
+    if (this.timer !== undefined || this.disposed) return;
     const timer = setTimeout(() => {
       this.timer = undefined;
-      void this.flush();
+      void this.flush().catch((error) => {
+        log(this.root, "ERROR", "learning notification flush failed", undefined, error);
+      });
     }, this.windowMs) as ReturnType<typeof setTimeout> & { unref?: () => void };
     timer.unref?.();
     this.timer = timer;
@@ -143,6 +301,22 @@ export class LearningNotifier {
 }
 
 const notifiers = new Map<string, LearningNotifier>();
+const flushLocks = new Map<string, Promise<void>>();
+
+async function withFlushLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const previous = flushLocks.get(root) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  flushLocks.set(root, tail);
+  try {
+    return await run;
+  } finally {
+    if (flushLocks.get(root) === tail) flushLocks.delete(root);
+  }
+}
 
 function configuredWindowMs(ctx: Ctx): number | undefined {
   const value = ctx.options?.["learningNotifyWindowMs"];
@@ -182,7 +356,7 @@ export async function notifyLearningCandidates(
   return getLearningNotifier(ctx, root).record(eligible);
 }
 
-/** Test helper: dispose and forget shared notifiers. */
+/** Test helper: dispose and forget shared notifiers (persistent state remains). */
 export function resetLearningNotifiers(): void {
   for (const notifier of notifiers.values()) notifier.dispose();
   notifiers.clear();
