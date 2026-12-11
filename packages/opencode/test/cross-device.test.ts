@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   readTeamState,
+  updateTeamState,
   writeTeamState,
   type TeamSession,
 } from "@oh-my-team/core";
@@ -37,7 +38,11 @@ interface CreateInput {
   metadata?: Record<string, unknown>;
 }
 
-function fakeCtx(projectRoot: string, projectID = "proj_current") {
+function fakeCtx(
+  projectRoot: string,
+  projectID = "proj_current",
+  options: { onGet?: (sessionID: string) => Promise<void> } = {},
+) {
   const sessions = new Map<string, FakeSession>();
   const calls = {
     create: [] as CreateInput[],
@@ -71,6 +76,7 @@ function fakeCtx(projectRoot: string, projectID = "proj_current") {
       },
       get: async ({ sessionID }: { sessionID: string }) => {
         calls.get.push(sessionID);
+        await options.onGet?.(sessionID);
         const info = sessions.get(sessionID);
         if (!info) throw new Error(`session not found: ${sessionID}`);
         return info;
@@ -283,5 +289,58 @@ describe("cross-device role bootstrap", () => {
 
     expect(calls.create).toHaveLength(2);
     expect((await readTeamState(project)).sessions).toHaveLength(2);
+  });
+
+  it("does not overwrite event updates while bootstrapping (P1-2)", async () => {
+    const { project, agents } = await projectWithRoles(["backend"]);
+    const projectRoot = resolve(project);
+    const state = await readTeamState(project);
+    state.sessions.push(
+      session("backend", "ses_backend", projectRoot),
+    );
+    state.sessions[0]!.agent = agents.backend!;
+    state.sessions[0]!.title = "old title";
+    state.sessions[0]!.status = "running";
+    state.sessions[0]!.promptedAt = new Date().toISOString();
+    await writeTeamState(project, state);
+
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    let started: () => void = () => undefined;
+    const began = new Promise<void>((resolveStarted) => {
+      started = resolveStarted;
+    });
+    const { ctx, sessions } = fakeCtx(project, "proj_current", {
+      onGet: async (sessionID) => {
+        if (sessionID !== "ses_backend") return;
+        started();
+        await gate;
+      },
+    });
+    sessions.set("ses_backend", {
+      id: "ses_backend",
+      projectID: "proj_current",
+      agent: agents.backend,
+      location: { directory: projectRoot },
+    });
+
+    const bootstrap = ensureRoleSessions(ctx, project, "chief");
+    await began;
+    await updateTeamState(project, (latest) => {
+      const entry = latest.sessions.find((item) => item.role === "backend")!;
+      entry.status = "review";
+      entry.blocker = "event";
+      return true;
+    });
+    release();
+    await bootstrap;
+
+    const saved = await readTeamState(project);
+    const entry = saved.sessions.find((item) => item.role === "backend")!;
+    expect(entry.status).toBe("review");
+    expect(entry.blocker).toBe("event");
+    expect(entry.title).toBe("backend title");
   });
 });

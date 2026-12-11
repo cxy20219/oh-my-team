@@ -432,11 +432,12 @@ async function ensureProjectSession(
 
 async function sync(
   ctx: Ctx,
-  state: TeamState,
   root: string,
+  update: ((state: TeamState) => boolean | void) | false,
   callerSessionID: string,
 ): Promise<string> {
-  const saved = await saveAndPublish(ctx, root, state, [callerSessionID]);
+  const saved = await saveAndPublish(ctx, root, update, [callerSessionID]);
+  if (!saved) throw new Error(`team state is missing at ${root}`);
   return renderSessionState(saved);
 }
 
@@ -528,6 +529,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
 
         const lines: string[] = [];
         const prepared: Prepared[] = [];
+        const plannedEntries = new Map<string, TeamSession>();
         const warnings: string[] = [];
         const caller = await ctx.session.get({ sessionID: context.sessionID });
         const inheritedModel = caller.model;
@@ -631,9 +633,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             blocker: "",
             updatedAt: nowIso(),
           };
-          const index = state.sessions.findIndex((item) => item.role === spec.role);
-          if (index === -1) state.sessions.push(entry);
-          else state.sessions[index] = { ...state.sessions[index], ...entry };
+          plannedEntries.set(spec.role, entry);
           lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
           const explicit = files(spec.files);
           prepared.push({
@@ -647,23 +647,66 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         }
 
         // Publish before prompting so every worker sees the state on its first call.
-        await sync(ctx, state, root, context.sessionID);
+        await sync(
+          ctx,
+          root,
+          (latest) => {
+            if (latest.base !== value.base) {
+              throw new Error(`state base ${latest.base} != ${value.base}`);
+            }
+            for (const entry of plannedEntries.values()) {
+              const index = latest.sessions.findIndex((item) => item.role === entry.role);
+              if (index === -1) latest.sessions.push(entry);
+              else latest.sessions[index] = { ...latest.sessions[index], ...entry };
+            }
+            return true;
+          },
+          context.sessionID,
+        );
 
         const errors: string[] = [];
+        const failedRoles = new Map<string, string>();
+        const ready: Array<{ item: Prepared; busy: boolean }> = [];
         for (const item of prepared) {
           try {
             const info = await ctx.session.get({ sessionID: item.sessionID });
             const busy =
               info.time.busy !== undefined &&
               (info.time.idle === undefined || info.time.idle < info.time.busy);
-            const entry = findSession(state, item.role);
-            if (entry) {
-              entry.promptedAt = nowIso();
-              entry.status = "running";
-              entry.current = item.task;
-              entry.blocker = "";
-              entry.updatedAt = nowIso();
-            }
+            ready.push({ item, busy });
+          } catch (error) {
+            failedRoles.set(item.role, String(error));
+            errors.push(`${item.role}: ${String(error)}`);
+          }
+        }
+
+        // Mark running before prompting so a fast worker completion cannot be
+        // overwritten by a stale spawn snapshot.
+        if (ready.length > 0) {
+          const promptedAt = nowIso();
+          await sync(
+            ctx,
+            root,
+            (latest) => {
+              let changed = false;
+              for (const { item } of ready) {
+                const entry = findSession(latest, item.role);
+                if (!entry) continue;
+                entry.promptedAt = promptedAt;
+                entry.status = "running";
+                entry.current = item.task;
+                entry.blocker = "";
+                entry.updatedAt = promptedAt;
+                changed = true;
+              }
+              return changed;
+            },
+            context.sessionID,
+          );
+        }
+
+        for (const { item, busy } of ready) {
+          try {
             await ctx.session.prompt({
               sessionID: item.sessionID,
               text: item.prompt,
@@ -678,17 +721,32 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               },
             });
           } catch (error) {
-            const entry = findSession(state, item.role);
-            if (entry) {
-              entry.status = "blocked";
-              entry.blocker = String(error);
-              entry.updatedAt = nowIso();
-            }
+            failedRoles.set(item.role, String(error));
             errors.push(`${item.role}: ${String(error)}`);
           }
         }
 
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        if (failedRoles.size > 0) {
+          await sync(
+            ctx,
+            root,
+            (latest) => {
+              let changed = false;
+              for (const [role, blocker] of failedRoles) {
+                const entry = findSession(latest, role);
+                if (!entry) continue;
+                entry.status = "blocked";
+                entry.blocker = blocker;
+                entry.updatedAt = nowIso();
+                changed = true;
+              }
+              return changed;
+            },
+            context.sessionID,
+          );
+        }
+
+        const markdown = await sync(ctx, root, false, context.sessionID);
         const warningText = warnings.length > 0 ? `\nwarnings:\n${warnings.join("\n")}` : "";
         const errorText = errors.length > 0 ? `\nerrors:\n${errors.join("\n")}` : "";
         return {
@@ -972,11 +1030,12 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 300_000, 1_000), 1_800_000);
         const notes: string[] = [];
         const issues: string[] = [];
+        const patches: Array<{ role: string; status: TeamStatus; blocker: string }> = [];
         for (const session of selected) {
           if (!existsSync(session.directory)) {
-            session.status = "blocked";
-            session.blocker = `verify: directory missing ${session.directory}`;
-            issues.push(`${session.role}: ${session.blocker}`);
+            const blocker = `verify: directory missing ${session.directory}`;
+            patches.push({ role: session.role, status: "blocked", blocker });
+            issues.push(`${session.role}: ${blocker}`);
             continue;
           }
           const failures: string[] = [];
@@ -989,17 +1048,32 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             }
           }
           if (failures.length === 0) {
-            session.status = "review";
-            session.blocker = "";
+            patches.push({ role: session.role, status: "review", blocker: "" });
             notes.push(`${session.role}: verify ok (${value.commands.length} command(s))`);
           } else {
-            session.status = "blocked";
-            session.blocker = `verify failed: ${failures[0]}`;
+            patches.push({
+              role: session.role,
+              status: "blocked",
+              blocker: `verify failed: ${failures[0]}`,
+            });
             issues.push(`${session.role}: ${failures.join("; ")}`);
           }
-          session.updatedAt = nowIso();
         }
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(
+          ctx,
+          root,
+          (latest) => {
+            for (const patch of patches) {
+              const entry = findSession(latest, patch.role);
+              if (!entry) continue;
+              entry.status = patch.status;
+              entry.blocker = patch.blocker;
+              entry.updatedAt = nowIso();
+            }
+            return patches.length > 0;
+          },
+          context.sessionID,
+        );
         return {
           content: `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
@@ -1040,7 +1114,8 @@ export async function registerTools(ctx: Ctx): Promise<void> {
 
         const notes: string[] = [];
         const issues: string[] = [];
-        const merged: TeamSession[] = [];
+        const merged: string[] = [];
+        const patches = new Map<string, { status: TeamStatus; blocker: string }>();
 
         for (const role of roles) {
           const session = findSession(state, role);
@@ -1063,23 +1138,17 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           }
           const ahead = await commitsAhead(session.directory, state.base);
           if (ahead === 0) {
-            session.status = "done";
-            session.blocker = "";
-            session.updatedAt = nowIso();
+            patches.set(role, { status: "done", blocker: "" });
             notes.push(`${role}: no commits ahead of ${state.base}`);
             continue;
           }
           try {
             await mergeNoFf(root, branch, `merge ${role} (${branch})`);
-            session.status = "review";
-            session.blocker = "";
-            session.updatedAt = nowIso();
-            merged.push(session);
+            patches.set(role, { status: "review", blocker: "" });
+            merged.push(role);
             notes.push(`${role}: merged ${branch} (${ahead} commit(s))`);
           } catch (error) {
-            session.status = "blocked";
-            session.blocker = String(error);
-            session.updatedAt = nowIso();
+            patches.set(role, { status: "blocked", blocker: String(error) });
             issues.push(`${role}: ${String(error)}`);
             break;
           }
@@ -1092,10 +1161,11 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             Math.min(Math.max(value.testTimeoutMs ?? 300_000, 1_000), 1_800_000),
           );
           if (!result.ok) {
-            for (const session of merged) {
-              session.status = "blocked";
-              session.blocker = `test command failed: ${value.testCommand}`;
-              session.updatedAt = nowIso();
+            for (const role of merged) {
+              patches.set(role, {
+                status: "blocked",
+                blocker: `test command failed: ${value.testCommand}`,
+              });
             }
             issues.push(
               `test command failed (timedOut=${result.timedOut}): ${result.stderr.slice(0, 2_000)}`,
@@ -1106,14 +1176,26 @@ export async function registerTools(ctx: Ctx): Promise<void> {
         }
 
         if (issues.length === 0) {
-          for (const session of merged) {
-            session.status = "done";
-            session.blocker = "";
-            session.updatedAt = nowIso();
+          for (const role of merged) {
+            patches.set(role, { status: "done", blocker: "" });
           }
         }
 
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(
+          ctx,
+          root,
+          (latest) => {
+            for (const [role, patch] of patches) {
+              const entry = findSession(latest, role);
+              if (!entry) continue;
+              entry.status = patch.status;
+              entry.blocker = patch.blocker;
+              entry.updatedAt = nowIso();
+            }
+            return patches.size > 0;
+          },
+          context.sessionID,
+        );
         return {
           content: `merge:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
@@ -1151,6 +1233,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
 
         const notes: string[] = [];
         const issues: string[] = [];
+        const cleaned: string[] = [];
         for (const session of selected) {
           const force = value.force === true;
           if (!force && session.status !== "done" && session.status !== "review") {
@@ -1195,14 +1278,26 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               issues.push(`${session.role}: branch delete failed: ${String(error)}`);
             }
           }
-          session.directory = root;
-          session.status = "done";
-          session.blocker = "";
-          session.updatedAt = nowIso();
+          cleaned.push(session.role);
           notes.push(`${session.role}: worktree removed, session retained`);
         }
 
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(
+          ctx,
+          root,
+          (latest) => {
+            for (const role of cleaned) {
+              const entry = findSession(latest, role);
+              if (!entry) continue;
+              entry.directory = root;
+              entry.status = "done";
+              entry.blocker = "";
+              entry.updatedAt = nowIso();
+            }
+            return cleaned.length > 0;
+          },
+          context.sessionID,
+        );
         return {
           content: `cleanup:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
             issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
@@ -1345,26 +1440,38 @@ export async function registerTools(ctx: Ctx): Promise<void> {
             ? await callerAttachments(ctx, context.sessionID, root)
             : [];
         const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
-        session.promptedAt = nowIso();
-        await ctx.session.prompt({
-          sessionID: session.sessionID,
-          text: value.text,
-          delivery: busy ? "queue" : "steer",
-          ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
-          metadata: {
-            "oh-my-team": {
-              role: value.role,
-              agent: session.agent ?? null,
-              projectRoot: root,
-            },
-          },
-        });
+        const promptedAt = nowIso();
+        // Mark running before sending so an immediate completion event is not
+        // overwritten by a later write based on this call's earlier snapshot.
         await markSession(root, state, value.role, {
           status: "running",
           current: value.task ?? value.text.split("\n")[0]?.slice(0, 120) ?? "",
           blocker: "",
+          promptedAt,
         });
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        try {
+          await ctx.session.prompt({
+            sessionID: session.sessionID,
+            text: value.text,
+            delivery: busy ? "queue" : "steer",
+            ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
+            metadata: {
+              "oh-my-team": {
+                role: value.role,
+                agent: session.agent ?? null,
+                projectRoot: root,
+              },
+            },
+          });
+        } catch (error) {
+          await markSession(root, state, value.role, {
+            status: "blocked",
+            blocker: String(error),
+            promptedAt,
+          }).catch(() => undefined);
+          throw error;
+        }
+        const markdown = await sync(ctx, root, false, context.sessionID);
         return { content: `sent: ${value.role}\n\n${markdown}` };
       },
     });
@@ -1392,7 +1499,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
               ? {}
               : { blocker: "" }),
         });
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(ctx, root, false, context.sessionID);
         return { content: `marked: ${value.role} -> ${value.status}\n\n${markdown}` };
       },
     });
@@ -1404,8 +1511,7 @@ export async function registerTools(ctx: Ctx): Promise<void> {
       options: { codemode: true },
       execute: async (_input, context) => {
         const root = projectRoot(ctx);
-        const state = await readTeamState(root);
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(ctx, root, false, context.sessionID);
         return { content: `published: ${sessionStateFile(root)}\n\n${markdown}` };
       },
     });
@@ -1470,7 +1576,18 @@ export async function registerTools(ctx: Ctx): Promise<void> {
           session.agent = ensured.agentID;
           session.agentManaged = ensured.managed;
         }
-        const markdown = await sync(ctx, state, root, context.sessionID);
+        const markdown = await sync(
+          ctx,
+          root,
+          (latest) => {
+            latest.base = state.base;
+            latest.projectRoot = state.projectRoot;
+            latest.sessions = state.sessions;
+            if (state.decisions) latest.decisions = state.decisions;
+            return true;
+          },
+          context.sessionID,
+        );
         return {
           content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n\n${markdown}`,
           metadata: { source, sessions: state.sessions.length },
