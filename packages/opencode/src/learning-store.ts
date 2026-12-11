@@ -478,6 +478,7 @@ export async function writeQueue(
   role: string,
   queue: LearningQueue,
 ): Promise<void> {
+  if (queue.version !== 1) throw new Error("unsupported learning queue version");
   const value = checkRole(root, role);
   await atomicWriteJson(root, learningPaths(root, value).queue, queue);
 }
@@ -653,6 +654,7 @@ export async function writeCandidate(
   candidate: LearningCandidate,
 ): Promise<LearningCandidate> {
   const value = checkRole(root, role);
+  if (candidate.version !== 1) throw new Error("unsupported candidate version");
   if (!CANDIDATE_ID_PATTERN.test(candidate.id)) {
     throw new Error(`invalid candidate id: ${candidate.id}`);
   }
