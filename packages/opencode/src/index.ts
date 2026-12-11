@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
   findSession,
@@ -65,27 +67,41 @@ async function registerCommands(
   });
 }
 
-async function initializeLanguage(ctx: Ctx, sessionID: string): Promise<"zh" | "en"> {
-  try {
-    const messages = await ctx.session.context({ sessionID });
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index] as {
-        type?: string;
-        text?: string;
-        content?: Array<{ type?: string; text?: string }>;
-      };
-      if (message.type !== "user") continue;
-      const text =
-        message.text ??
-        (message.content ?? [])
-          .filter((part) => part.type === "text")
-          .map((part) => part.text ?? "")
-          .join(" ");
-      if (!text) continue;
-      return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
+async function initializeLanguage(
+  ctx: Ctx,
+  root: string,
+  sessionID?: string,
+): Promise<"zh" | "en"> {
+  if (sessionID) {
+    try {
+      const messages = await ctx.session.context({ sessionID });
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index] as {
+          type?: string;
+          text?: string;
+          content?: Array<{ type?: string; text?: string }>;
+        };
+        if (message.type !== "user") continue;
+        const text =
+          message.text ??
+          (message.content ?? [])
+            .filter((part) => part.type === "text")
+            .map((part) => part.text ?? "")
+            .join(" ");
+        if (!text) continue;
+        return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
+      }
+    } catch {
+      // Fall through to the project documents.
     }
-  } catch {
-    // Fall back to a neutral default when the session cannot be read.
+  }
+  for (const name of ["AGENTS.md", "README.md"]) {
+    try {
+      const text = readFileSync(join(root, name), "utf8");
+      if (text.trim()) return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
+    } catch {
+      // Try the next project document.
+    }
   }
   return "en";
 }
@@ -104,7 +120,7 @@ async function initializeProject(
   if (state) await publishSessionState(root, state);
   const teamEntries = await readEntries(root, { kind: "team" });
   if (teamEntries.length === 0) {
-    const language = sessionID ? await initializeLanguage(ctx, sessionID) : "en";
+    const language = await initializeLanguage(ctx, root, sessionID);
     const text =
       language === "zh"
         ? "项目已用 oh-my-team 初始化；Chief 负责任务规划、分工和验收，角色从 project.json 的 roles 创建。"
