@@ -526,8 +526,12 @@ async function sync(
   root: string,
   update: ((state: TeamState) => boolean | void) | false,
   callerSessionID: string,
+  alsoInject: Array<string | undefined> = [],
 ): Promise<string> {
-  const saved = await saveAndPublish(ctx, root, update, [callerSessionID]);
+  const saved = await saveAndPublish(ctx, root, update, [
+    callerSessionID,
+    ...alsoInject,
+  ]);
   if (!saved) throw new Error(`team state is missing at ${root}`);
   return renderStateSummary(saved);
 }
@@ -1689,7 +1693,9 @@ export async function registerTools(
           }).catch(() => undefined);
           throw error;
         }
-        const summary = await sync(ctx, root, false, context.sessionID);
+        const summary = await sync(ctx, root, false, context.sessionID, [
+          session.sessionID,
+        ]);
         return { content: `sent: ${value.role}\n${summary}` };
       },
     });
@@ -1715,6 +1721,7 @@ export async function registerTools(
           throw new Error(`blocker exceeds ${MARK_LIMITS.blocker} characters`);
         }
         const state = await readTeamState(root);
+        const target = findSession(state, value.role);
         await markSession(root, state, value.role, {
           status: value.status,
           ...(value.current !== undefined ? { current: value.current } : {}),
@@ -1724,7 +1731,9 @@ export async function registerTools(
               ? {}
               : { blocker: "" }),
         });
-        const summary = await sync(ctx, root, false, context.sessionID);
+        const summary = await sync(ctx, root, false, context.sessionID, [
+          target?.sessionID,
+        ]);
         const automatic =
           value.status === "done"
             ? ("helpful" as const)
