@@ -149,7 +149,7 @@ async function writeAgentFile(input: {
   model?: RoleSpec["model"];
   permissions: RolePermission[];
   system?: string;
-}): Promise<{ file: string; created: boolean }> {
+}): Promise<{ file: string; created: boolean; changed: boolean }> {
   const file = agentFile(input.projectRoot, input.agentID);
   const markdown = renderAgentMarkdown({
     description: input.description,
@@ -170,17 +170,20 @@ async function writeAgentFile(input: {
     }
   }
   let created = false;
+  let changed = false;
   for (const root of roots) {
     const target = agentFile(root, input.agentID);
     const exists = existsSync(target);
     if (exists) {
-      const managed = readFileSync(target, "utf8").includes(MANAGED_AGENT_PREFIX);
-      if (!managed) continue;
+      const current = readFileSync(target, "utf8");
+      if (!current.includes(MANAGED_AGENT_PREFIX)) continue;
+      if (current === markdown) continue;
     } else {
       created = true;
     }
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, markdown, "utf8");
+    changed = true;
   }
   try {
     await ensureGitExclude(input.projectRoot, [
@@ -190,7 +193,7 @@ async function writeAgentFile(input: {
   } catch {
     // A project without a git repository still gets the agent file.
   }
-  return { file, created };
+  return { file, created, changed };
 }
 
 export async function ensureRoleAgent(

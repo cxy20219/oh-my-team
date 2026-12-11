@@ -32,6 +32,17 @@ import 失败。OpenCode 按 location 激活插件；插件激活失败会让该
 - 排查时先看日志里的 `failed to load plugin` 目标路径和 cause，再看是否出现
   503，不要只看 UI 弹窗。
 
+## 创建 Agent 时的 404 弹窗
+
+- 现象：创建/刷新角色 Agent 时桌面端连续弹出失败提示，日志是短时间的
+  `GET /api/agent` 404 `LocationNotFoundError`，不是插件激活失败。
+- 根因：`opencode reload` 会短暂卸载并重建所有 location；桌面端收到
+  `agent.updated` 后刷新 Agent 列表，落在重建窗口内就会 404。Agent 文件和
+  会话实际创建成功。
+- 做法：创建 Agent 不依赖 `opencode reload`；优先走运行时 `team_spawn` /
+  `ensureRoleAgent`。必须 reload 时先关闭桌面端，或接受短暂弹窗。插件只写
+  内容发生变化的 Agent 文件，减少 watcher 和 `agent.updated` 次数。
+
 ## 验证
 
 `opencode plugin list` 显示 `oh-my-team`；`opencode api get /api/agent/chief`
