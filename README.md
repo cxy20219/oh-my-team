@@ -126,6 +126,28 @@ Memory tools:
 Memory is injected as append-only instruction entries: a snapshot at session
 start and deltas afterwards. Existing entries are never rewritten.
 
+## Skills
+
+The **技能 (Skills)** count in the OpenCode sidebar — for example `5` — counts
+native OpenCode skills such as `opencode`, `report`, `browser`, `ego-browser`,
+and `skill-curator`. It does not include oh-my-team skills.
+
+oh-my-team skills are project-local and role-scoped:
+
+```text
+.oh-my-team/agents/<role>/skills.json
+.oh-my-team/agents/<role>/skills/<skill-id>/SKILL.md
+```
+
+Only the current role's skills are injected, as an `<oh-my-team-skills>`
+instruction block. Agents use the `memory.skill_list` and `memory.skill_read`
+tools to discover and load a skill body.
+
+They are intentionally not registered as native OpenCode skills: role
+isolation keeps a worker from seeing (and spending tokens on) another role's
+skills, and on-demand injection keeps the prompt small. Bridging them into the
+native skill registry is a separate product decision.
+
 ## Learning (P1 manual)
 
 Learning reviews turn a day of conversations into isolated draft candidates.
@@ -202,6 +224,16 @@ Learning usage and curation:
 pnpm learning:report
 pnpm curate --dry-run   # default applies; --dry-run previews
 ```
+
+Runtime agent prompts (git-ignored `.oh-my-team/agents/`):
+
+```sh
+pnpm prompts:sync    # build, then write base/team-rules/chief and existing role prompts
+pnpm prompts:check   # build, compare only; exit 1 on drift
+```
+
+Custom roles keep their `prompt.md`; a missing custom prompt is mapped to the
+longest matching standard role prefix (`backend2` → `backend`) or skipped.
 
 ## Packages
 
