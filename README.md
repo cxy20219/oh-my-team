@@ -135,7 +135,8 @@ system prompt until a later phase promotes them.
 | Tool | Purpose |
 |---|---|
 | `learning_review` | Review own (or Chief team) conversations; writes candidates + audit |
-| `learning_candidates` | List draft candidates; `includeBody` returns data with a boundary |
+| `learning_candidate` | Create a draft skill candidate from a worker task; Chief notification is batched |
+| `learning_candidates` | Chief review entry: list draft candidates; `includeBody` returns data with a boundary |
 | `learning_audit` | Read audit batches |
 | `learning_undo` | Undo a committed review batch after hash verification |
 

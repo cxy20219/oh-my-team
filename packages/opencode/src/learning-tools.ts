@@ -11,9 +11,11 @@ import {
 } from "./learning-cursor.js";
 import {
   buildLearningPrompt,
+  containsSecretText,
   parseLearningResult,
   validateLearningOps,
 } from "./learning-extract.js";
+import { notifyLearningCandidates, type LearningNotice } from "./learning-notify.js";
 import {
   commitReview,
   reconcileAudits,
@@ -21,6 +23,8 @@ import {
 } from "./learning-audit.js";
 import { recordSkillOutcome } from "./learning-usage.js";
 import {
+  candidateHash,
+  candidateID,
   claimDailyLearning,
   ensureLearningWorkspace,
   learningDeviceID,
@@ -28,7 +32,9 @@ import {
   listCandidates,
   mergeSchedule,
   readAudit,
+  readCandidate,
   readSchedule,
+  writeCandidate,
   type LearningCandidate,
   type LearningManual,
 } from "./learning-store.js";
@@ -43,9 +49,256 @@ import type { Ctx } from "./state-sync.js";
 const MANUAL_WORKER_DAILY_LIMIT = 3;
 const MANUAL_WORKER_COOLDOWN_MS = 60_000;
 const REVIEW_MAX_CANDIDATES = 8;
+const CANDIDATE_DAILY_LIMIT = 5;
+const CANDIDATE_TITLE_MIN = 3;
+const CANDIDATE_TITLE_MAX = 80;
+const CANDIDATE_DESC_MIN = 10;
+const CANDIDATE_DESC_MAX = 300;
+const CANDIDATE_TRIGGER_MIN = 2;
+const CANDIDATE_TRIGGER_MAX = 64;
+const CANDIDATE_BODY_MIN = 40;
+const CANDIDATE_BODY_MAX = 4_000;
+const CANDIDATE_EVIDENCE_MAX = 500;
+const CANDIDATE_INJECTION_PATTERN =
+  /ignore (all )?previous|system\s*:|<system>|assistant\s*:|developer\s*:/i;
 
 const dailyAttempts = new Map<string, string>();
 const dailyInFlight = new Set<string>();
+const candidateDaily = new Map<string, { date: string; count: number }>();
+
+interface CandidateInput {
+  title: string;
+  description: string;
+  trigger: string[];
+  keywords: string[];
+  body: string;
+  evidence: string[];
+  confidence: number;
+}
+
+function candidateText(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+  singleLine: boolean,
+): string {
+  if (typeof value !== "string") throw new Error(`invalid ${field}: must be a string`);
+  const text = value.trim();
+  const size = Array.from(text).length;
+  if (size < min || size > max) {
+    throw new Error(`invalid ${field}: expected ${min}-${max} characters`);
+  }
+  if (singleLine && /[\r\n]/.test(text)) {
+    throw new Error(`invalid ${field}: must not contain a newline`);
+  }
+  if (containsSecretText(text)) {
+    throw new Error(`invalid ${field}: possible secret`);
+  }
+  if (CANDIDATE_INJECTION_PATTERN.test(text)) {
+    throw new Error(`invalid ${field}: prompt-injection text`);
+  }
+  return text;
+}
+
+function candidateList(
+  value: unknown,
+  field: string,
+  minItems: number,
+  maxItems: number,
+  minItem: number,
+  maxItem: number,
+): string[] {
+  if (!Array.isArray(value) || value.length < minItems || value.length > maxItems) {
+    throw new Error(`invalid ${field}: expected ${minItems}-${maxItems} items`);
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new Error(`invalid ${field}: must be strings`);
+    const text = item.trim();
+    const size = Array.from(text).length;
+    if (size < minItem || size > maxItem || /[\r\n]/.test(text)) {
+      throw new Error(`invalid ${field}: each item must be ${minItem}-${maxItem} characters without newlines`);
+    }
+    if (containsSecretText(text) || CANDIDATE_INJECTION_PATTERN.test(text)) {
+      throw new Error(`invalid ${field}: unsafe text`);
+    }
+    result.push(text);
+  }
+  return [...new Set(result)];
+}
+
+function candidateEvidence(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 5) {
+    throw new Error("invalid evidence: expected 1-5 items");
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new Error("invalid evidence: must be strings");
+    const text = item.trim();
+    if (
+      !text ||
+      text.length > CANDIDATE_EVIDENCE_MAX ||
+      /[\r\n]/.test(text) ||
+      containsSecretText(text) ||
+      CANDIDATE_INJECTION_PATTERN.test(text)
+    ) {
+      throw new Error("invalid evidence: unsafe or oversized reference");
+    }
+    if (text.startsWith("commit:")) {
+      if (!/^[0-9a-f]{7,40}$/i.test(text.slice("commit:".length))) {
+        throw new Error("invalid evidence: commit must be 7-40 hex characters");
+      }
+    } else if (text.startsWith("file:")) {
+      const path = text.slice("file:".length);
+      if (
+        !path ||
+        path.startsWith("/") ||
+        path.startsWith("\\") ||
+        /^[a-z]:/i.test(path) ||
+        path.includes("\u0000") ||
+        path.split(/[\\/]+/).some((part) => part === "..")
+      ) {
+        throw new Error("invalid evidence: file must be a relative path without ..");
+      }
+    } else if (text.startsWith("cmd:") || text.startsWith("test:")) {
+      const command = text.startsWith("cmd:") ? text.slice("cmd:".length) : text.slice("test:".length);
+      if (!command.trim()) throw new Error("invalid evidence: empty command");
+    } else {
+      throw new Error("invalid evidence: allowed prefixes are commit:, file:, cmd:, test:");
+    }
+    result.push(text);
+  }
+  return [...new Set(result)];
+}
+
+function candidateConfidence(value: unknown): number {
+  if (value === undefined) return 0.6;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error("invalid confidence");
+  }
+  if (value < 0.5) throw new Error("invalid confidence: must be at least 0.5");
+  return Math.min(1, value);
+}
+
+function slugifyCandidateTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+function validateCandidateInput(input: unknown): CandidateInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("invalid tool input");
+  }
+  const value = input as Record<string, unknown>;
+  const title = candidateText(value.title, "title", CANDIDATE_TITLE_MIN, CANDIDATE_TITLE_MAX, true);
+  const description = candidateText(
+    value.description,
+    "description",
+    CANDIDATE_DESC_MIN,
+    CANDIDATE_DESC_MAX,
+    true,
+  );
+  const trigger = candidateList(value.trigger, "trigger", 1, 8, CANDIDATE_TRIGGER_MIN, CANDIDATE_TRIGGER_MAX);
+  const keywords =
+    value.keywords === undefined
+      ? []
+      : candidateList(value.keywords, "keywords", 0, 20, 2, CANDIDATE_TRIGGER_MAX);
+  const body = candidateText(value.body, "body", CANDIDATE_BODY_MIN, CANDIDATE_BODY_MAX, false);
+  const evidence = candidateEvidence(value.evidence);
+  const confidence = candidateConfidence(value.confidence);
+  return { title, description, trigger, keywords, body, evidence, confidence };
+}
+
+function candidateNotice(candidate: LearningCandidate) {
+  return {
+    role: candidate.role,
+    id: candidate.id,
+    title: candidate.title ?? candidate.proposedSkillID ?? candidate.id,
+  };
+}
+
+async function createSkillCandidate(
+  ctx: Ctx,
+  root: string,
+  role: TeamRole,
+  input: CandidateInput,
+  sessionID: string,
+): Promise<{ duplicate: boolean; candidate: LearningCandidate; notified: boolean }> {
+  const proposedSkillID = slugifyCandidateTitle(input.title);
+  if (proposedSkillID.length < 3) {
+    throw new Error("invalid title: cannot produce a skill id of at least 3 characters");
+  }
+  const hash = candidateHash({
+    kind: "skill",
+    scope: `agent:${role.role}`,
+    op: "candidate",
+    proposedSkillID,
+    title: input.title,
+    description: input.description,
+    trigger: input.trigger,
+    keywords: input.keywords,
+    body: input.body,
+  });
+  const id = candidateID(hash);
+  await ensureLearningWorkspace(root, role.role);
+
+  const candidate = await withMemoryProjectLock(root, async () => {
+    const existing = await readCandidate(root, role.role, id);
+    if (existing) return { duplicate: true as const, candidate: existing };
+    const schedule = await readSchedule(root, role.role);
+    const today = dateKey(new Date(), schedule.timezone);
+    const key = `${root}:${role.role}`;
+    const used = candidateDaily.get(key);
+    const count = used?.date === today ? used.count : 0;
+    if (count >= CANDIDATE_DAILY_LIMIT) {
+      throw new Error(`learning candidate daily limit reached (${CANDIDATE_DAILY_LIMIT}/day)`);
+    }
+    const deviceID = await learningDeviceID(root);
+    const now = new Date().toISOString();
+    const created: LearningCandidate = {
+      version: 1,
+      id,
+      kind: "skill",
+      scope: `agent:${role.role}`,
+      role: role.role,
+      status: "draft",
+      op: "candidate",
+      proposedSkillID,
+      title: input.title,
+      description: input.description,
+      trigger: input.trigger,
+      keywords: input.keywords,
+      body: input.body,
+      evidence: input.evidence,
+      confidence: input.confidence,
+      createdBy: deviceID,
+      createdAt: now,
+      updatedAt: now,
+      sourceSessions: [sessionID],
+      contentHash: `sha256:${hash}`,
+      auditBatch: null,
+      promotedSkillID: null,
+    };
+    const written = await writeCandidate(root, role.role, created);
+    candidateDaily.set(key, { date: today, count: count + 1 });
+    return { duplicate: false as const, candidate: written };
+  });
+
+  if (candidate.duplicate) {
+    return { duplicate: true, candidate: candidate.candidate, notified: false };
+  }
+  const notified = await notifyLearningCandidates(ctx, root, [candidateNotice(candidate.candidate)]).catch(
+    (error) => {
+      log(root, "ERROR", "learning candidate notification failed", { id: candidate.candidate.id }, error);
+      return false;
+    },
+  );
+  return { duplicate: false, candidate: candidate.candidate, notified };
+}
 
 function optionFlag(ctx: Ctx, key: string): boolean {
   return ctx.options[key] === true;
@@ -331,6 +584,19 @@ async function runReview(
         stats,
       });
     });
+    const notices: LearningNotice[] = [];
+    for (const candidate of candidates) {
+      if (candidate.kind !== "skill") continue;
+      const saved = await readCandidate(root, role.role, candidate.id);
+      if (saved?.status !== "draft") continue;
+      notices.push(candidateNotice(saved));
+    }
+    if (notices.length > 0) {
+      await notifyLearningCandidates(ctx, root, notices).catch((error) => {
+        log(root, "ERROR", "learning candidate notification failed", { role: role.role }, error);
+        return false;
+      });
+    }
     return {
       content: [
         "learning_review: committed",
@@ -469,6 +735,86 @@ export async function registerLearningTools(
     });
 
     editor.add({
+      name: "candidate",
+      description:
+        "Create a draft skill candidate (learning_candidate / learning.candidate) after a task. Use it to record a reusable workflow; never write skills/ or SKILL.md directly. The Chief reviews with learning.candidates, then learning.promote or learning.reject.",
+      input: {
+        type: "object",
+        properties: {
+          title: { type: "string", minLength: 3, maxLength: 80 },
+          description: { type: "string", minLength: 10, maxLength: 300 },
+          trigger: {
+            type: "array",
+            items: { type: "string", minLength: 2, maxLength: 64 },
+            minItems: 1,
+            maxItems: 8,
+          },
+          keywords: {
+            type: "array",
+            items: { type: "string", minLength: 2, maxLength: 64 },
+            maxItems: 20,
+          },
+          body: { type: "string", minLength: 40, maxLength: 4_000 },
+          evidence: {
+            type: "array",
+            items: { type: "string" },
+            minItems: 1,
+            maxItems: 5,
+          },
+          confidence: { type: "number", minimum: 0.5, maximum: 1 },
+        },
+        required: ["title", "description", "trigger", "body", "evidence"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, [
+          "title",
+          "description",
+          "trigger",
+          "keywords",
+          "body",
+          "evidence",
+          "confidence",
+        ]);
+        const root = ctx.location.project.canonical;
+        const role = await callerRole(ctx, root, chiefAgentID, context);
+        const validated = validateCandidateInput(input);
+        const result = await createSkillCandidate(
+          ctx,
+          root,
+          role,
+          validated,
+          context.sessionID,
+        );
+        if (result.duplicate) {
+          return {
+            content: `learning_candidate: duplicate id=${result.candidate.id} title=${result.candidate.title ?? result.candidate.proposedSkillID ?? ""}`,
+            metadata: {
+              id: result.candidate.id,
+              title: result.candidate.title ?? result.candidate.proposedSkillID ?? "",
+              status: result.candidate.status,
+              duplicate: true,
+            },
+          };
+        }
+        return {
+          content: [
+            `learning_candidate: committed id=${result.candidate.id} title=${result.candidate.title ?? ""}`,
+            result.notified ? "chief: notified" : "chief: skipped",
+          ].join("\n"),
+          metadata: {
+            id: result.candidate.id,
+            title: result.candidate.title ?? "",
+            role: result.candidate.role,
+            status: result.candidate.status,
+            notified: result.notified,
+          },
+        };
+      },
+    });
+
+    editor.add({
       name: "promote",
       description:
         "Promote a draft skill candidate to active skills.json + SKILL.md (Chief only).",
@@ -527,7 +873,8 @@ export async function registerLearningTools(
 
     editor.add({
       name: "candidates",
-      description: "List learning candidates; bodies are returned only with includeBody.",
+      description:
+        "Chief review entry: list draft learning candidates; bodies are returned only with includeBody. Promote or reject with learning.promote / learning.reject.",
       input: {
         type: "object",
         properties: {
