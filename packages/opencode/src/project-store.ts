@@ -26,6 +26,12 @@ export interface ProjectInfo {
   projectID: string;
   base: string;
   roles: Record<string, ProjectRole>;
+  /**
+   * Canonical project-owned Chief agent id. Portable: it travels with
+   * project.json so other devices resolve the same agent. Added for P2-4;
+   * older project.json files omit it and are migrated on first setup.
+   */
+  chiefAgent?: string;
 }
 
 export function projectFile(root: string): string {
@@ -69,6 +75,9 @@ async function readProject(root: string): Promise<ProjectInfo | undefined> {
       projectID: value.projectID,
       base: typeof value.base === "string" ? value.base : "main",
       roles,
+      ...(typeof value.chiefAgent === "string" && value.chiefAgent.trim()
+        ? { chiefAgent: value.chiefAgent.trim() }
+        : {}),
     };
   } catch {
     return undefined;
@@ -125,6 +134,7 @@ function compact(info: ProjectInfo): ProjectInfo {
     version: 1,
     projectID: info.projectID,
     base: info.base,
+    ...(info.chiefAgent ? { chiefAgent: info.chiefAgent } : {}),
     roles: Object.fromEntries(
       Object.entries(info.roles).map(([role, value]) => [
         role,
@@ -161,6 +171,7 @@ async function loadProjectInfo(root: string, base?: string): Promise<ProjectInfo
     version: 1,
     projectID: existing?.projectID ?? (await remoteProjectID(root)) ?? randomUUID(),
     base: existing?.base ?? base ?? (await currentBranch(root).catch(() => "main")),
+    ...(existing?.chiefAgent ? { chiefAgent: existing.chiefAgent } : {}),
     roles: { ...(existing?.roles ?? {}) },
   };
 }
@@ -301,6 +312,23 @@ export async function upsertProjectRoles(
       };
     }
     // updateProjectInfo compares compact JSON, so unchanged roles do not write.
+    return true;
+  });
+}
+
+/**
+ * Persist the canonical Chief id in project.json. No-op when unchanged so
+ * repeated plugin setup does not rewrite the file. The id is portable and
+ * shared with other devices through project.json.
+ */
+export async function upsertProjectChiefAgent(
+  root: string,
+  agentID: string,
+): Promise<ProjectInfo> {
+  const value = agentID.trim();
+  return updateProjectInfo(root, (info) => {
+    if (!value || info.chiefAgent === value) return false;
+    info.chiefAgent = value;
     return true;
   });
 }
