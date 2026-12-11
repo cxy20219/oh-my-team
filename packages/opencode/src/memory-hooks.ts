@@ -59,7 +59,12 @@ async function roleFor(
   agentID: string,
   chiefAgentID: string,
 ): Promise<TeamRole | undefined> {
-  if (agentID === chiefAgentID) {
+  // Accept the legacy alias so Chief sessions created before P2-4 keep working,
+  // but only for the project-derived canonical id (not explicit custom ids).
+  if (
+    agentID === chiefAgentID ||
+    (agentID === "chief" && /^team-[0-9a-f]{8}-chief$/.test(chiefAgentID))
+  ) {
     return { role: "chief", scope: { kind: "agent", role: "chief" } };
   }
   try {

@@ -121,4 +121,19 @@ describe("memory tools", () => {
       ),
     ).rejects.toThrow("only available");
   });
+
+  it("keeps the legacy chief alias able to write team memory after P2-4", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const tools = new Map<string, any>();
+    await registerMemoryTools(fakeCtx(project, tools), "team-abc12345-chief");
+
+    const result = await tools.get("remember").execute(
+      { text: "legacy chief fact", scope: "team" },
+      { sessionID: "ses_chief", agent: "chief" },
+    );
+    expect(String(result.content)).toContain("team");
+    const entries = await readEntries(project, { kind: "team" });
+    expect(entries.some((entry) => entry.text.includes("legacy chief fact"))).toBe(true);
+  });
 });

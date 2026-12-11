@@ -311,7 +311,14 @@ function requireChief(
   chiefAgentID: string,
   tool: (typeof MANAGEMENT_TOOLS)[number],
 ): void {
-  if (context.agent !== chiefAgentID) {
+  // The legacy "chief" id is kept as a compatibility alias for sessions created
+  // before P2-4, but only when the canonical id is the project-derived form.
+  // An explicitly configured custom id must not accept the literal "chief".
+  const derivedChief = /^team-[0-9a-f]{8}-chief$/.test(chiefAgentID);
+  if (
+    context.agent !== chiefAgentID &&
+    !(derivedChief && context.agent === "chief")
+  ) {
     throw new Error(
       `team.${tool} is only available to the Chief agent (${chiefAgentID})`,
     );

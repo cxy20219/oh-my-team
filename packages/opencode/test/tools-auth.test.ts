@@ -97,4 +97,15 @@ describe("team management tool authorization (SEC-02)", () => {
       tools.get("permission").execute({ action: "list" }, CHIEF),
     ).resolves.toBeTruthy();
   });
+
+  it("keeps the legacy chief alias authorized after P2-4", async () => {
+    const project = await root();
+    await writeTeamState(project, createTeamState(project, "main"));
+    const tools = new Map<string, any>();
+    await registerTools(fakeCtx(project, tools), "team-abc12345-chief");
+
+    await expect(
+      tools.get("permission").execute({ action: "list" }, CHIEF),
+    ).resolves.toBeTruthy();
+  });
 });
