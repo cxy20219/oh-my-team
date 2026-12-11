@@ -141,7 +141,10 @@ oh-my-team skills are project-local and role-scoped:
 
 Only the current role's skills are injected, as an `<oh-my-team-skills>`
 instruction block. Agents use the `memory.skill_list` and `memory.skill_read`
-tools to discover and load a skill body.
+tools to discover and load a skill body; `memory.skill_read` accepts an optional
+`path` for `references/`, `scripts/`, or `assets/` files. Each skill uses
+`SKILL.md` frontmatter plus the four sections (when to use, boundaries, workflow,
+verification); resources are loaded on demand and must be linked from the body.
 
 Validate the project-local skill tree with:
 
@@ -157,17 +160,22 @@ native skill registry is a separate product decision.
 
 ## Learning (P1 manual)
 
-Learning reviews turn a day of conversations into isolated draft candidates.
-P1 is manual only: candidates never enter active memory, `skills.json`, or the
-system prompt until a later phase promotes them.
+Learning reviews turn conversations into durable memory and isolated skill
+candidates. Memory ops are applied to `memory.md` during the review commit with
+an audit snapshot; skill candidates stay draft until the Chief promotes or
+rejects them. Workers can submit skill candidates directly with
+`learning_candidate`.
 
 | Tool | Purpose |
 |---|---|
-| `learning_review` | Review own (or Chief team) conversations; writes candidates + audit |
+| `learning_review` | Review own (or Chief team) conversations; applies memory ops and writes candidates + audit |
 | `learning_candidate` | Create a draft skill candidate from a worker task; Chief notification is batched |
 | `learning_candidates` | Chief review entry: list draft candidates; `includeBody` returns data with a boundary |
+| `learning_apply` | Apply a draft memory candidate to its role/team memory (Chief only) |
+| `learning_promote` / `learning_reject` | Promote or reject a skill candidate (Chief only) |
+| `learning_feedback` | Record helpful/harmful skill outcome (Chief only) |
 | `learning_audit` | Read audit batches |
-| `learning_undo` | Undo a committed review batch after hash verification |
+| `learning_undo` | Undo a committed review or promote batch after hash verification |
 
 Default: only Chief can call `learning_review`; workers are denied unless
 `learningManualWorkers=true` (development/debug, own scope only, 3/day and 60s
