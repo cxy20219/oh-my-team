@@ -105,6 +105,19 @@ not inherit the build prompt. See [docs/agents.md](docs/agents.md).
 | `team_migrate` | Import legacy `.opencode-team.json` state without deleting it |
 | `team_doctor` | Check project scope, state, worktrees, agents, and session project IDs |
 
+## Long-running work
+
+Workers should run commands expected to exceed about two minutes in the
+background, write a log, and poll it with short calls instead of blocking the
+model turn. Before expensive verification, check `team_status` /
+`team_collect` for existing results and keep one owner for the full suite.
+
+`team_status` and `team_collect` show the currently running tool and its age;
+`team_doctor` warns when a tool has been running for more than five minutes. If
+a worker's final message completes without a host `session.idle` / outcome
+event, the plugin marks it `review` after a short debounce and wakes the Chief
+once.
+
 ## Memory
 
 Each project team agent has a project-local directory:

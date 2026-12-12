@@ -5,6 +5,12 @@
 - Secret deletion is user-only: remove `vault_remove`, and reject obvious shell
   delete commands against the secret API.
 - Add `secret_list` so agents check existing secret names before prompting.
+- Show the running tool and its age in `team_status` / `team_collect`; warn in
+  `team_doctor` when a tool runs for more than five minutes.
+- Auto-mark a worker `review` when its final message completes without a host
+  `session.idle` / outcome event, then notify the Chief once.
+- General long-task and verification prompt rules: background long commands,
+  reuse existing results, and keep one owner for expensive checks.
 - Release workflow creates a GitHub Release; npm publishing is optional until an
   npm token is configured.
 - CI retries flaky tests once.

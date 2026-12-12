@@ -51,6 +51,14 @@ import { registerLearningTools } from "./learning-tools.js";
 import { registerVaultTools } from "./vault-tools.js";
 import { registerSecretPolicy, registerSecretTools } from "./secret-policy.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
+import { clearLiveTools, liveTool, trackToolEvent } from "./live-tools.js";
+import {
+  cancelCompletion,
+  clearCompletionTimers,
+  lastAssistantFinal,
+  scheduleCompletion,
+  type CompletionMessage,
+} from "./completion.js";
 
 function projectRoot(ctx: Ctx): string {
   return ctx.location.project.canonical;
@@ -396,8 +404,45 @@ async function registerChief(ctx: Ctx, root: string, agentID: string): Promise<v
 
 type EventLike = {
   type: string;
-  data?: { sessionID?: string };
+  data?: { sessionID?: string } & Record<string, unknown>;
 };
+
+/**
+ * Fallback for hosts that finish a worker's final message without emitting
+ * session.idle/execution.succeeded. The normal event path still wins; this only
+ * fills the gap after a short debounce and only while the worker is running.
+ */
+async function checkCompletion(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  wake?: WakeNotifier,
+): Promise<void> {
+  const state = await readTeamState(root).catch(() => undefined);
+  const session = state?.sessions.find((item) => item.sessionID === sessionID);
+  if (!state || !session || session.status !== "running") return;
+  if (session.role === "chief" || sessionID === state.managerSessionID) return;
+  if (liveTool(sessionID)) return;
+  const info = await ctx.session.get({ sessionID }).catch(() => undefined);
+  if (!info) return;
+  if (info.outcome === "succeeded") {
+    return handleEvent(ctx, root, { type: "session.execution.succeeded", data: { sessionID } }, wake);
+  }
+  if (info.outcome === "failed") {
+    return handleEvent(ctx, root, { type: "session.execution.failed", data: { sessionID } }, wake);
+  }
+  if (info.outcome === "interrupted") {
+    return handleEvent(ctx, root, { type: "session.execution.interrupted", data: { sessionID } }, wake);
+  }
+  const promptedAt = session.promptedAt ? Date.parse(session.promptedAt) : 0;
+  if (info.time.idle !== undefined && (promptedAt === 0 || info.time.idle >= promptedAt)) {
+    return handleEvent(ctx, root, { type: "session.idle", data: { sessionID } }, wake);
+  }
+  const messages = await ctx.session.context({ sessionID }).catch(() => undefined);
+  if (messages && lastAssistantFinal(messages as CompletionMessage[])) {
+    return handleEvent(ctx, root, { type: "session.idle", data: { sessionID } }, wake);
+  }
+}
 
 async function handleEvent(
   ctx: Ctx,
@@ -407,13 +452,38 @@ async function handleEvent(
 ): Promise<void> {
   const sessionID = event.data?.sessionID;
   if (!sessionID) return;
+  trackToolEvent(event);
   if (event.type === "session.deleted") {
+    cancelCompletion(sessionID);
     forgetAssistantSnapshot(sessionID);
     invalidateRoleSessionCache(root);
     await deleteSnapshot(root, sessionID).catch((error) => {
       log(root, "ERROR", "snapshot cleanup failed", { sessionID }, error);
     });
     return;
+  }
+  if (
+    event.type === "session.execution.started" ||
+    event.type === "session.step.started" ||
+    event.type === "session.text.started" ||
+    event.type === "session.tool.input.started" ||
+    event.type === "session.tool.called" ||
+    event.type === "session.execution.succeeded" ||
+    event.type === "session.execution.failed" ||
+    event.type === "session.execution.interrupted" ||
+    event.type === "session.idle"
+  ) {
+    cancelCompletion(sessionID);
+  }
+  if (
+    event.type === "session.text.ended" ||
+    event.type === "session.step.ended" ||
+    event.type === "session.tool.success" ||
+    event.type === "session.tool.failed"
+  ) {
+    scheduleCompletion(sessionID, () => {
+      void checkCompletion(ctx, root, sessionID, wake);
+    });
   }
   let notify = false;
   const saved = await updateTeamState(root, (state) => {
@@ -598,6 +668,8 @@ export default Plugin.define({
       if (!releaseWatcher) releaseWatcher = acquireEventWatcher(ctx, root);
     };
     const cleanup = (): void => {
+      clearCompletionTimers();
+      clearLiveTools();
       if (releaseWatcher) {
         releaseWatcher();
         releaseWatcher = undefined;

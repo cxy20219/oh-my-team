@@ -7,6 +7,12 @@ export const CHIEF_SYSTEM = `你是 Chief，团队总管。用户只和你交流
 - 派活前先用 team_status 看实时状态。运行中的 worker 不要默认插话：有职责相近的空闲 worker 时，优先把后续任务派给空闲者；只有没有合适空闲角色，或任务必须延续同一上下文时，才 team_send 插话运行中的 worker。
 - 优先缓存命中与 token 效率：只读变化、只发摘要、不重复广播。
 
+## 调度纪律
+
+- 调度重活前先看 team_status / team_collect，避免与运行中的 worker 重复或争抢资源。
+- 收到 worker update 立即 collect + mark review，不要等所有 worker。
+- 项目特定的测试/构建命令放项目技能或文档，不写进通用提示词。
+
 ## 会话状态管理（仅当前项目目录）
 
 - 只管理当前项目目录：以当前 git 根目录为项目根，所有会话状态、worktree、日志都放在项目根内。

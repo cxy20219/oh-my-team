@@ -32,6 +32,7 @@ import {
   gitEvidence,
   TOOL_OUTPUT_MAX_CHARS,
 } from "./bounded-output.js";
+import { formatAge, liveTool } from "./live-tools.js";
 import {
   readAssistantSnapshot,
   recordAssistantSnapshot,
@@ -892,8 +893,12 @@ export async function registerTools(
                 : live.final
                   ? "done"
                   : "idle";
+            const tool = live.running ? liveTool(session.sessionID) : undefined;
+            const toolText = tool
+              ? ` tool=${tool.name} age=${formatAge(Date.now() - tool.startedAt)}`
+              : "";
             lines.push(
-              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} live=${liveLabel} running=${live.running} awaiting=${live.awaiting} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"} updated=${session.updatedAt}`,
+              `${session.role}: agent=${session.agent ?? "-"} state=${session.status} live=${liveLabel} running=${live.running} awaiting=${live.awaiting} final=${live.final} blocked=${live.blocked} stale=${live.stale} outcome=${live.outcome ?? "-"}${toolText} updated=${session.updatedAt}`,
             );
           } catch (error) {
             lines.push(`${session.role}: session error: ${String(error)}`);
@@ -1048,6 +1053,10 @@ export async function registerTools(
             }
             const text = assistant.text;
             const tools = assistant.tools;
+            const live = liveTool(session.sessionID);
+            const liveText = live
+              ? ` liveTool=${live.name} age=${formatAge(Date.now() - live.startedAt)}`
+              : "";
             const clipped = clipText(text, maxChars, "assistant truncated");
             let evidence = "";
             if (existsSync(directory)) {
@@ -1059,7 +1068,7 @@ export async function registerTools(
                 evidence = "\ncommits: (unavailable)";
               }
             }
-            return `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${evidence}\n${clipped || "(no text)"}`;
+            return `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${liveText}${evidence}\n${clipped || "(no text)"}`;
           }),
         );
         return {
@@ -1825,6 +1834,23 @@ export async function registerTools(
               );
             }
             assertProjectLocal(root, info.location.directory);
+            const tool = liveTool(session.sessionID);
+            if (tool && Date.now() - tool.startedAt > 5 * 60_000) {
+              issues.push(
+                `${session.role}: tool ${tool.name} running ${formatAge(Date.now() - tool.startedAt)}`,
+              );
+            }
+            const assistant = readAssistantSnapshot(session.sessionID);
+            if (
+              !tool &&
+              assistant?.finish === "stop" &&
+              info.time.idle === undefined &&
+              !info.outcome
+            ) {
+              issues.push(
+                `${session.role}: final message completed but session has no idle/outcome`,
+              );
+            }
           } catch (error) {
             issues.push(`${session.role}: session check failed: ${String(error)}`);
           }
