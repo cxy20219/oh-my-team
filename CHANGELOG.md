@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Apply compaction prompt refresh and policy deltas by role for every agent,
+  including the Chief; a non-manager chief session uses the chief policy.
+
 ## 0.1.4
 
 - On session compaction, refresh the full agent system prompt from the current

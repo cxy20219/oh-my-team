@@ -2,7 +2,7 @@
 
 OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-level sessions.
 
-> Status: 0.1.4 (formal release). The plugin registers `chief`, project-level worker role
+> Status: 0.1.5 (formal release). The plugin registers `chief`, project-level worker role
 > agents, `team_*` tools, commands, project-local worktrees, event-driven state
 > injection, and a plan → spawn → collect → merge → cleanup loop.
 
@@ -23,7 +23,7 @@ A skill can describe a workflow, but an OpenCode plugin can own it:
 From a release checkout:
 
 ```sh
-git clone --branch v0.1.4 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v0.1.5 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build
