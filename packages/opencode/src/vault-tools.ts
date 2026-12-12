@@ -147,6 +147,36 @@ function shellBinary(): { bin: string; args: string[] } {
     : { bin: "/bin/sh", args: ["-lc"] };
 }
 
+/**
+ * Keep the host environment out of vault shells: passing process.env would
+ * expose the vault passphrase and provider credentials to every command.
+ */
+const SAFE_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+] as const;
+
+function safeShellEnvironment(
+  payload: Awaited<ReturnType<typeof loadVault>>,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of SAFE_ENV_KEYS) {
+    const value = process.env[key];
+    if (typeof value === "string") env[key] = value;
+  }
+  return { ...env, ...secretEnvironment(payload) };
+}
+
 async function runVaultShell(
   root: string,
   payload: Awaited<ReturnType<typeof loadVault>>,
@@ -166,7 +196,7 @@ async function runVaultShell(
     MAX_TIMEOUT_MS,
   );
   const shell = shellBinary();
-  const env = { ...process.env, ...secretEnvironment(payload) };
+  const env = safeShellEnvironment(payload);
   return new Promise((resolveRun, rejectRun) => {
     let stdout = "";
     let stderr = "";

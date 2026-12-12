@@ -189,6 +189,12 @@ describe("vault tools", () => {
     expect(shell.content).not.toContain("super-secret-value");
     expect(shell.metadata.exitCode).toBe(0);
 
+    const passphraseLeak = await run.tools.get("vault_shell").execute(
+      { command: 'printf "%s" "$OH_MY_TEAM_SECRETS_PASSPHRASE"' },
+      WORKER,
+    );
+    expect(passphraseLeak.content).not.toContain(PASS);
+
     const status = await run.tools.get("vault_status").execute({}, WORKER);
     expect(status.content).toContain("available");
     expect(status.metadata).toMatchObject({ available: true, count: 1 });
