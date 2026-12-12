@@ -10,7 +10,6 @@ import {
   listSecrets,
   loadVault,
   redactSecretValues,
-  removeSecret,
   secretEnvironment,
   setVaultSessionPassphrase,
   upsertSecret,
@@ -79,7 +78,7 @@ interface VaultToolContext {
 
 function requireChief(role: TeamRole): void {
   if (role.role !== "chief") {
-    throw new Error("vault_request and vault_remove are only available to the Chief");
+    throw new Error("vault_request is only available to the Chief");
   }
 }
 
@@ -648,36 +647,6 @@ export async function registerVaultTools(
             ...(status.reason ? [`reason=${status.reason}`] : []),
           ].join("\n"),
           metadata: status,
-        };
-      },
-    });
-
-    editor.add({
-      name: "vault_remove",
-      description: "Remove a stored secret. Chief only; values are never returned.",
-      input: {
-        type: "object",
-        properties: { name: { type: "string" } },
-        required: ["name"],
-        additionalProperties: false,
-      } as const,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        allowedKeys(input, ["name"]);
-        const root = ctx.location.project.canonical;
-        const role = await callerRole(ctx, root, chiefAgentID, context);
-        requireChief(role);
-        const name = validateSecretName((input as { name: string }).name);
-        const removed = await removeSecret(root, name);
-        if (!removed) return { content: `vault_remove: ${name} not found` };
-        return {
-          content: `vault_remove: removed ${removed.name}`,
-          metadata: {
-            name: removed.name,
-            purpose: removed.purpose,
-            createdAt: removed.createdAt,
-            updatedAt: removed.updatedAt,
-          },
         };
       },
     });

@@ -221,7 +221,7 @@ describe("vault tools", () => {
     expect(status.metadata).toMatchObject({ available: true, count: 1 });
   });
 
-  it("restricts request/remove to the Chief and keeps list/shell available to workers", async () => {
+  it("restricts request to the Chief, keeps list/shell for workers, and exposes no delete tool", async () => {
     process.env.OH_MY_TEAM_SECRETS_PASSPHRASE = PASS;
     const projectRoot = await project();
     await upsertSecret(projectRoot, {
@@ -234,12 +234,8 @@ describe("vault tools", () => {
     await expect(
       run.tools.get("vault_request").execute({ name: "OTHER", purpose: "no" }, WORKER),
     ).rejects.toThrow(/Chief/);
-    await expect(run.tools.get("vault_remove").execute({ name: "TEST_TOKEN" }, WORKER)).rejects.toThrow(
-      /Chief/,
-    );
-    const removed = await run.tools.get("vault_remove").execute({ name: "TEST_TOKEN" }, CHIEF);
-    expect(removed.content).toContain("removed TEST_TOKEN");
-    expect(await listSecrets(projectRoot)).toEqual([]);
+    expect(run.tools.has("vault_remove")).toBe(false);
+    expect((await listSecrets(projectRoot)).map((secret) => secret.name)).toEqual(["TEST_TOKEN"]);
   });
 
   it("unlocks through a form and keeps the passphrase only in memory", async () => {

@@ -189,7 +189,9 @@ Then use either the desktop app's **Settings › Secrets** (or `/secret NAME` in
 the composer), or the built-in `request_secret` tool. Both show a masked input;
 the model only receives the secret name and status, never the value. Stored
 values are write-only: Settings lists names and scope and allows rotation or
-deletion, but cannot reveal the value; rotate the secret to replace it. All
+deletion, but cannot reveal the value; rotate the secret to replace it.
+Deletion is user-only: agents have no delete tool and obvious shell delete
+commands are rejected. All
 team agents can call `request_secret`; it always uses machine-local `global`
 scope. This policy covers the tool call: manual Settings entries and the host
 secret API can still create project-scoped secrets, so global-only is a team
@@ -228,7 +230,10 @@ Vault tools (optional):
 | `vault_request` | Chief-only form to enter a secret; returns metadata only |
 | `vault_list` | List names/purpose/timestamps; never values |
 | `vault_shell` | Run a command with `OH_MY_TEAM_SECRET_<NAME>`; output values are redacted |
-| `vault_remove` | Chief-only remove |
+
+Secret deletion is user-only: remove entries in **Settings → Secrets**. The
+plugin does not register a delete tool, and agents should not delete stored
+values.
 
 Never ask the user to paste a key into chat. Prefer `request_secret`; when the
 legacy vault is explicitly enabled, use `vault_shell` placeholders. Never print,

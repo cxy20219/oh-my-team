@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Secret deletion is user-only: remove `vault_remove`, and reject obvious shell
+  delete commands against the secret API.
+
 ## 0.1.0
 
 First public release.
