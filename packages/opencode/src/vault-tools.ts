@@ -1,0 +1,431 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
+import { assertProjectLocal } from "@oh-my-team/core";
+import { resolveTeamRole, type TeamRole } from "./team-role.js";
+import {
+  VAULT_MAX_VALUE,
+  VAULT_MIN_VALUE,
+  listSecrets,
+  loadVault,
+  redactSecretValues,
+  removeSecret,
+  secretEnvironment,
+  upsertSecret,
+  validateSecretName,
+  vaultPassphrase,
+  vaultStatus,
+} from "./vault-store.js";
+import { log } from "./logger.js";
+import type { Ctx } from "./state-sync.js";
+
+const MAX_OUTPUT = 12_000;
+const MAX_CAPTURE = 64 * 1024;
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 300_000;
+const FORM_POLL_MS = 200;
+const DEFAULT_FORM_TIMEOUT_MS = 5 * 60_000;
+const PURPOSE_MAX = 300;
+
+interface VaultToolContext {
+  readonly sessionID: string;
+  readonly agent?: string;
+}
+
+function requireChief(role: TeamRole): void {
+  if (role.role !== "chief") {
+    throw new Error("vault.request and vault.remove are only available to the Chief");
+  }
+}
+
+async function callerRole(
+  ctx: Ctx,
+  root: string,
+  chiefAgentID: string,
+  context: VaultToolContext,
+): Promise<TeamRole> {
+  const role = await resolveTeamRole(root, context.sessionID, context.agent ?? "", chiefAgentID);
+  if (!role) throw new Error("vault tools are only available to team agents");
+  return role;
+}
+
+function allowedKeys(input: unknown, keys: string[]): void {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("invalid tool input");
+  }
+  for (const key of Object.keys(input)) {
+    if (!keys.includes(key)) throw new Error(`unknown input field: ${key}`);
+  }
+}
+
+function purposeText(value: unknown): string {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (!text) throw new Error("purpose is required");
+  if (text.length > PURPOSE_MAX) throw new Error(`purpose must be at most ${PURPOSE_MAX} characters`);
+  return text;
+}
+
+function lockedMessage(error: unknown): string {
+  const text = String(error);
+  return text.includes("vault is locked") ? text : `vault is locked: ${text}`;
+}
+
+function clip(value: string, limit = MAX_OUTPUT): string {
+  return value.length <= limit
+    ? value
+    : `${value.slice(0, limit)}\n...[truncated: ${value.length - limit} chars omitted]`;
+}
+
+function redact(text: string, payload: Awaited<ReturnType<typeof loadVault>>): string {
+  return redactSecretValues(text, payload);
+}
+
+interface FormInfo {
+  id: string;
+}
+interface FormStateDetail {
+  state?: {
+    status?: string;
+    answer?: Record<string, unknown>;
+    message?: string;
+  };
+}
+
+type FormApi = {
+  create?: (input: Record<string, unknown>) => Promise<FormInfo>;
+  get?: (input: { sessionID: string; formID: string }) => Promise<FormStateDetail>;
+};
+
+function formApi(ctx: Ctx): FormApi | undefined {
+  return (ctx.session as unknown as { form?: FormApi }).form;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+async function waitForForm(
+  form: FormApi,
+  sessionID: string,
+  formID: string,
+  timeoutMs: number,
+): Promise<
+  | { status: "answered"; value: unknown }
+  | { status: "cancelled"; message?: string }
+  | { status: "timeout" }
+> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const detail = await form.get!({ sessionID, formID });
+    const state = (detail as unknown as { data?: FormStateDetail }).data?.state ?? detail?.state;
+    if (state?.status === "answered") {
+      return { status: "answered", value: state.answer?.value };
+    }
+    if (state?.status === "cancelled") {
+      return {
+        status: "cancelled",
+        ...(typeof state.message === "string" ? { message: state.message } : {}),
+      };
+    }
+    await sleep(FORM_POLL_MS);
+  }
+  return { status: "timeout" };
+}
+
+function shellBinary(): { bin: string; args: string[] } {
+  if (process.platform === "win32") {
+    return { bin: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c"] };
+  }
+  return existsSync("/bin/bash")
+    ? { bin: "/bin/bash", args: ["-lc"] }
+    : { bin: "/bin/sh", args: ["-lc"] };
+}
+
+async function runVaultShell(
+  root: string,
+  payload: Awaited<ReturnType<typeof loadVault>>,
+  input: { command: string; cwd?: string; timeoutMs?: number },
+): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }> {
+  const directory =
+    input.cwd === undefined
+      ? root
+      : isAbsolute(input.cwd)
+        ? resolve(input.cwd)
+        : resolve(root, input.cwd);
+  assertProjectLocal(root, directory);
+  const info = await stat(directory).catch(() => undefined);
+  if (!info?.isDirectory()) throw new Error("cwd is not a directory inside the project");
+  const timeoutMs = Math.min(
+    Math.max(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1_000),
+    MAX_TIMEOUT_MS,
+  );
+  const shell = shellBinary();
+  const env = { ...process.env, ...secretEnvironment(payload) };
+  return new Promise((resolveRun, rejectRun) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    const child = spawn(shell.bin, [...shell.args, input.command], {
+      cwd: directory,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 1_000).unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+    const finish = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({ stdout, stderr, exitCode: code, timedOut });
+    };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < MAX_CAPTURE) stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_CAPTURE) stderr += chunk.toString("utf8");
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        rejectRun(new Error("vault shell could not start"));
+      }
+    });
+    child.on("close", (code) => finish(code));
+  });
+}
+
+export async function registerVaultTools(
+  ctx: Ctx,
+  chiefAgentID: string,
+): Promise<void> {
+  await ctx.tool.transform((editor) => {
+    editor.namespace({
+      name: "vault",
+      description:
+        "Project secret vault. Never paste secret values into chat; use vault.request, reference OH_MY_TEAM_SECRET_<NAME> in vault.shell, and output is redacted.",
+    });
+
+    editor.add({
+      name: "request",
+      description:
+        "Ask the user for a secret in a form. The model never sees the value; it is encrypted and stored for vault.shell.",
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string", pattern: "^[A-Z][A-Z0-9_]{0,63}$" },
+          purpose: { type: "string", maxLength: PURPOSE_MAX },
+        },
+        required: ["name", "purpose"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, ["name", "purpose"]);
+        const root = ctx.location.project.canonical;
+        const role = await callerRole(ctx, root, chiefAgentID, context);
+        requireChief(role);
+        const value = input as { name: string; purpose: string };
+        const name = validateSecretName(value.name);
+        const purpose = purposeText(value.purpose);
+        try {
+          vaultPassphrase();
+        } catch (error) {
+          return { content: lockedMessage(error) };
+        }
+        const form = formApi(ctx);
+        if (!form?.create || !form.get) {
+          return {
+            content:
+              "vault_request: error: the host does not provide ctx.session.form; cannot open a secure input form",
+          };
+        }
+        let formID: string;
+        try {
+          const created = await form.create({
+            sessionID: context.sessionID,
+            title: `Secret request: ${name}`,
+            metadata: { "oh-my-team": { vault: true, name } },
+            fields: [
+              {
+                key: "value",
+                title: name,
+                description: purpose,
+                type: "string",
+                required: true,
+                minLength: VAULT_MIN_VALUE,
+                maxLength: VAULT_MAX_VALUE,
+              },
+            ],
+          });
+          formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
+        } catch (error) {
+          log(root, "ERROR", "vault form create failed", { form: true }, error);
+          return { content: "vault_request: error: could not create the secret form" };
+        }
+        const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
+        const timeoutMs =
+          typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
+            ? Math.max(50, configuredTimeout)
+            : DEFAULT_FORM_TIMEOUT_MS;
+        let result;
+        try {
+          result = await waitForForm(form, context.sessionID, formID, timeoutMs);
+        } catch (error) {
+          log(root, "ERROR", "vault form read failed", { formID }, error);
+          return { content: "vault_request: error: could not read the secret form" };
+        }
+        if (result.status === "cancelled") {
+          return { content: `vault_request: cancelled ${name}` };
+        }
+        if (result.status === "timeout") {
+          return { content: `vault_request: timeout waiting for ${name}; nothing was saved` };
+        }
+        let meta;
+        try {
+          meta = await upsertSecret(root, {
+            name,
+            value: result.value,
+            purpose,
+          });
+        } catch (error) {
+          log(root, "ERROR", "vault save failed", { name }, error);
+          return { content: `vault_request: error saving ${name}; nothing was returned` };
+        }
+        return {
+          content: `vault_request: saved ${meta.name} purpose=${meta.purpose || "-"} createdAt=${meta.createdAt}`,
+          metadata: {
+            name: meta.name,
+            purpose: meta.purpose,
+            createdAt: meta.createdAt,
+            updatedAt: meta.updatedAt,
+          },
+        };
+      },
+    });
+
+    editor.add({
+      name: "list",
+      description: "List secret names/purpose/timestamps. Values are never returned.",
+      input: { type: "object", properties: {}, additionalProperties: false } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, []);
+        const root = ctx.location.project.canonical;
+        await callerRole(ctx, root, chiefAgentID, context);
+        const secrets = await listSecrets(root);
+        return {
+          content:
+            secrets.length === 0
+              ? "vault_list: empty"
+              : secrets
+                  .map(
+                    (secret) =>
+                      `${secret.name} purpose=${secret.purpose || "-"} createdAt=${secret.createdAt} updatedAt=${secret.updatedAt}`,
+                  )
+                  .join("\n"),
+          metadata: { count: secrets.length },
+        };
+      },
+    });
+
+    editor.add({
+      name: "status",
+      description: "Report whether the vault passphrase is available and how many entries exist.",
+      input: { type: "object", properties: {}, additionalProperties: false } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, []);
+        const root = ctx.location.project.canonical;
+        await callerRole(ctx, root, chiefAgentID, context);
+        const status = await vaultStatus(root);
+        return {
+          content: [
+            `vault_status: ${status.available ? "available" : "locked"}`,
+            ...(status.source ? [`source=${status.source}`] : []),
+            ...(status.count !== undefined ? [`entries=${status.count}`] : []),
+            ...(status.reason ? [`reason=${status.reason}`] : []),
+          ].join("\n"),
+          metadata: status,
+        };
+      },
+    });
+
+    editor.add({
+      name: "remove",
+      description: "Remove a stored secret. Chief only; values are never returned.",
+      input: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, ["name"]);
+        const root = ctx.location.project.canonical;
+        const role = await callerRole(ctx, root, chiefAgentID, context);
+        requireChief(role);
+        const name = validateSecretName((input as { name: string }).name);
+        const removed = await removeSecret(root, name);
+        if (!removed) return { content: `vault_remove: ${name} not found` };
+        return {
+          content: `vault_remove: removed ${removed.name}`,
+          metadata: {
+            name: removed.name,
+            purpose: removed.purpose,
+            createdAt: removed.createdAt,
+            updatedAt: removed.updatedAt,
+          },
+        };
+      },
+    });
+
+    editor.add({
+      name: "shell",
+      description:
+        "Run a command with OH_MY_TEAM_SECRET_<NAME> injected. Never print secrets; stdout/stderr values are redacted.",
+      input: {
+        type: "object",
+        properties: {
+          command: { type: "string", maxLength: 20_000 },
+          cwd: { type: "string" },
+          timeoutMs: { type: "number" },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, ["command", "cwd", "timeoutMs"]);
+        const root = ctx.location.project.canonical;
+        await callerRole(ctx, root, chiefAgentID, context);
+        const value = input as { command: string; cwd?: string; timeoutMs?: number };
+        if (!value.command?.trim()) throw new Error("command is required");
+        const payload = await loadVault(root);
+        const result = await runVaultShell(root, payload, value);
+        const stdout = clip(redact(result.stdout, payload));
+        const stderr = clip(redact(result.stderr, payload));
+        return {
+          content: clip(
+            [
+              stdout ? `stdout:\n${stdout}` : "stdout: (empty)",
+              stderr ? `stderr:\n${stderr}` : "stderr: (empty)",
+              `exit code: ${result.exitCode ?? "-"}${result.timedOut ? " (timed out)" : ""}`,
+            ].join("\n"),
+          ),
+          metadata: {
+            exitCode: result.exitCode,
+            timedOut: result.timedOut,
+          },
+        };
+      },
+    });
+  });
+}
