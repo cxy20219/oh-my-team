@@ -2,7 +2,7 @@
 
 OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-level sessions.
 
-> Status: 0.1.1 (formal release). The plugin registers `chief`, project-level worker role
+> Status: 0.1.2 (formal release). The plugin registers `chief`, project-level worker role
 > agents, `team_*` tools, commands, project-local worktrees, event-driven state
 > injection, and a plan → spawn → collect → merge → cleanup loop.
 
@@ -23,7 +23,7 @@ A skill can describe a workflow, but an OpenCode plugin can own it:
 From a release checkout:
 
 ```sh
-git clone --branch v0.1.1 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v0.1.2 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build
@@ -116,7 +116,12 @@ model turn. Before expensive verification, check `team_status` /
 `team_doctor` warns when a tool has been running for more than five minutes. If
 a worker's final message completes without a host `session.idle` / outcome
 event, the plugin marks it `review` after a short debounce and wakes the Chief
-once.
+once. Foreground `sleep` over ten seconds is rejected; end the turn and let
+wake resume you instead.
+
+Managed runtime prompts are recorded in
+`.oh-my-team/agents/.prompt-sync.json`. On plugin load, unmodified defaults are
+updated to the current prompt version; customized prompts are preserved.
 
 ## Memory
 

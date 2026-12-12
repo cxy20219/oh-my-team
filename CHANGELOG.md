@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2
+
+- Show the running tool and its age in `team_status` / `team_collect`; warn in
+  `team_doctor` when a tool runs for more than five minutes.
+- Auto-mark a worker `review` when its final message completes without a host
+  `session.idle` / outcome event.
+- Recover sessions whose worktree directory disappeared: move them back to the
+  project root and leave a placeholder for old event locations.
+- Sync managed runtime prompts through `.prompt-sync.json`; unmodified defaults
+  update, customized prompts are preserved.
+- Chief prompt: end the turn for wake instead of sleeping; delegate
+  implementation/debug/test work to role agents.
+- Block foreground `sleep` over ten seconds for team shell calls.
+- Run tests serially in CI/release to avoid timing flakes.
+
 ## 0.1.1
 
 - Secret deletion is user-only: remove `vault_remove`, and reject obvious shell
