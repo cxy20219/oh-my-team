@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.9
+
+- Prompt context: normal turns append state and skills deltas instead of
+  rewriting full blocks; `session.compaction.ended` rebuilds full team, agent,
+  skills and state snapshots, drops every delta and recall, and does so even
+  when the host still reports the session busy.
+- Wake: a worker that resumes after its review notification reopens the wake
+  episode, so the next real completion notifies the Chief again; duplicate
+  idle/succeeded events for one completion still collapse.
+
 ## 0.1.8
 
 - Fix `skills:validate` for a fresh checkout: a missing `.oh-my-team` root means
