@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.6
+
+- Fix: subscribe to the compaction, tool, step and text events the handler
+  already used, so compaction prompt refresh, live tool status and completion
+  fallback actually run.
+- Fix: remove a stale policy delta once the agent prompt contains the section,
+  and publish the delta after agent registration.
+- Fix: migrate runtime prompts only when they match the recorded default hash,
+  write them atomically, and reject symlinked prompt/worktree targets.
+- Fix: do not treat an old final answer followed by a new user message as
+  completion; update recovered sessions by session id.
+- Fix: block `sudo`/shell/interpreter sleeps and `--request=DELETE` variants.
+- Test: flush log writes before removing test projects; run serial tests with
+  valid vitest flags in CI/release and add `prompts:check` plus
+  `skills:validate --strict` gates.
+- Remove unused exports and parameters.
+
 ## 0.1.5
 
 - Apply compaction prompt refresh and policy deltas by role for every agent,
