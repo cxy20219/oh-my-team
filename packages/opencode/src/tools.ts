@@ -44,7 +44,6 @@ import {
   commitsAhead,
   currentBranch,
   deleteBranch,
-  git,
   isClean,
   mergeNoFf,
   removeWorktree,
@@ -1563,7 +1562,7 @@ export async function registerTools(
         const state = await readTeamState(root);
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
-        const info = await ensureProjectSession(ctx, session.sessionID, root);
+        await ensureProjectSession(ctx, session.sessionID, root);
         const explicit = files(value.files);
         const forwarded =
           explicit.length === 0 && value.forwardAttachments !== false

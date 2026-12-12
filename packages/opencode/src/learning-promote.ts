@@ -401,7 +401,3 @@ async function rejectLearningCandidateLocked(
     updatedAt: nowIso(),
   });
 }
-
-export function candidateSkillFile(root: string, role: string, id: string): string {
-  return candidateFilePath(root, role, id);
-}

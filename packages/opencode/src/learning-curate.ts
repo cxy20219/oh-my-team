@@ -1,4 +1,4 @@
-import { appendFile, lstat, mkdir, readdir, readFile, rename } from "node:fs/promises";
+import { appendFile, lstat, readdir, readFile, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertProjectLocal, ensurePrivateDir, writePrivateFile } from "@oh-my-team/core";
 import { listSkills, roleDir, type SkillInfo } from "./memory-store.js";

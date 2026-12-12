@@ -210,11 +210,11 @@ describe("learning store", () => {
   it("claims one daily (agent,date) item and bumps the schedule revision", async () => {
     const project = await root();
     await ensureLearningWorkspace(project, "backend");
-    const first = await claimDailyLearning(project, "backend", "2026-12-11", "dev-test");
+    const first = await claimDailyLearning(project, "backend", "2026-12-11");
     expect(first.claimed).toBe(true);
     expect(first.item?.id).toBe("learn-daily-backend-2026-12-11");
     expect(first.item?.status).toBe("running");
-    const second = await claimDailyLearning(project, "backend", "2026-12-11", "dev-test");
+    const second = await claimDailyLearning(project, "backend", "2026-12-11");
     expect(second.claimed).toBe(false);
     expect(second.item?.status).toBe("running");
     expect((await readSchedule(project, "backend")).revision).toBe(1);

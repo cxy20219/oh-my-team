@@ -27,10 +27,8 @@ import {
   createTeamState,
   ensureGitExclude,
   ensurePrivateDir,
-  formatEntry,
   memoryLimit,
   memoryUsage,
-  newEntryId,
   nowIso,
   hasConflictMarkers,
   parseMemory,
@@ -323,10 +321,6 @@ function archiveDir(root: string, scope: MemoryScope): string {
   return scope.kind === "team"
     ? join(memoryPaths(root).archive, "team")
     : join(roleDir(root, scope.role ?? "unknown"), "archive");
-}
-
-function journalScope(scope: MemoryScope): string {
-  return scopeKey(scope);
 }
 
 function retiredEntries(

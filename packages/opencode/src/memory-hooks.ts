@@ -21,7 +21,6 @@ import {
   readTidyState,
   readSnapshot,
   recoverPending,
-  writeReviewed,
   writeSnapshot,
   type MemorySnapshot,
 } from "./memory-store.js";
@@ -982,8 +981,4 @@ export async function syncMemoryScope(
       log(root, "WARN", "memory compaction skipped", { sessionID }, error);
     }
   }
-}
-
-export function scopeForRole(role: string): MemoryScope {
-  return { kind: "agent", role };
 }

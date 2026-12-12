@@ -51,7 +51,6 @@ const opSchema = {
 } as const;
 
 function roleOf(
-  ctx: Ctx,
   state: Awaited<ReturnType<typeof readTeamState>> | undefined,
   sessionID: string,
   agentID: string,
@@ -110,7 +109,7 @@ export async function registerMemoryTools(
       execute: async (_input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const team = await readEntries(root, { kind: "team" });
         const own = await readEntries(root, role.scope);
@@ -153,7 +152,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { text: string; scope?: "own" | "team"; pinned?: boolean; topic?: string };
         assertCanWriteScope(role, value.scope);
@@ -202,7 +201,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { id: string; scope?: "own" | "team" };
         assertCanWriteScope(role, value.scope);
@@ -238,7 +237,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as {
           scope?: "own" | "team" | "all";
@@ -304,7 +303,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { scope?: "own" | "team"; ops: MemoryOp[] };
         assertCanWriteScope(role, value.scope);
@@ -340,7 +339,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { scope?: "own" | "team"; batch?: string };
         assertCanWriteScope(role, value.scope);
@@ -365,7 +364,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const requested = (input as { scope?: "own" | "team" }).scope;
         assertCanWriteScope(role, requested);
@@ -390,7 +389,7 @@ export async function registerMemoryTools(
       execute: async (_input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const skills = await listSkills(root, role.role);
         return {
@@ -419,7 +418,7 @@ export async function registerMemoryTools(
       execute: async (input, context) => {
         const root = ctx.location.project.canonical;
         const state = await readTeamState(root).catch(() => undefined);
-        const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
+        const role = roleOf(state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
         const value = input as { id: string; path?: string };
         const skill = await readSkill(root, role.role, value.id, value.path);

@@ -594,10 +594,3 @@ export function validateLearningOps(
     skillOps: kept.filter((candidate) => candidate.kind === "skill").length,
   };
 }
-
-export function buildCandidates(
-  raw: unknown,
-  input: LearningExtractInput,
-): LearningExtractResult {
-  return validateLearningOps(raw, input);
-}

@@ -83,7 +83,6 @@ function requireChief(role: TeamRole): void {
 }
 
 async function callerRole(
-  ctx: Ctx,
   root: string,
   chiefAgentID: string,
   context: VaultToolContext,
@@ -367,7 +366,7 @@ export async function registerVaultTools(
       execute: async (input, context) => {
         allowedKeys(input, []);
         const root = ctx.location.project.canonical;
-        const role = await callerRole(ctx, root, chiefAgentID, context);
+        const role = await callerRole(root, chiefAgentID, context);
         requireChief(role);
         try {
           vaultPassphrase();
@@ -485,7 +484,7 @@ export async function registerVaultTools(
       execute: async (input, context) => {
         allowedKeys(input, ["name", "purpose"]);
         const root = ctx.location.project.canonical;
-        const role = await callerRole(ctx, root, chiefAgentID, context);
+        const role = await callerRole(root, chiefAgentID, context);
         requireChief(role);
         const value = input as { name: string; purpose: string };
         const name = validateSecretName(value.name);
@@ -612,7 +611,7 @@ export async function registerVaultTools(
       execute: async (input, context) => {
         allowedKeys(input, []);
         const root = ctx.location.project.canonical;
-        await callerRole(ctx, root, chiefAgentID, context);
+        await callerRole(root, chiefAgentID, context);
         const secrets = await listSecrets(root);
         return {
           content:
@@ -637,7 +636,7 @@ export async function registerVaultTools(
       execute: async (input, context) => {
         allowedKeys(input, []);
         const root = ctx.location.project.canonical;
-        await callerRole(ctx, root, chiefAgentID, context);
+        await callerRole(root, chiefAgentID, context);
         const status = await vaultStatus(root);
         return {
           content: [
@@ -669,7 +668,7 @@ export async function registerVaultTools(
       execute: async (input, context) => {
         allowedKeys(input, ["command", "cwd", "timeoutMs"]);
         const root = ctx.location.project.canonical;
-        await callerRole(ctx, root, chiefAgentID, context);
+        await callerRole(root, chiefAgentID, context);
         const value = input as { command: string; cwd?: string; timeoutMs?: number };
         if (!value.command?.trim()) throw new Error("command is required");
         const payload = await loadVault(root);

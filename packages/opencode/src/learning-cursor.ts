@@ -60,11 +60,7 @@ export function dateKey(now: Date, timezone: string): string {
   return dateKeyFor(now, timezone);
 }
 
-export function dayStartFor(now: Date, timezone: string): Date {
-  // The exact instant is only used as a lower bound; comparing date keys is
-  // timezone-correct without hand-rolling offset math.
-  return new Date(now.getTime() - 48 * 60 * 60 * 1000);
-}
+
 
 function textOf(message: unknown): string {
   if (!message || typeof message !== "object") return "";

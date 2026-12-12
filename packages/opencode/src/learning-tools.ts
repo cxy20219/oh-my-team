@@ -501,7 +501,6 @@ function assertOnlyKeys(input: unknown, allowed: string[]): void {
 }
 
 async function callerRole(
-  ctx: Ctx,
   root: string,
   chiefAgentID: string,
   context: { sessionID: string; agent?: string },
@@ -771,8 +770,7 @@ export async function maybeRunDailyLearning(
   if (schedule.lastReviewDate === today) {
     return { claimed: false, reason: "already-reviewed" };
   }
-  const deviceID = await learningDeviceID(root);
-  const result = await claimDailyLearning(root, role.role, today, deviceID);
+  const result = await claimDailyLearning(root, role.role, today);
   dailyAttempts.set(key, today);
   return { claimed: result.claimed, reason: result.reason };
 }
@@ -854,7 +852,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["scope", "force", "dryRun"]);
         const root = ctx.location.project.canonical;
-        const role = await callerRole(ctx, root, chiefAgentID, context);
+        const role = await callerRole(root, chiefAgentID, context);
         return runReview(
           ctx,
           root,
@@ -924,7 +922,7 @@ export async function registerLearningTools(
           "confidence",
         ]);
         const root = ctx.location.project.canonical;
-        const role = await callerRole(ctx, root, chiefAgentID, context);
+        const role = await callerRole(root, chiefAgentID, context);
         const validated = validateCandidateInput(input);
         const result = await createSkillCandidate(
           ctx,
@@ -977,7 +975,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string };
         const role = targetRole(caller, value.role);
@@ -1011,7 +1009,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string };
         const role = targetRole(caller, value.role);
@@ -1039,7 +1037,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string };
         const role = targetRole(caller, value.role);
@@ -1070,7 +1068,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["kind", "status", "role", "limit", "includeBody"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         const value = input as {
           kind?: "skill" | "memory";
           status?: LearningCandidate["status"];
@@ -1134,7 +1132,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["batch", "role", "limit", "includeChanges"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         const value = input as { batch?: string; role?: string; limit?: number; includeChanges?: boolean };
         const role = targetRole(caller, value.role);
         if (value.batch) {
@@ -1213,7 +1211,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string };
         const role = targetRole(caller, value.role);
@@ -1246,7 +1244,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string };
         const role = targetRole(caller, value.role);
@@ -1275,7 +1273,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["id", "role", "helpful"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
         const value = input as { id: string; role?: string; helpful: boolean };
         const role = targetRole(caller, value.role);
@@ -1309,7 +1307,7 @@ export async function registerLearningTools(
       execute: async (input, context) => {
         assertOnlyKeys(input, ["batch", "role"]);
         const root = ctx.location.project.canonical;
-        const caller = await callerRole(ctx, root, chiefAgentID, context);
+        const caller = await callerRole(root, chiefAgentID, context);
         const value = input as { batch: string; role?: string };
         const role = targetRole(caller, value.role);
         const deviceID = await learningDeviceID(root);

@@ -74,12 +74,3 @@ export function readAssistantSnapshot(
 export function forgetAssistantSnapshot(sessionID: string): void {
   latest.delete(sessionID);
 }
-
-export function clearAssistantSnapshots(): void {
-  latest.clear();
-}
-
-/** Test/diagnostic helper for the bounded snapshot cache. */
-export function assistantSnapshotCount(): number {
-  return latest.size;
-}

@@ -17,14 +17,11 @@ import type { SkillFile } from "./skill-files.js";
 
 export type { SkillFile } from "./skill-files.js";
 
-export const LEARNING_VERSION = 1;
 export const LEARNING_MAX_SESSIONS = 20;
 export const LEARNING_MESSAGES_PER_SESSION = 200;
 export const LEARNING_CHAR_BUDGET = 24_000;
 export const LEARNING_WINDOW_NO_TIMESTAMP = 30;
 export const LEARNING_CANDIDATE_MAX_BYTES = 64 * 1024;
-export const LEARNING_AUDIT_CHANGE_MAX_BYTES = 64 * 1024;
-export const LEARNING_AUDIT_BATCH_MAX_BYTES = 128 * 1024;
 export const LEARNING_AUDIT_KEEP = 100;
 export const LEARNING_AUDIT_MIN_KEEP = 20;
 export const LEARNING_AUDIT_MAX_AGE_DAYS = 90;
@@ -494,7 +491,6 @@ export async function claimDailyLearning(
   root: string,
   role: string,
   date: string,
-  deviceID: string,
 ): Promise<{ claimed: boolean; item?: LearningQueueItem; reason: string }> {
   return withMemoryProjectLock(root, async () => {
     const queue = await readQueue(root, role);

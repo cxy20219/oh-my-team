@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   assertProjectLocal,
   ensurePrivateDir,
@@ -292,11 +292,7 @@ export function secretEnvironment(payload: VaultPayload): Record<string, string>
   return env;
 }
 
-export function secretMetadata(payload: VaultPayload): VaultSecretMeta[] {
-  return payload.secrets
-    .map(({ value: _value, ...meta }) => meta)
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
+
 
 /** Replace every known secret value with `[secret:<NAME>]`, longest value first. */
 export function redactSecretValues(text: string, payload: VaultPayload): string {

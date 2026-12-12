@@ -41,9 +41,7 @@ export function parseSkillResourcePath(value: unknown): string | undefined {
   return REFERENCE_EXTENSIONS.has(ext) ? value : undefined;
 }
 
-export function isSkillResourcePath(value: unknown): boolean {
-  return parseSkillResourcePath(value) !== undefined;
-}
+
 
 /**
  * Validate candidate resource files. Returns the normalized files or an error

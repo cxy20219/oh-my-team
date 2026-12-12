@@ -242,7 +242,3 @@ export async function ensureRoleAgent(
     created: existing === undefined,
   };
 }
-
-export function listRegisteredRoles(): RegisteredRole[] {
-  return [...registry.values()];
-}
