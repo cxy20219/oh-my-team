@@ -70,6 +70,9 @@ async function docsEntries(root, indexFile) {
 }
 
 async function skillEntries(root, indexFile) {
+  // Project-local skills live under the gitignored .oh-my-team directory, so
+  // their links would break in a fresh clone. Opt in for a local index.
+  if (process.env.OH_MY_TEAM_DOCS_SKILLS !== "1") return [];
   const agentsRoot = join(root, ".oh-my-team", "agents");
   if (!existsSync(agentsRoot)) return [];
   let roles;

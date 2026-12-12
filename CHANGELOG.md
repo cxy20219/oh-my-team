@@ -2,13 +2,40 @@
 
 ## 0.1.0
 
-- `chief` primary agent with build-derived permissions.
-- Project-level worker role agents: arch, backend, frontend, test, docs, review.
-- Role instructions injected through a `context` hook; build default prompt is preserved.
-- Tools: plan, spawn, status, wait, collect, send, mark, publish, merge, cleanup,
-  permission, form, agents, migrate, doctor.
-- Project-local worktrees under `.oh-my-team/worktrees/`.
-- Event-driven state updates with serialized read-modify-write.
-- Attachment forwarding from the Chief's latest user message.
-- Legacy `.opencode-team.json` import.
-- OpenCode 2.3.2 / `@opencode/plugin` 2.5.1 compatibility probes.
+First public release.
+
+### Team orchestration
+
+- `chief` primary agent and project-level role agents (arch, backend, frontend, test, docs, review).
+- `/team-init` creates project state and binds role sessions.
+- Tools: plan, spawn, status, collect, report, verify, send, mark, publish, merge, cleanup, permission, form, agents, migrate, doctor.
+- Project-local worktrees under `.oh-my-team/worktrees/`; event-driven state updates with serialized writes; attachment forwarding; legacy import.
+
+### Memory and skills
+
+- Own/team/Chief memory with snapshots and deltas; soft archive instead of hard delete.
+- Topic-tagged team memory, BM25 recall with Chinese 2-gram and English stemming; automatic recall on new user messages.
+- Project-local role skills, skill packages with references/scripts, learning candidate review/promote/reject, audit and undo.
+- Daily review, prompt sync/check, memory compaction, usage and curator tooling.
+
+### Secrets
+
+- Native OpenCode Secrets (`experimental.env_secrets`) are the default: masked write-only input, machine-local global scope, available to every team agent.
+- Shell commands receive secrets automatically; tool output is scrubbed.
+- Legacy project vault is opt-in only (`OH_MY_TEAM_VAULT=1`).
+
+### Security and stability
+
+- v3 security fixes for pending memory, symlink/link boundaries, learning apply scope, candidate/audit output boundaries, secret patterns, and promote lock/hash.
+- Chief-only team memory maintenance; workers can read and contribute team facts.
+- Project-scope checks for sessions, worktrees, forms, and permissions.
+
+### Performance
+
+- Stable state instructions and memory snapshot keys; no timestamp churn.
+- Bounded tool output, git caching for collect/report, usage rotation, 15s wake, and git concurrency limits.
+- Removed `team_wait`; worker completion uses wake events.
+
+### Compatibility
+
+- OpenCode 2.5.1 / `@opencode/plugin` 2.5.1; Node.js >= 22.

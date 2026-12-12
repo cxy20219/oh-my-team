@@ -2,7 +2,7 @@
 
 OpenCode team orchestration plugin: plan, spawn, manage, verify, and retain top-level sessions.
 
-> Status: alpha. The plugin registers `chief`, project-level worker role
+> Status: 0.1.0 (first public release). The plugin registers `chief`, project-level worker role
 > agents, `team_*` tools, commands, project-local worktrees, event-driven state
 > injection, and a plan → spawn → collect → merge → cleanup loop.
 
@@ -19,6 +19,17 @@ A skill can describe a workflow, but an OpenCode plugin can own it:
 - install and update with OpenCode's plugin manager
 
 ## Install
+
+From npm (release):
+
+```jsonc
+// ~/.config/opencode/opencode.jsonc
+{
+  "plugins": ["@oh-my-team/opencode"]
+}
+```
+
+Then reload with `opencode reload`.
 
 Local development:
 
@@ -38,6 +49,14 @@ project from its TUI:
 
 This creates `.oh-my-team/`, writes the project-local Chief agent, and makes
 Chief available in that project. Uninitialized projects do not get a Chief.
+
+## Upgrading
+
+Runtime prompts live in `.oh-my-team/agents/` and are not overwritten by plugin
+updates. After upgrading a checkout, run `pnpm prompts:sync`. For an npm
+install, delete `.oh-my-team/agents/base.md`, `team-rules.md`, and
+`chief/prompt.md` so the next setup recreates the current defaults; custom role
+prompts are preserved.
 
 ## What it registers
 
@@ -175,7 +194,10 @@ the model only receives the secret name and status, never the value. Stored
 values are write-only: Settings lists names and scope and allows rotation or
 deletion, but cannot reveal the value; rotate the secret to replace it. All
 team agents can call `request_secret`; it always uses machine-local `global`
-scope. Secrets are injected into shell commands and scrubbed from tool output.
+scope. This policy covers the tool call: manual Settings entries and the host
+secret API can still create project-scoped secrets, so global-only is a team
+convention, not a security boundary. Secrets are injected into shell commands
+and scrubbed from tool output.
 
 Plugin-created forms are **not** rendered by the desktop app's native secret
 input. On desktop, use `request_secret` or Settings › Secrets instead of a
@@ -211,8 +233,9 @@ Vault tools (optional):
 | `vault_shell` | Run a command with `OH_MY_TEAM_SECRET_<NAME>`; output values are redacted |
 | `vault_remove` | Chief-only remove |
 
-Never ask the user to paste a key into chat. Use `vault_shell` placeholders and
-never print, log, or store secret values in memory/skills.
+Never ask the user to paste a key into chat. Prefer `request_secret`; when the
+legacy vault is explicitly enabled, use `vault_shell` placeholders. Never print,
+log, or store secret values in memory/skills.
 
 ## Learning (P1 manual)
 

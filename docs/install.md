@@ -1,7 +1,29 @@
 # Install in OpenCode
 
-The plugin is not published to npm. Install a self-contained local copy so the
-OpenCode server does not depend on the repository's module cache.
+## From npm (release)
+
+The release workflow publishes `@oh-my-team/opencode` and its
+`@oh-my-team/core` dependency to npm. Add the plugin package to the global
+config:
+
+```jsonc
+// ~/.config/opencode/opencode.jsonc
+{
+  "plugins": ["@oh-my-team/opencode"]
+}
+```
+
+Then reload:
+
+```sh
+opencode reload
+```
+
+## Local development copy
+
+For a checkout, install a local runtime copy so the OpenCode server does not
+depend on the repository's module cache. The copy symlinks `@opencode/plugin`
+to the checkout, so moving the checkout invalidates this development install.
 
 ```sh
 pnpm install:opencode
