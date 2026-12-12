@@ -1225,7 +1225,13 @@ export async function recoverPending(root: string): Promise<void> {
   try {
     assertProjectLocal(projectRoot, pendingPath);
     await assertNoSymlinkPath(projectRoot, pendingPath);
-    pending = await readJson<Record<string, unknown> | undefined>(pendingPath, undefined);
+    const raw = await readFile(pendingPath, "utf8").catch((error) => {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw error;
+    });
+    // No pending write is the normal case; do not log a rejection for it.
+    if (raw === undefined) return;
+    pending = JSON.parse(raw) as Record<string, unknown>;
   } catch (error) {
     await rejectPending(projectRoot, pendingPath, "unreadable pending file", error);
     return;

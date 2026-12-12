@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { assertProjectLocal, DEFAULT_ROLE_TEMPLATES } from "@oh-my-team/core";
@@ -56,7 +56,7 @@ async function writeAtomic(root: string, path: string, content: string): Promise
   assertProjectLocal(root, path);
   await assertNoSymlinkPath(root, path);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  const tmp = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
     await rename(tmp, path);

@@ -58,6 +58,20 @@ describe("runtime prompt sync", () => {
     expect(await readFile(basePath, "utf8")).toBe(custom);
   });
 
+  it("tolerates concurrent syncs on the same project", async () => {
+    const root = await project();
+    const results = await Promise.all([
+      syncRuntimePrompts(root),
+      syncRuntimePrompts(root),
+    ]);
+    for (const result of results) {
+      expect(result.updated).toContain("base");
+      expect(result.updated).toContain("chief");
+    }
+    const manifest = await readFile(promptManifestPath(root), "utf8");
+    expect(manifest).toContain('"base"');
+  });
+
   it("preserves an unknown prompt even if it mentions legacy keywords", async () => {
     const root = await project();
     const agents = join(root, ".oh-my-team", "agents");

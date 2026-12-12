@@ -1,6 +1,6 @@
 {
   "name": "@oh-my-team/opencode",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "OpenCode plugin for oh-my-team: chief agent, team tools, project-local worktrees, and event-driven session state.",
   "license": "Apache-2.0",
   "type": "module",

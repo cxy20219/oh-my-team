@@ -19,6 +19,7 @@ import {
   undoTidy,
   writeMemory,
 } from "../src/memory-store.js";
+import { flushLogs, logFile } from "../src/logger.js";
 
 const roots: string[] = [];
 
@@ -444,6 +445,15 @@ describe("memory store", () => {
       expect(existsSync(join(outside, "memory.md"))).toBe(false);
     },
   );
+
+  it("does not log a rejection when no pending write exists", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await recoverPending(project);
+    await flushLogs(project);
+    const text = await readFile(logFile(project), "utf8").catch(() => "");
+    expect(text).not.toContain("memory pending rejected");
+  });
 
   it("recovers an interrupted memory write with a validated pending record", async () => {
     const project = await root();

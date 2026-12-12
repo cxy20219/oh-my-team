@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+- Do not log a `memory pending rejected` warning when there is no pending
+  memory write; the warning fired on every context hook.
+- Use a UUID temporary filename in prompt sync so concurrent setup syncs cannot
+  race on the same temp file.
+
 ## 0.1.11
 
 - Completion fallback ignores a stale previous-run outcome while the host
