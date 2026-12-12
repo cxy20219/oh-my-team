@@ -4,6 +4,8 @@ OpenCode team orchestration plugin: a project-scoped Chief plans, spawns, verifi
 
 Status: **0.1.12**. OpenCode Desktop / `@opencode/plugin` **2.5.1**.
 
+English | [中文](README.zh-CN.md)
+
 ## Features
 
 - **Project-scoped Chief** — `/team-init` creates `.oh-my-team/`, registers a Chief agent, and binds role sessions. Uninitialized projects get no Chief.
