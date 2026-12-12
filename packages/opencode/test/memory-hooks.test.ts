@@ -61,6 +61,29 @@ describe("memory injection", () => {
     expect(new Set(entries.map((entry) => entry.key)).size).toBe(entries.length);
   });
 
+  it("injects resident entries only and leaves topics for recall", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await mutateMemory(
+      project,
+      { kind: "team" },
+      () => ({
+        ops: [
+          { op: "add", text: "resident rule" },
+          { op: "add", text: "topic detail", topic: "travel" },
+        ],
+        reason: "remember",
+      }),
+      "chief",
+    );
+    const entries: Array<{ key: string; value: string }> = [];
+    const role = { role: "chief", scope: { kind: "agent" as const, role: "chief" } };
+    await injectMemory(ctxWith(entries), project, "ses_chief", role);
+    const injected = entries.map((entry) => entry.value).join("\n");
+    expect(injected).toContain("resident rule");
+    expect(injected).not.toContain("topic detail");
+  });
+
   it("mounts team memory on every team session", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

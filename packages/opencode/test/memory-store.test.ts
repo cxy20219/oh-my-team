@@ -311,6 +311,28 @@ describe("memory store", () => {
     await expect(readFile(memoryPaths(project).pending, "utf8")).rejects.toThrow();
   });
 
+  it("rejects writes past the topic count limit without changing memory", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    await expect(
+      mutateMemory(
+        project,
+        scope,
+        () => ({
+          ops: Array.from({ length: 41 }, (_, i) => ({
+            op: "add" as const,
+            text: `fact ${i}`,
+            topic: `topic-${i}`,
+          })),
+          reason: "apply",
+        }),
+        "backend",
+      ),
+    ).rejects.toThrow(/exceed 40 topics/);
+    expect(await readEntries(project, scope)).toEqual([]);
+  });
+
   it("refuses memory containing git conflict markers", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

@@ -146,6 +146,55 @@ describe("memory tools", () => {
     expect(recalled.content).toContain("archived ");
   });
 
+  it("stores, filters and reports topics", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const tools = new Map<string, any>();
+    await registerMemoryTools(fakeCtx(project, tools), "chief");
+    const chief = { sessionID: "ses_chief", agent: "chief" };
+
+    await tools.get("remember").execute(
+      { text: "window seats on flights", scope: "team", topic: "travel" },
+      chief,
+    );
+    await tools.get("remember").execute(
+      { text: "resident fact", scope: "team" },
+      chief,
+    );
+    const usage = await tools.get("usage").execute({}, chief);
+    expect(usage.content).toContain("team topics: 1/40");
+    expect(usage.content).toContain("max 16000/topic");
+
+    const topical = await tools.get("recall").execute(
+      { scope: "team", topic: "travel" },
+      chief,
+    );
+    expect(topical.content).toContain("(topic: travel)");
+    expect(topical.content).toContain("window seats");
+    expect(topical.content).not.toContain("resident fact");
+
+    const resident = await tools.get("recall").execute(
+      { scope: "team", topic: "" },
+      chief,
+    );
+    expect(resident.content).toContain("resident fact");
+    expect(resident.content).not.toContain("window seats");
+
+    const residentEntry = (await readEntries(project, { kind: "team" })).find(
+      (entry) => entry.text === "resident fact",
+    )!;
+    await tools.get("apply").execute(
+      { scope: "team", ops: [{ op: "update", id: residentEntry.id, topic: "projects" }] },
+      chief,
+    );
+    const moved = await tools.get("recall").execute(
+      { scope: "team", topic: "projects" },
+      chief,
+    );
+    expect(moved.content).toContain("resident fact");
+    expect(moved.content).toContain("(topic: projects)");
+  });
+
   it("does not expose memory tools to an unknown session", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

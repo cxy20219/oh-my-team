@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   MEMORY_LIMITS,
+  TOPIC_LIMITS,
   applyMemoryOps,
+  assertTopicLimits,
   bodySize,
   formatEntry,
   memoryLimit,
@@ -10,6 +12,9 @@ import {
   planOverflow,
   renderMemory,
   renderMemoryDelta,
+  renderMemoryFile,
+  residentEntries,
+  topicUsage,
 } from "../src/index.js";
 
 const entry = {
@@ -75,5 +80,94 @@ describe("memory entries", () => {
 
   it("formats metadata at the end of the line", () => {
     expect(formatEntry(entry)).toContain("[id: a1b2; source: user; added:");
+  });
+
+  it("round-trips topic metadata and keeps topics out of resident rendering", () => {
+    const resident = { ...entry };
+    const topic = { ...entry, id: "t1", text: "window seats", topic: "travel" };
+    const file = renderMemoryFile({ kind: "team" }, [resident, topic]);
+    expect(file).toContain("topic: travel");
+    const parsed = parseMemory(file);
+    expect(parsed.map((item) => item.id)).toEqual(["a1b2", "t1"]);
+    expect(parsed[1]?.topic).toBe("travel");
+
+    const rendered = renderMemory({ kind: "team" }, [resident, topic]);
+    expect(rendered).toContain(entry.text);
+    expect(rendered).not.toContain("window seats");
+    expect(rendered).not.toContain("topic: travel");
+    expect(residentEntries([resident, topic]).map((item) => item.id)).toEqual(["a1b2"]);
+  });
+
+  it("applies topic moves and clears", () => {
+    const added = applyMemoryOps(
+      [],
+      [{ op: "add", text: "window seats", topic: "travel" }],
+      { source: "agent" },
+    );
+    expect(added.entries[0]?.topic).toBe("travel");
+    const moved = applyMemoryOps(added.entries, [
+      { op: "update", id: added.entries[0]!.id, topic: "flights" },
+    ]);
+    expect(moved.entries[0]?.topic).toBe("flights");
+    const cleared = applyMemoryOps(moved.entries, [
+      { op: "update", id: added.entries[0]!.id, topic: "" },
+    ]);
+    expect(cleared.entries[0]?.topic).toBeUndefined();
+    const clearedByNull = applyMemoryOps(
+      applyMemoryOps(cleared.entries, [
+        { op: "update", id: added.entries[0]!.id, topic: "travel" },
+      ]).entries,
+      [{ op: "update", id: added.entries[0]!.id, topic: null }],
+    );
+    expect(clearedByNull.entries[0]?.topic).toBeUndefined();
+  });
+
+  it("counts and overflows resident entries only", () => {
+    const resident = { ...entry, text: "x".repeat(80), added: "2026-01-01T00:00:00.000Z" };
+    const topic = {
+      ...entry,
+      id: "topic",
+      text: "y".repeat(120),
+      topic: "travel",
+      added: "2026-01-02T00:00:00.000Z",
+    };
+    expect(memoryUsage([resident, topic], 100)).toMatchObject({
+      used: 80,
+      remaining: 20,
+    });
+    const overflow = planOverflow([resident, topic], 50);
+    expect(overflow.removed.map((item) => item.id)).toEqual([resident.id]);
+    expect(overflow.kept.map((item) => item.id)).toEqual(["topic"]);
+    expect(topicUsage([resident, topic])).toMatchObject({
+      topics: 1,
+      used: 120,
+      byTopic: { travel: 120 },
+    });
+  });
+
+  it("rejects topic count, per-topic and total limits", () => {
+    const topics = Array.from({ length: TOPIC_LIMITS.topics + 1 }, (_, i) => ({
+      ...entry,
+      id: `t${i}`,
+      text: `fact ${i}`,
+      topic: `topic-${i}`,
+    }));
+    expect(() => assertTopicLimits(topics)).toThrow(/exceed 40 topics/);
+
+    const big = Array.from({ length: 9 }, (_, i) => ({
+      ...entry,
+      id: `big${i}`,
+      text: "x".repeat(2_000),
+      topic: "big",
+    }));
+    expect(() => assertTopicLimits(big)).toThrow(/exceeds 16000 characters/);
+
+    const many = Array.from({ length: 25 }, (_, i) => ({
+      ...entry,
+      id: `many${i}`,
+      text: "x".repeat(2_000),
+      topic: `topic-${i}`,
+    }));
+    expect(() => assertTopicLimits(many)).toThrow(/exceed 48000 characters/);
   });
 });

@@ -1,6 +1,7 @@
 import {
   memoryLimit,
   parseOps,
+  TOPIC_LIMITS,
   type MemoryEntry,
   type MemoryOp,
   type MemoryScope,
@@ -97,7 +98,10 @@ function maintenancePrompt(input: {
   limit: number;
 }): string {
   const current = input.entries
-    .map((entry) => `${entry.id}: ${entry.text}${entry.pinned ? " [pinned]" : ""}`)
+    .map(
+      (entry) =>
+        `${entry.id}: ${entry.topic ? `[topic ${entry.topic}] ` : ""}${entry.text}${entry.pinned ? " [pinned]" : ""}`,
+    )
     .join("\n")
     .slice(0, 20_000);
   const rules =
@@ -108,6 +112,7 @@ function maintenancePrompt(input: {
           "The user's own words have priority.",
           "Write entries in the language the user used in the conversation; do not translate or force another language.",
           "For team scope keep team-level facts; for agent scope keep that agent's durable working preferences.",
+          `Resident memory is for facts every session needs. Put details only some conversations need in a topic with topic: "name" (limits: ${TOPIC_LIMITS.topics} topics, ${TOPIC_LIMITS.charsPerTopic} chars/topic, ${TOPIC_LIMITS.charsTotal} total).`,
           "Return only JSON: {\"ops\":[...]}.",
         ]
       : [
@@ -115,6 +120,7 @@ function maintenancePrompt(input: {
           "Preserve `[skill]` entries; they are reusable workflow signals.",
           "Do not merge different rules into one entry; keep distinct rules separate.",
           "Remove one-off task status; keep durable conventions and pitfalls.",
+          "Move details only some conversations need out of resident memory into a topic with update(id, topic: \"name\"); use topic: \"\" to move one back.",
           "Do not add new facts.",
           "Never remove or change pinned entries.",
           "Keep each surviving entry in its original language; do not translate.",
@@ -133,7 +139,7 @@ function maintenancePrompt(input: {
     input.mode === "review" ? "New conversation:" : "Entries to tidy:",
     input.newText || "(none)",
     "",
-    "Allowed ops: add(text), update(id,text,pinned), remove(id).",
+    "Allowed ops: add(text, topic), update(id, text, pinned, topic), remove(id).",
     "Return only the JSON object.",
   ].join("\n");
 }

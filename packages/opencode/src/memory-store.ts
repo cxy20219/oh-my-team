@@ -21,6 +21,7 @@ import {
 } from "./prompts.js";
 import {
   applyMemoryOps,
+  assertTopicLimits,
   assertProjectLocal,
   createTeamState,
   ensureGitExclude,
@@ -34,7 +35,7 @@ import {
   parseMemory,
   planOverflow,
   readTeamState,
-  renderMemory,
+  renderMemoryFile,
   type MemoryEntry,
   type MemoryOp,
   type MemoryScope,
@@ -87,6 +88,9 @@ export interface MemorySnapshot {
   teamHash?: string;
   agentHash?: string;
   skillsHash?: string;
+  /** Last user message for which automatic topic recall was evaluated. */
+  recallMessageID?: string;
+  recallQueryHash?: string;
   compaction?: MemoryCompaction;
 }
 
@@ -715,7 +719,7 @@ async function writeMemoryUnlocked(
     batchPath = join(dir, `${batchID}.json`);
     await writeJson(projectRoot, batchPath, batch);
   }
-  const afterText = renderMemory(scope, next.entries, { escape: false });
+  const afterText = renderMemoryFile(scope, next.entries, { escape: false });
   const pendingPath = memoryPaths(projectRoot).pending;
   const pending = {
     id: `${Date.now()}-${key}`,
@@ -797,6 +801,7 @@ export async function mutateMemory(
     const before = await readEntries(projectRoot, scope);
     const action = mutate(before);
     const applied = applyMemoryOps(before, action.ops ?? [], { source: by });
+    assertTopicLimits(applied.entries);
     const limit = memoryLimit(scope);
     const overflow = planOverflow(applied.entries, limit);
     const usage = memoryUsage(overflow.kept, limit);

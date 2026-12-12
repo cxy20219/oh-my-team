@@ -146,6 +146,48 @@ describe("memory maintenance", () => {
     void original;
   });
 
+  it("moves details into a topic during tidy and keeps the prompt aware of topics", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    await enqueue(project, { kind: "agent", role: "backend" }, "tidy", 30);
+    const { mutateMemory } = await import("../src/memory-store.js");
+    const seeded = await mutateMemory(
+      project,
+      { kind: "agent", role: "backend" },
+      () => ({
+        ops: [{ op: "add", text: "The travel booking flow uses cursor pagination." }],
+        reason: "remember",
+      }),
+      "backend",
+    );
+    const id = seeded.entries[0]!.id;
+    let prompt = "";
+    const ctx = {
+      session: {
+        context: async () => [],
+        generate: async (input: { prompt: string }) => {
+          prompt = input.prompt;
+          return {
+            text: JSON.stringify({
+              ops: [{ op: "update", id, topic: "travel" }],
+            }),
+          };
+        },
+      },
+    } as unknown as Ctx;
+    const result = await runMaintenance(
+      ctx,
+      project,
+      { role: "backend", scope: { kind: "agent", role: "backend" } },
+      "ses_backend",
+    );
+    expect(result.changed).toBe(true);
+    expect(prompt).toContain('topic: "name"');
+    const entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries[0]?.topic).toBe("travel");
+    expect(entries[0]?.text).toContain("cursor pagination");
+  });
+
   it("keeps failure backoff and caps fallback prompts (P1-3)", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

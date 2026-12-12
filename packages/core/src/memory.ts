@@ -6,6 +6,15 @@ export const MEMORY_LIMITS = {
   agent: 1_000,
 } as const;
 
+/** Topic entries are read on demand, so they have their own limits. */
+export const TOPIC_LIMITS = {
+  topics: 40,
+  charsPerTopic: 16_000,
+  charsTotal: 48_000,
+} as const;
+
+export const TOPIC_NAME_MAX = 64;
+
 export const MEMORY_ENTRY_LIMIT = 2_000;
 
 /** Maximum size of a rendered skill catalog injected into a prompt. */
@@ -34,6 +43,8 @@ export interface MemoryEntry {
   added: string;
   pinned: boolean;
   until?: string;
+  /** When set, the entry is a topic entry and is not injected as resident memory. */
+  topic?: string;
 }
 
 export interface MemoryUsage {
@@ -42,9 +53,25 @@ export interface MemoryUsage {
   remaining: number;
 }
 
+export interface TopicUsage {
+  topics: number;
+  used: number;
+  byTopic: Record<string, number>;
+  limitTopics: number;
+  limitCharsPerTopic: number;
+  limitCharsTotal: number;
+}
+
 export type MemoryOp =
-  | { op: "add"; text: string; source?: string; pinned?: boolean }
-  | { op: "update"; id: string; text?: string; pinned?: boolean }
+  | { op: "add"; text: string; source?: string; pinned?: boolean; topic?: string }
+  | {
+      op: "update";
+      id: string;
+      text?: string;
+      pinned?: boolean;
+      /** A name moves the entry to that topic; "" or null returns it to resident memory. */
+      topic?: string | null;
+    }
   | { op: "remove"; id: string };
 
 export interface ApplyResult {
@@ -78,6 +105,77 @@ export function cleanEntryText(text: string): string {
     .trim();
 }
 
+/**
+ * A topic name is display text stored in the entry metadata. Semicolons and
+ * brackets would break the inline metadata block, so they are rejected.
+ * An empty name means resident memory.
+ */
+export function cleanTopicName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/\s+/g, " ").trim();
+  if (!name) return undefined;
+  if (/[;\[\]\r\n]/.test(name)) {
+    throw new Error("topic must not contain ; [ ] or newlines");
+  }
+  if (Array.from(name).length > TOPIC_NAME_MAX) {
+    throw new Error(`topic exceeds ${TOPIC_NAME_MAX} characters`);
+  }
+  return name;
+}
+
+function topicLabel(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/\s+/g, " ").trim();
+  if (!name || /[;\[\]\r\n]/.test(name)) return undefined;
+  return Array.from(name).slice(0, TOPIC_NAME_MAX).join("");
+}
+
+export function residentEntries(entries: MemoryEntry[]): MemoryEntry[] {
+  return entries.filter((entry) => !entry.topic);
+}
+
+export function topicEntries(entries: MemoryEntry[]): MemoryEntry[] {
+  return entries.filter((entry) => Boolean(entry.topic));
+}
+
+export function topicUsage(entries: MemoryEntry[]): TopicUsage {
+  const byTopic: Record<string, number> = {};
+  let used = 0;
+  for (const entry of topicEntries(entries)) {
+    const size = bodySize(entry);
+    used += size;
+    byTopic[entry.topic!] = (byTopic[entry.topic!] ?? 0) + size;
+  }
+  return {
+    topics: Object.keys(byTopic).length,
+    used,
+    byTopic,
+    limitTopics: TOPIC_LIMITS.topics,
+    limitCharsPerTopic: TOPIC_LIMITS.charsPerTopic,
+    limitCharsTotal: TOPIC_LIMITS.charsTotal,
+  };
+}
+
+export function assertTopicLimits(entries: MemoryEntry[]): void {
+  const usage = topicUsage(entries);
+  if (usage.topics > usage.limitTopics) {
+    throw new Error(
+      `memory topics exceed ${usage.limitTopics} topics (got ${usage.topics})`,
+    );
+  }
+  const largest = Object.entries(usage.byTopic).sort((a, b) => b[1] - a[1])[0];
+  if (largest && largest[1] > usage.limitCharsPerTopic) {
+    throw new Error(
+      `topic "${largest[0]}" exceeds ${usage.limitCharsPerTopic} characters (got ${largest[1]})`,
+    );
+  }
+  if (usage.used > usage.limitCharsTotal) {
+    throw new Error(
+      `memory topics exceed ${usage.limitCharsTotal} characters (used ${usage.used})`,
+    );
+  }
+}
+
 export function entryBody(entry: MemoryEntry): string {
   return cleanEntryText(entry.text);
 }
@@ -87,7 +185,10 @@ export function bodySize(entry: MemoryEntry): number {
 }
 
 export function memoryUsage(entries: MemoryEntry[], limit: number): MemoryUsage {
-  const used = entries.reduce((total, entry) => total + bodySize(entry), 0);
+  const used = residentEntries(entries).reduce(
+    (total, entry) => total + bodySize(entry),
+    0,
+  );
   return { used, limit, remaining: Math.max(0, limit - used) };
 }
 
@@ -100,11 +201,13 @@ export function newEntryId(entries: MemoryEntry[]): string {
 }
 
 export function formatEntry(entry: MemoryEntry): string {
+  const topic = topicLabel(entry.topic);
   const meta = [
     `id: ${entry.id}`,
     `source: ${entry.source || "unknown"}`,
     `added: ${entry.added}`,
     `pinned: ${entry.pinned ? "true" : "false"}`,
+    ...(topic ? [`topic: ${topic}`] : []),
     ...(entry.until ? [`until: ${entry.until}`] : []),
   ].join("; ");
   return `- ${cleanEntryText(entry.text)} [${meta}]`;
@@ -131,6 +234,7 @@ export function parseMemory(text: string): MemoryEntry[] {
     const id = meta.id?.trim() || hashId(body);
     if (seen.has(id)) continue;
     seen.add(id);
+    const topic = topicLabel(meta.topic);
     entries.push({
       id,
       text: body,
@@ -138,6 +242,7 @@ export function parseMemory(text: string): MemoryEntry[] {
       added: meta.added || new Date().toISOString(),
       pinned: meta.pinned === "true",
       ...(meta.until ? { until: meta.until } : {}),
+      ...(topic ? { topic } : {}),
     });
   }
   return entries;
@@ -151,10 +256,10 @@ export interface RenderOptions {
   escape?: boolean;
 }
 
-export function renderMemory(
+function renderMemoryText(
   scope: MemoryScope,
   entries: MemoryEntry[],
-  options: RenderOptions = {},
+  options: RenderOptions,
 ): string {
   const title =
     scope.kind === "team"
@@ -164,6 +269,24 @@ export function renderMemory(
     entries.length > 0 ? "\n" : ""
   }`;
   return options.escape === false ? text : escapeBoundaryText(text);
+}
+
+/** The on-disk file keeps both resident and topic entries. */
+export function renderMemoryFile(
+  scope: MemoryScope,
+  entries: MemoryEntry[],
+  options: RenderOptions = {},
+): string {
+  return renderMemoryText(scope, entries, options);
+}
+
+/** Injected memory contains resident entries only; topics are read on demand. */
+export function renderMemory(
+  scope: MemoryScope,
+  entries: MemoryEntry[],
+  options: RenderOptions = {},
+): string {
+  return renderMemoryText(scope, residentEntries(entries), options);
 }
 
 function assertEntrySize(body: string): void {
@@ -188,12 +311,14 @@ export function applyMemoryOps(
       const body = cleanEntryText(op.text);
       if (!body) continue;
       assertEntrySize(body);
+      const topic = op.topic === undefined ? undefined : cleanTopicName(op.topic);
       next.push({
         id: newEntryId(next),
         text: body,
         source: op.source || options.source,
         added,
         pinned: op.pinned === true,
+        ...(topic ? { topic } : {}),
       });
       changed = true;
       continue;
@@ -218,6 +343,14 @@ export function applyMemoryOps(
       entry.pinned = op.pinned;
       changed = true;
     }
+    if (op.topic !== undefined) {
+      const topic = op.topic === null ? undefined : cleanTopicName(op.topic);
+      if (topic !== entry.topic) {
+        if (topic) entry.topic = topic;
+        else delete entry.topic;
+        changed = true;
+      }
+    }
   }
   return { entries: next, changed };
 }
@@ -226,9 +359,13 @@ export function planOverflow(
   entries: MemoryEntry[],
   limit: number,
 ): { kept: MemoryEntry[]; removed: MemoryEntry[]; usage: MemoryUsage } {
-  const ordered = [...entries].sort((a, b) => a.added.localeCompare(b.added));
+  const usage = memoryUsage(entries, limit);
   const removed: MemoryEntry[] = [];
-  let used = entries.reduce((total, entry) => total + bodySize(entry), 0);
+  if (usage.used <= limit) return { kept: entries, removed, usage };
+  const ordered = residentEntries(entries).sort((a, b) =>
+    a.added.localeCompare(b.added),
+  );
+  let used = usage.used;
   for (const entry of ordered) {
     if (used <= limit) break;
     if (entry.pinned) continue;
@@ -251,17 +388,17 @@ export function renderMemoryDelta(
   maxChars = 1_500,
   options: RenderOptions = {},
 ): string {
-  const previous = new Map(before.map((entry) => [entry.id, entry]));
-  const next = new Map(after.map((entry) => [entry.id, entry]));
+  const previous = new Map(residentEntries(before).map((entry) => [entry.id, entry]));
+  const next = new Map(residentEntries(after).map((entry) => [entry.id, entry]));
   const lines: string[] = [];
-  for (const entry of after) {
+  for (const entry of next.values()) {
     const old = previous.get(entry.id);
     if (!old) lines.push(`+ [id: ${entry.id}] ${entry.text}`);
     else if (old.text !== entry.text || old.pinned !== entry.pinned) {
       lines.push(`~ [id: ${entry.id}] ${entry.text}${entry.pinned ? " [pinned]" : ""}`);
     }
   }
-  for (const entry of before) {
+  for (const entry of previous.values()) {
     if (!next.has(entry.id)) lines.push(`- [id: ${entry.id}] ${entry.text}`);
   }
   let result = "";
@@ -316,6 +453,7 @@ export function parseOps(value: unknown): MemoryOp[] {
         text: op.text,
         ...(typeof op.source === "string" ? { source: op.source } : {}),
         ...(typeof op.pinned === "boolean" ? { pinned: op.pinned } : {}),
+        ...(typeof op.topic === "string" ? { topic: op.topic } : {}),
       });
     } else if (op.op === "update" && typeof op.id === "string") {
       result.push({
@@ -323,6 +461,11 @@ export function parseOps(value: unknown): MemoryOp[] {
         id: op.id,
         ...(typeof op.text === "string" ? { text: op.text } : {}),
         ...(typeof op.pinned === "boolean" ? { pinned: op.pinned } : {}),
+        ...(op.topic === null
+          ? { topic: null }
+          : typeof op.topic === "string"
+            ? { topic: op.topic }
+            : {}),
       });
     } else if (op.op === "remove" && typeof op.id === "string") {
       result.push({ op: "remove", id: op.id });
