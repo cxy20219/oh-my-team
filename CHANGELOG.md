@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- On session compaction, refresh the full agent system prompt from the current
+  runtime prompt and remove the append-only policy delta; normal turns keep the
+  cache-friendly delta. Skip the delta when the agent prompt already contains
+  the policy.
+
 ## 0.1.3
 
 - Update active sessions with a small append-only policy instruction for
