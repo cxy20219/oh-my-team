@@ -52,6 +52,7 @@ import { registerVaultTools } from "./vault-tools.js";
 import { registerSecretPolicy, registerSecretTools } from "./secret-policy.js";
 import { recoverMissingWorktrees } from "./worktree-recovery.js";
 import { syncRuntimePrompts } from "./prompt-sync.js";
+import { publishPolicyInstructions } from "./policy-instruction.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 import { clearLiveTools, liveTool, trackToolEvent } from "./live-tools.js";
 import {
@@ -285,6 +286,10 @@ async function installRuntime(
 
   await run("prompt sync", async () => {
     await syncRuntimePrompts(root);
+  });
+  await run("policy instruction", async () => {
+    const state = await readTeamState(root).catch(() => undefined);
+    if (state) await publishPolicyInstructions(ctx, state);
   });
   await run("worktree recovery", async () => {
     await recoverMissingWorktrees(ctx, root);
