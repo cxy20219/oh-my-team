@@ -157,15 +157,24 @@ async function main() {
 
   const changed = [];
   const unchanged = [];
+  const absent = [];
   for (const target of targets) {
     const current = await read(target.path);
+    if (current === undefined) {
+      // A fresh checkout has no runtime prompts yet; absence is expected.
+      absent.push(target);
+      if (check) continue;
+      changed.push(target);
+      await mkdir(dirname(target.path), { recursive: true });
+      await writeFile(target.path, target.content, { encoding: "utf8", mode: 0o600 });
+      continue;
+    }
     if (current === target.content) {
       unchanged.push(target);
       continue;
     }
     changed.push(target);
     if (check) continue;
-    await mkdir(dirname(target.path), { recursive: true });
     await writeFile(target.path, target.content, { encoding: "utf8", mode: 0o600 });
   }
 
@@ -181,7 +190,7 @@ async function main() {
       process.exit(1);
     }
     console.log(
-      `prompts: check ok (${targets.length} file(s), ${preserved.length} preserved, ${skipped.length} skipped)`,
+      `prompts: check ok (${targets.length - absent.length} file(s), ${absent.length} absent, ${preserved.length} preserved, ${skipped.length} skipped)`,
     );
     return;
   }

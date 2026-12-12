@@ -154,6 +154,14 @@ describe("prompts:sync", () => {
     expect(run(fx, ["--check"]).status).toBe(0);
   });
 
+  it("--check passes when a fresh checkout has no runtime prompts yet", () => {
+    const fx = fixture();
+    const result = run(fx, ["--check"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("absent");
+    expect(existsSync(agentFile(fx, "base.md"))).toBe(false);
+  });
+
   it("asks for a build when compiled defaults are missing", () => {
     const fx = fixture(false);
     const result = run(fx);
