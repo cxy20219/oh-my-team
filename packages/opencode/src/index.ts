@@ -435,8 +435,9 @@ async function refreshPromptAfterCompaction(
     const manager = sessionID === state.managerSessionID;
     const session = state.sessions.find((item) => item.sessionID === sessionID);
     if (!manager && !session) return;
+    const role = session?.role ?? "chief";
     await syncRuntimePrompts(root);
-    if (manager) {
+    if (role === "chief") {
       const resolved = await resolveChiefAgentID(root);
       await registerChief(ctx, root, resolved.agentID);
       await removePolicyInstruction(ctx, sessionID, "chief");

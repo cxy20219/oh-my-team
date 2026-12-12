@@ -76,19 +76,34 @@ export async function publishPolicyInstructions(
   root: string,
   state: TeamState,
 ): Promise<{ chief: boolean; workers: number }> {
-  let chief = false;
-  let workers = 0;
+  const targets = new Map<string, { sessionID: string; role: string; agent?: string }>();
   if (state.managerSessionID) {
-    const resolved = await resolveChiefAgentID(root).catch(() => undefined);
-    if (!(await agentHasSection(ctx, resolved?.agentID, "## 等待与委派"))) {
-      chief = await putIfChanged(ctx, state.managerSessionID, CHIEF_KEY, CHIEF_TEXT);
-    }
+    targets.set(state.managerSessionID, { sessionID: state.managerSessionID, role: "chief" });
   }
   for (const session of state.sessions) {
     if (!session.sessionID) continue;
-    if (session.sessionID === state.managerSessionID || session.role === "chief") continue;
-    if (await agentHasSection(ctx, session.agent, "## 长任务与验证")) continue;
-    if (await putIfChanged(ctx, session.sessionID, WORKER_KEY, WORKER_TEXT)) workers += 1;
+    const existing = targets.get(session.sessionID);
+    if (existing?.role === "chief") continue;
+    targets.set(session.sessionID, {
+      sessionID: session.sessionID,
+      role: session.role,
+      ...(session.agent ? { agent: session.agent } : {}),
+    });
+  }
+
+  let chief = false;
+  let workers = 0;
+  const resolved = await resolveChiefAgentID(root).catch(() => undefined);
+  for (const target of targets.values()) {
+    const isChief = target.role === "chief";
+    const agentID = isChief ? (target.agent ?? resolved?.agentID) : target.agent;
+    if (isChief) {
+      if (await agentHasSection(ctx, agentID, "## 等待与委派")) continue;
+      if (await putIfChanged(ctx, target.sessionID, CHIEF_KEY, CHIEF_TEXT)) chief = true;
+    } else {
+      if (await agentHasSection(ctx, agentID, "## 长任务与验证")) continue;
+      if (await putIfChanged(ctx, target.sessionID, WORKER_KEY, WORKER_TEXT)) workers += 1;
+    }
   }
   return { chief, workers };
 }

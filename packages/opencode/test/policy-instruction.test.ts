@@ -62,6 +62,29 @@ describe("policy instructions", () => {
     expect(puts).toHaveLength(2);
   });
 
+  it("uses the chief policy for any chief-role session", async () => {
+    const value = state();
+    value.managerSessionID = undefined;
+    value.sessions = [
+      {
+        role: "chief",
+        title: "另一个 Chief",
+        agent: "team-chief-2",
+        sessionID: "ses_chief_2",
+        branch: "main",
+        directory: "/tmp/oh-my-team-policy",
+        status: "running",
+        current: "",
+        blocker: "",
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    const { ctx, puts } = fakeCtx();
+    const result = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", value);
+    expect(result).toEqual({ chief: true, workers: 0 });
+    expect(puts[0]?.key).toBe("oh-my-team.policy.chief");
+  });
+
   it("skips a worker whose agent prompt already has the policy", async () => {
     const value = state();
     value.managerSessionID = undefined;
