@@ -113,7 +113,7 @@ async function waitForForm(
   timeoutMs: number,
   field = "value",
 ): Promise<
-  | { status: "answered"; value: unknown }
+  | { status: "answered"; value: string | undefined }
   | { status: "cancelled"; message?: string }
   | { status: "timeout" }
 > {
@@ -122,9 +122,10 @@ async function waitForForm(
     const detail = await form.get!({ sessionID, formID });
     const state = (detail as unknown as { data?: FormStateDetail }).data?.state ?? detail?.state;
     if (state?.status === "answered") {
+      const raw = state.answer?.[field] ?? state.answer?.value;
       return {
         status: "answered",
-        value: state.answer?.[field] ?? state.answer?.value,
+        value: typeof raw === "string" ? raw : undefined,
       };
     }
     if (state?.status === "cancelled") {
@@ -136,6 +137,54 @@ async function waitForForm(
     await sleep(FORM_POLL_MS);
   }
   return { status: "timeout" };
+}
+
+/**
+ * Native macOS hidden-answer dialog. The value is returned on stdout to this
+ * process only; it is never placed in a command argument, log, or session.
+ */
+function nativeHiddenPrompt(title: string, message: string): Promise<string | undefined> {
+  if (process.platform !== "darwin") {
+    throw new Error("native hidden input is only available on macOS");
+  }
+  const script = [
+    `display dialog ${JSON.stringify(message)} default answer ""`,
+    'with hidden answer buttons {"Cancel", "OK"} default button "OK"',
+    `with title ${JSON.stringify(title)}`,
+  ].join(" ");
+  return new Promise((resolvePrompt, rejectPrompt) => {
+    const child = spawn("osascript", ["-e", script], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", () => rejectPrompt(new Error("native hidden input could not start")));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        if (stderr.includes("-128")) return resolvePrompt(undefined);
+        return rejectPrompt(new Error("native hidden input failed"));
+      }
+      const match = /text returned:([^\n]*)/.exec(stdout);
+      resolvePrompt(match?.[1]);
+    });
+  });
+}
+
+async function nativeValue(
+  ctx: Ctx,
+  title: string,
+  message: string,
+): Promise<string | undefined> {
+  if (ctx.options?.["vaultNativePrompt"] === false) {
+    throw new Error("native hidden input is disabled");
+  }
+  return nativeHiddenPrompt(title, message);
 }
 
 function shellBinary(): { bin: string; args: string[] } {
@@ -265,53 +314,77 @@ export async function registerVaultTools(
           // fall through to the form
         }
         const form = formApi(ctx);
+        let passphrase: string | undefined;
         if (!form?.create || !form.get) {
-          return {
-            content:
-              "vault_unlock: error: the host does not provide ctx.session.form; use OH_MY_TEAM_SECRETS_PASSPHRASE/_FILE",
-          };
+          try {
+            passphrase = await nativeValue(
+              ctx,
+              "Unlock oh-my-team vault",
+              "Vault passphrase (kept in memory for this process only):",
+            );
+          } catch (error) {
+            log(root, "ERROR", "vault native unlock failed", { form: true }, error);
+            return {
+              content:
+                "vault_unlock: error: no secure input is available; set OH_MY_TEAM_SECRETS_PASSPHRASE/_FILE",
+            };
+          }
+          if (passphrase === undefined) return { content: "vault_unlock: cancelled" };
+        } else {
+          let formID: string;
+          try {
+            const created = await form.create({
+              sessionID: context.sessionID,
+              title: "Unlock oh-my-team vault",
+              metadata: { "oh-my-team": { vault: true, unlock: true } },
+              fields: [
+                {
+                  key: "passphrase",
+                  title: "Vault passphrase",
+                  description: "Kept in memory for this process only.",
+                  type: "string",
+                  required: true,
+                  minLength: 8,
+                  maxLength: 1_024,
+                },
+              ],
+            });
+            formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
+          } catch (error) {
+            log(root, "ERROR", "vault unlock form create failed", { form: true }, error);
+            return { content: "vault_unlock: error: could not create the passphrase form" };
+          }
+          const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
+          const timeoutMs =
+            typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
+              ? Math.max(50, configuredTimeout)
+              : DEFAULT_FORM_TIMEOUT_MS;
+          const result = await waitForForm(
+            form,
+            context.sessionID,
+            formID,
+            timeoutMs,
+            "passphrase",
+          );
+          if (result.status === "cancelled") return { content: "vault_unlock: cancelled" };
+          if (result.status === "answered") {
+            passphrase = result.value;
+          } else {
+            try {
+              passphrase = await nativeValue(
+                ctx,
+                "Unlock oh-my-team vault",
+                "Vault passphrase (kept in memory for this process only):",
+              );
+            } catch (error) {
+              log(root, "ERROR", "vault native unlock failed", { form: true }, error);
+              return { content: "vault_unlock: timeout; vault remains locked" };
+            }
+            if (passphrase === undefined) return { content: "vault_unlock: cancelled" };
+          }
         }
-        let formID: string;
         try {
-          const created = await form.create({
-            sessionID: context.sessionID,
-            title: "Unlock oh-my-team vault",
-            metadata: { "oh-my-team": { vault: true, unlock: true } },
-            fields: [
-              {
-                key: "passphrase",
-                title: "Vault passphrase",
-                description: "Kept in memory for this process only.",
-                type: "string",
-                required: true,
-                minLength: 8,
-                maxLength: 1_024,
-              },
-            ],
-          });
-          formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
-        } catch (error) {
-          log(root, "ERROR", "vault unlock form create failed", { form: true }, error);
-          return { content: "vault_unlock: error: could not create the passphrase form" };
-        }
-        const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
-        const timeoutMs =
-          typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
-            ? Math.max(50, configuredTimeout)
-            : DEFAULT_FORM_TIMEOUT_MS;
-        const result = await waitForForm(
-          form,
-          context.sessionID,
-          formID,
-          timeoutMs,
-          "passphrase",
-        );
-        if (result.status === "cancelled") return { content: "vault_unlock: cancelled" };
-        if (result.status === "timeout") {
-          return { content: "vault_unlock: timeout; vault remains locked" };
-        }
-        try {
-          setVaultSessionPassphrase(result.value);
+          setVaultSessionPassphrase(passphrase);
           const status = await vaultStatus(root);
           return {
             content: `vault_unlock: available${status.count !== undefined ? ` entries=${status.count}` : ""}`,
@@ -352,58 +425,87 @@ export async function registerVaultTools(
           return { content: lockedMessage(error) };
         }
         const form = formApi(ctx);
+        let secretValue: string | undefined;
         if (!form?.create || !form.get) {
-          return {
-            content:
-              "vault_request: error: the host does not provide ctx.session.form; cannot open a secure input form",
-          };
+          try {
+            secretValue = await nativeValue(
+              ctx,
+              `Secret request: ${name}`,
+              `${purpose}\n\nEnter ${name}:`,
+            );
+          } catch (error) {
+            log(root, "ERROR", "vault native prompt failed", { form: true }, error);
+            return {
+              content:
+                "vault_request: error: no secure input form is available; use vault_unlock or set a passphrase",
+            };
+          }
+          if (secretValue === undefined) return { content: `vault_request: cancelled ${name}` };
+        } else {
+          let formID: string;
+          try {
+            const created = await form.create({
+              sessionID: context.sessionID,
+              title: `Secret request: ${name}`,
+              metadata: { "oh-my-team": { vault: true, name } },
+              fields: [
+                {
+                  key: "value",
+                  title: name,
+                  description: purpose,
+                  type: "string",
+                  required: true,
+                  minLength: VAULT_MIN_VALUE,
+                  maxLength: VAULT_MAX_VALUE,
+                },
+              ],
+            });
+            formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
+          } catch (error) {
+            log(root, "ERROR", "vault form create failed", { form: true }, error);
+            return { content: "vault_request: error: could not create the secret form" };
+          }
+          const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
+          const timeoutMs =
+            typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
+              ? Math.max(50, configuredTimeout)
+              : DEFAULT_FORM_TIMEOUT_MS;
+          let result;
+          try {
+            result = await waitForForm(form, context.sessionID, formID, timeoutMs);
+          } catch (error) {
+            log(root, "ERROR", "vault form read failed", { formID }, error);
+            return { content: "vault_request: error: could not read the secret form" };
+          }
+          if (result.status === "cancelled") {
+            return { content: `vault_request: cancelled ${name}` };
+          }
+          if (result.status === "answered") {
+            secretValue = result.value;
+          } else {
+            try {
+              secretValue = await nativeValue(
+                ctx,
+                `Secret request: ${name}`,
+                `${purpose}\n\nEnter ${name}:`,
+              );
+            } catch (error) {
+              log(root, "ERROR", "vault native prompt failed", { form: true }, error);
+              return { content: `vault_request: timeout waiting for ${name}; nothing was saved` };
+            }
+            if (secretValue === undefined) {
+              return { content: `vault_request: cancelled ${name}` };
+            }
+          }
         }
-        let formID: string;
-        try {
-          const created = await form.create({
-            sessionID: context.sessionID,
-            title: `Secret request: ${name}`,
-            metadata: { "oh-my-team": { vault: true, name } },
-            fields: [
-              {
-                key: "value",
-                title: name,
-                description: purpose,
-                type: "string",
-                required: true,
-                minLength: VAULT_MIN_VALUE,
-                maxLength: VAULT_MAX_VALUE,
-              },
-            ],
-          });
-          formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
-        } catch (error) {
-          log(root, "ERROR", "vault form create failed", { form: true }, error);
-          return { content: "vault_request: error: could not create the secret form" };
-        }
-        const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
-        const timeoutMs =
-          typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
-            ? Math.max(50, configuredTimeout)
-            : DEFAULT_FORM_TIMEOUT_MS;
-        let result;
-        try {
-          result = await waitForForm(form, context.sessionID, formID, timeoutMs);
-        } catch (error) {
-          log(root, "ERROR", "vault form read failed", { formID }, error);
-          return { content: "vault_request: error: could not read the secret form" };
-        }
-        if (result.status === "cancelled") {
-          return { content: `vault_request: cancelled ${name}` };
-        }
-        if (result.status === "timeout") {
+        if (secretValue === undefined) {
           return { content: `vault_request: timeout waiting for ${name}; nothing was saved` };
         }
         let meta;
         try {
           meta = await upsertSecret(root, {
             name,
-            value: result.value,
+            value: secretValue,
             purpose,
           });
         } catch (error) {

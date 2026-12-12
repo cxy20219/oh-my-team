@@ -68,7 +68,10 @@ function harness(
   const forms: FormCall[] = [];
   const ctx = {
     location: { project: { canonical: projectRoot, id: "proj_vault" } },
-    options: { vaultFormTimeoutMs: 500 } as Record<string, unknown>,
+    options: {
+      vaultFormTimeoutMs: 500,
+      vaultNativePrompt: false,
+    } as Record<string, unknown>,
     tool: {
       transform: async (callback: (editor: any) => void) => {
         callback({
@@ -161,7 +164,7 @@ describe("vault tools", () => {
       { name: "API_TOKEN", purpose: "call the API" },
       CHIEF,
     );
-    expect(unavailable.content).toContain("does not provide ctx.session.form");
+    expect(unavailable.content).toContain("no secure input form is available");
   });
 
   it("lists metadata without values and injects/redacts secrets in shell", async () => {
