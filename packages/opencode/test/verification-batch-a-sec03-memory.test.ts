@@ -74,43 +74,25 @@ const WORKER = { sessionID: "ses_backend", agent: "team-fake-backend" };
 const CHIEF = { sessionID: "ses_chief", agent: "chief" };
 
 describe("batch A verification: SEC-03 team memory ownership", () => {
-  it("allows worker team remember/own forget, keeps team maintenance Chief-only", async () => {
+  it("rejects every worker team write while keeping own writes and team reads available", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     await stateWithBackend(project);
     const run = harness(project);
     await registerMemoryTools(run.ctx, "chief");
 
-    const workerTeam = await run.tools.get("remember").execute(
-      { text: "worker team fact", scope: "team" },
-      WORKER,
-    );
-    expect(workerTeam.content).toContain("team");
-    await run.tools.get("remember").execute(
-      { text: "chief team fact", scope: "team" },
-      CHIEF,
-    );
-    const team = await readEntries(project, { kind: "team" });
-    const workerEntry = team.find((entry) => entry.text === "worker team fact")!;
-    const chiefEntry = team.find((entry) => entry.text === "chief team fact")!;
-
-    await expect(
-      run.tools.get("forget").execute({ id: chiefEntry.id, scope: "team" }, WORKER),
-    ).rejects.toThrow(/only forget team entries they added/);
-    await run.tools.get("forget").execute({ id: workerEntry.id, scope: "team" }, WORKER);
-    expect((await readEntries(project, { kind: "team" })).map((entry) => entry.text)).toEqual([
-      "chief team fact",
-    ]);
-
     for (const [name, input] of [
+      ["remember", { text: "worker team fact", scope: "team" }],
+      ["forget", { id: "missing", scope: "team" }],
       ["apply", { scope: "team", ops: [{ op: "add", text: "poisoned" }] }],
       ["undo", { scope: "team" }],
       ["tidy", { scope: "team" }],
     ] as const) {
       await expect(run.tools.get(name).execute(input, WORKER)).rejects.toThrow(
-        /team memory maintenance is Chief-only/,
+        /team memory is maintained by the Chief/,
       );
     }
+    expect(await readEntries(project, { kind: "team" })).toEqual([]);
 
     // A worker may still write its own memory, and it is injected.
     const own = await run.tools.get("remember").execute(
@@ -129,9 +111,12 @@ describe("batch A verification: SEC-03 team memory ownership", () => {
           entry.value.includes("worker own fact"),
       ),
     ).toBe(true);
+
+    const recalled = await run.tools.get("recall").execute({ scope: "team" }, WORKER);
+    expect(recalled.content).toContain("team");
   });
 
-  it("allows the Chief to write team memory and keeps worker reads/injection working", async () => {
+  it("lets the Chief write team memory and keeps worker reads/injection working", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     await stateWithBackend(project);

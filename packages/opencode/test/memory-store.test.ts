@@ -105,6 +105,212 @@ describe("memory store", () => {
     expect(queue.some((item) => item.reason === "overflow")).toBe(true);
   });
 
+  it("soft-archives forgotten entries with a reason and timestamp", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const added = await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: "forget me" }], reason: "remember" }),
+      "backend",
+    );
+    const id = added.entries[0]!.id;
+    await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "remove", id }], reason: "forget" }),
+      "backend",
+    );
+    expect(await readEntries(project, scope)).toEqual([]);
+    const recalled = await recallMemory(project, scope);
+    const archived = recalled.archive.find((entry) => entry.id === id);
+    expect(archived?.text).toBe("forget me");
+    expect(archived?.reason).toBe("forget");
+    expect(typeof archived?.archivedAt).toBe("string");
+    const journal = (await readFile(memoryPaths(project).journal, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { retired?: string[]; retiredCount?: number });
+    const last = journal.at(-1)!;
+    expect(last.retired).toEqual([id]);
+    expect(last.retiredCount).toBe(1);
+  });
+
+  it("soft-archives the old text when an entry is updated", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const added = await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: "old text" }], reason: "remember" }),
+      "backend",
+    );
+    const id = added.entries[0]!.id;
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: [{ op: "update", id, text: "new text" }],
+        reason: "apply",
+      }),
+      "backend",
+    );
+    expect((await readEntries(project, scope))[0]?.text).toBe("new text");
+    const archived = (await recallMemory(project, scope)).archive.filter(
+      (entry) => entry.id === id,
+    );
+    expect(archived).toHaveLength(1);
+    expect(archived[0]?.text).toBe("old text");
+    expect(archived[0]?.reason).toBe("apply");
+  });
+
+  it("archives tidy removals and merges once and still undoes the batch", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const before = await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: [
+          { op: "add", text: "merge a" },
+          { op: "add", text: "merge b" },
+          { op: "add", text: "remove c" },
+        ],
+        reason: "remember",
+      }),
+      "backend",
+    );
+    const [a, b, c] = before.entries;
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: [
+          { op: "update", id: a!.id, text: "merged a+b" },
+          { op: "remove", id: b!.id },
+          { op: "remove", id: c!.id },
+        ],
+        reason: "tidy",
+      }),
+      "backend",
+    );
+    expect((await readEntries(project, scope)).map((entry) => entry.text)).toEqual([
+      "merged a+b",
+    ]);
+    const archive = (await recallMemory(project, scope)).archive;
+    expect(archive.map((entry) => entry.text).sort()).toEqual([
+      "merge a",
+      "merge b",
+      "remove c",
+    ]);
+    expect(archive.every((entry) => entry.reason === "tidy")).toBe(true);
+
+    const batches = await readBatches(project, scope);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.retired?.map((entry) => entry.id).sort()).toEqual(
+      [a!.id, b!.id, c!.id].sort(),
+    );
+    expect(batches[0]?.retiredCount).toBe(3);
+    await undoTidy(project, scope);
+    expect((await readEntries(project, scope)).map((entry) => entry.text).sort()).toEqual([
+      "merge a",
+      "merge b",
+      "remove c",
+    ]);
+  });
+
+  it("does not archive an entry twice when it is removed and overflows", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const entries = ["gone a", "gone b"].map((text, index) => ({
+      id: `gone-${index}`,
+      text,
+      source: "agent",
+      added: `2026-01-0${index + 1}T00:00:00.000Z`,
+      pinned: false,
+    }));
+    await writeMemory(project, scope, [], {
+      by: "backend",
+      op: "overflow",
+      before: entries,
+      removed: entries,
+      reason: "overflow",
+    });
+    const archive = (await recallMemory(project, scope)).archive;
+    expect(archive.map((entry) => entry.id).sort()).toEqual(["gone-0", "gone-1"]);
+  });
+
+  it("does not archive pinned-only changes or auto-remove pinned entries", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const added = await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: "keep pinned" }], reason: "remember" }),
+      "backend",
+    );
+    const id = added.entries[0]!.id;
+    await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "update", id, pinned: true }], reason: "apply" }),
+      "backend",
+    );
+    expect((await recallMemory(project, scope)).archive).toEqual([]);
+
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: Array.from({ length: 40 }, (_, i) => ({
+          op: "add" as const,
+          text: `fact-${i}-${"x".repeat(40)}`,
+        })),
+        reason: "remember",
+      }),
+      "backend",
+    );
+    const live = await readEntries(project, scope);
+    expect(live.some((entry) => entry.id === id && entry.text === "keep pinned")).toBe(true);
+    expect((await recallMemory(project, scope)).archive.some((entry) => entry.id === id)).toBe(
+      false,
+    );
+  });
+
+  it("aborts without changing memory when the archive cannot be written", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    const added = await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: "must survive" }], reason: "remember" }),
+      "backend",
+    );
+    const id = added.entries[0]!.id;
+    const archiveDir = join(project, ".oh-my-team", "agents", "backend", "archive");
+    await mkdir(archiveDir, { recursive: true });
+    await mkdir(join(archiveDir, `${new Date().toISOString().slice(0, 10)}.jsonl`));
+
+    await expect(
+      mutateMemory(
+        project,
+        scope,
+        () => ({ ops: [{ op: "remove", id }], reason: "forget" }),
+        "backend",
+      ),
+    ).rejects.toThrow();
+    expect((await readEntries(project, scope)).map((entry) => entry.text)).toEqual([
+      "must survive",
+    ]);
+    await expect(readFile(memoryPaths(project).pending, "utf8")).rejects.toThrow();
+  });
+
   it("refuses memory containing git conflict markers", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

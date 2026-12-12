@@ -111,6 +111,14 @@ export interface MemoryBatch {
   before: MemoryEntry[];
   after: MemoryEntry[];
   removed: MemoryEntry[];
+  /** All entries that left the live memory in this write, deduped by id. */
+  retired?: MemoryEntry[];
+  retiredCount?: number;
+}
+
+export interface MemoryArchiveEntry extends MemoryEntry {
+  archivedAt?: string;
+  reason?: string;
 }
 
 function batchDir(root: string, scope: MemoryScope): string {
@@ -314,6 +322,52 @@ function archiveDir(root: string, scope: MemoryScope): string {
 
 function journalScope(scope: MemoryScope): string {
   return scopeKey(scope);
+}
+
+function retiredEntries(
+  before: MemoryEntry[],
+  after: MemoryEntry[],
+  overflow: MemoryEntry[],
+): MemoryEntry[] {
+  const next = new Map(after.map((entry) => [entry.id, entry]));
+  const seen = new Set<string>();
+  const retired: MemoryEntry[] = [];
+  const add = (entry: MemoryEntry) => {
+    if (seen.has(entry.id)) return;
+    seen.add(entry.id);
+    retired.push(entry);
+  };
+  for (const entry of before) {
+    const current = next.get(entry.id);
+    if (!current || current.text !== entry.text) add(entry);
+  }
+  for (const entry of overflow) add(entry);
+  return retired;
+}
+
+async function appendArchive(
+  root: string,
+  scope: MemoryScope,
+  retired: MemoryEntry[],
+  reason: string,
+): Promise<void> {
+  if (retired.length === 0) return;
+  const dir = archiveDir(root, scope);
+  checkRoot(root, dir);
+  await assertNoSymlinkPath(root, dir);
+  await ensurePrivateDir(dir);
+  const path = join(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`);
+  checkRoot(root, path);
+  await assertNoSymlinkPath(root, path);
+  const archivedAt = nowIso();
+  await appendFile(
+    path,
+    `${retired
+      .map((entry) => JSON.stringify({ ...entry, archivedAt, reason }))
+      .join("\n")}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  await chmod(path, 0o600).catch(() => undefined);
 }
 
 function pendingHash(text: string): string {
@@ -623,7 +677,7 @@ async function writeMemoryUnlocked(
     removed?: MemoryEntry[];
     reason?: string;
   },
-): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage> }> {
+): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage>; retired: MemoryEntry[] }> {
   const key = scopeKey(scope);
   const before = options.before ?? (await readEntries(projectRoot, scope));
   const next = {
@@ -638,7 +692,31 @@ async function writeMemoryUnlocked(
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
   }
+  const removed = options.removed ?? [];
+  const retired = retiredEntries(before, next.entries, removed);
+  const reason = options.reason ?? "overflow";
+  let batchID: string | undefined;
+  let batchPath: string | undefined;
+  if (removed.length > 0 || (options.op === "tidy" && retired.length > 0)) {
+    batchID = randomUUID();
+    const batch: MemoryBatch = {
+      batch: batchID,
+      scope: key,
+      time: nowIso(),
+      before,
+      after: next.entries,
+      removed,
+      retired,
+      retiredCount: retired.length,
+    };
+    const dir = batchDir(projectRoot, scope);
+    checkRoot(projectRoot, dir);
+    await ensurePrivateDir(dir);
+    batchPath = join(dir, `${batchID}.json`);
+    await writeJson(projectRoot, batchPath, batch);
+  }
   const afterText = renderMemory(scope, next.entries, { escape: false });
+  const pendingPath = memoryPaths(projectRoot).pending;
   const pending = {
     id: `${Date.now()}-${key}`,
     path: resolve(path),
@@ -649,38 +727,17 @@ async function writeMemoryUnlocked(
     afterHash: pendingHash(afterText),
     size: Buffer.byteLength(afterText),
   };
-  await writeJson(projectRoot, memoryPaths(projectRoot).pending, pending);
-  await atomicWrite(projectRoot, path, pending.after);
-  const removed = options.removed ?? [];
-  let batchID: string | undefined;
-  if (removed.length > 0) {
-    batchID = randomUUID();
-    const batch: MemoryBatch = {
-      batch: batchID,
-      scope: key,
-      time: nowIso(),
-      before,
-      after: next.entries,
-      removed,
-    };
-    const dir = batchDir(projectRoot, scope);
-    checkRoot(projectRoot, dir);
-    await ensurePrivateDir(dir);
-    await writeJson(projectRoot, join(dir, `${batchID}.json`), batch);
-    const dirArchive = archiveDir(projectRoot, scope);
-    checkRoot(projectRoot, dirArchive);
-    await ensurePrivateDir(dirArchive);
-    const archivePath = join(dirArchive, `${new Date().toISOString().slice(0, 10)}.jsonl`);
-    checkRoot(projectRoot, archivePath);
-    await assertNoSymlinkPath(projectRoot, archivePath);
-    await appendFile(
-      archivePath,
-      `${removed
-        .map((entry) => JSON.stringify({ ...entry, archivedAt: nowIso(), reason: options.reason ?? "overflow" }))
-        .join("\n")}\n`,
-      "utf8",
-    );
+  await writeJson(projectRoot, pendingPath, pending);
+  try {
+    // Archive before touching the live memory: a failed archive must leave the
+    // old file intact instead of dropping entries that were never recorded.
+    await appendArchive(projectRoot, scope, retired, reason);
+  } catch (error) {
+    await rm(pendingPath, { force: true });
+    if (batchPath) await rm(batchPath, { force: true });
+    throw error;
   }
+  await atomicWrite(projectRoot, path, pending.after);
   await appendJournal(projectRoot, {
     id: pending.id,
     time: nowIso(),
@@ -691,12 +748,15 @@ async function writeMemoryUnlocked(
     beforeCount: before.length,
     afterCount: next.entries.length,
     removed: removed.map((entry) => entry.id),
+    retired: retired.map((entry) => entry.id),
+    retiredCount: retired.length,
   });
   await bumpRevision(projectRoot, scope);
-  await rm(memoryPaths(projectRoot).pending, { force: true });
+  await rm(pendingPath, { force: true });
   return {
     revision: next.revision,
     usage: memoryUsage(next.entries, memoryLimit(scope)),
+    retired,
   };
 }
 
@@ -711,7 +771,7 @@ export async function writeMemory(
     removed?: MemoryEntry[];
     reason?: string;
   },
-): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage> }> {
+): Promise<{ revision: number; usage: ReturnType<typeof memoryUsage>; retired: MemoryEntry[] }> {
   const projectRoot = resolve(root);
   return lock(writeLocks, `${projectRoot}:${scopeKey(scope)}`, () =>
     writeMemoryUnlocked(projectRoot, scope, entries, options),
@@ -724,7 +784,13 @@ export async function mutateMemory(
   mutate: (entries: MemoryEntry[]) => { ops?: MemoryOp[]; reason?: string },
   by: string,
   options: { projectLockHeld?: boolean } = {},
-): Promise<{ entries: MemoryEntry[]; revision: number; usage: ReturnType<typeof memoryUsage>; removed: MemoryEntry[] }> {
+): Promise<{
+  entries: MemoryEntry[];
+  revision: number;
+  usage: ReturnType<typeof memoryUsage>;
+  removed: MemoryEntry[];
+  retired: MemoryEntry[];
+}> {
   const projectRoot = resolve(root);
   const key = scopeKey(scope);
   const result = await lock(writeLocks, `${projectRoot}:${key}`, async () => {
@@ -754,6 +820,7 @@ export async function mutateMemory(
       revision: written.revision,
       usage: written.usage,
       removed: overflow.removed,
+      retired: written.retired,
     };
   });
   if (result.removed.length > 0) {
@@ -767,10 +834,10 @@ export async function mutateMemory(
 export async function recallMemory(
   root: string,
   scope: MemoryScope,
-): Promise<{ entries: MemoryEntry[]; archive: MemoryEntry[]; revision: number }> {
+): Promise<{ entries: MemoryEntry[]; archive: MemoryArchiveEntry[]; revision: number }> {
   const entries = await readEntries(root, scope);
   const dir = archiveDir(root, scope);
-  const archive: MemoryEntry[] = [];
+  const archive: MemoryArchiveEntry[] = [];
   try {
     for (const file of await listFiles(dir)) {
       if (!file.endsWith(".jsonl")) continue;
@@ -778,7 +845,7 @@ export async function recallMemory(
       for (const line of text.split("\n")) {
         if (!line.trim()) continue;
         try {
-          const row = JSON.parse(line) as MemoryEntry;
+          const row = JSON.parse(line) as MemoryArchiveEntry;
           if (row.id && row.text) archive.push(row);
         } catch {
           // ignore a torn archive line
