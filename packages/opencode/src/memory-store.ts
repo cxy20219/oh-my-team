@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { containsSecretText } from "./secret-patterns.js";
 import {
   defaultBasePrompt,
   defaultRolePrompt,
@@ -800,6 +801,15 @@ export async function mutateMemory(
   const result = await lock(writeLocks, `${projectRoot}:${key}`, async () => {
     const before = await readEntries(projectRoot, scope);
     const action = mutate(before);
+    const secretOp = (action.ops ?? []).find(
+      (op) =>
+        (op.op === "add" || op.op === "update") &&
+        typeof op.text === "string" &&
+        containsSecretText(op.text),
+    );
+    if (secretOp) {
+      throw new Error("memory text looks like a secret; refusing to store it");
+    }
     const applied = applyMemoryOps(before, action.ops ?? [], { source: by });
     assertTopicLimits(applied.entries);
     const limit = memoryLimit(scope);

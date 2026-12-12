@@ -173,6 +173,59 @@ describe("project identity", () => {
     expect((await ensureProjectInfo(project)).roles.docs?.agent).toBe("custom-docs");
   });
 
+  it("rejects built-in agents for team roles", async () => {
+    const project = await root();
+    await expect(
+      ensureRoleAgent(agentCtx(), project, {
+        role: "backend",
+        title: "后端开发",
+        agent: "build",
+      }),
+    ).rejects.toThrow("reserved");
+  });
+
+  it("keeps reserved deny rules after team_spawn permission extras", async () => {
+    const project = await root();
+    let captured: { permissions?: unknown } | undefined;
+    const ctx = {
+      location: { directory: project },
+      agent: {
+        get: async () => {
+          throw new Error("agent not found");
+        },
+        transform: async (callback: (editor: unknown) => void) => {
+          callback({
+            update: (_id: string, update: (agent: { permissions?: unknown }) => void) => {
+              const agent: { permissions?: unknown } = {};
+              update(agent);
+              captured = agent;
+            },
+          });
+        },
+      },
+    } as unknown as Ctx;
+
+    await ensureRoleAgent(ctx, project, {
+      role: "backend",
+      title: "后端开发",
+      permissions: [
+        { action: "browser", resource: "*", effect: "allow" },
+        { action: "subagent", resource: "*", effect: "allow" },
+      ],
+    });
+
+    const permissions = captured?.permissions as Array<{
+      action: string;
+      resource: string;
+      effect: string;
+    }>;
+    expect(permissions.slice(-3)).toEqual([
+      { action: "browser", resource: "*", effect: "deny" },
+      { action: "skill", resource: "browser", effect: "deny" },
+      { action: "subagent", resource: "*", effect: "deny" },
+    ]);
+  });
+
   it("keeps every role when 12 upserts run concurrently (P2-3)", async () => {
     const project = await root();
     await ensureProjectInfo(project, "main");

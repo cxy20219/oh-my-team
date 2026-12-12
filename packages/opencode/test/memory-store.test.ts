@@ -80,6 +80,26 @@ describe("memory store", () => {
     expect(journal).toContain('"by":"backend"');
   });
 
+  it("refuses secret-like memory text", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+
+    await expect(
+      mutateMemory(
+        project,
+        scope,
+        () => ({
+          ops: [{ op: "add", text: "password: hunter2" }],
+          reason: "remember",
+        }),
+        "backend",
+      ),
+    ).rejects.toThrow(/secret/i);
+
+    expect(await readEntries(project, scope)).toHaveLength(0);
+  });
+
   it("archives oldest unpinned entries on overflow and queues maintenance", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

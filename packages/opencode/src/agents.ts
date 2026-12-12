@@ -36,6 +36,15 @@ const BASE_AGENT_PERMISSIONS: RolePermission[] = [
   { action: "shell", resource: "git push *", effect: "ask" },
 ];
 
+/** Reserved rules stay last so a team_spawn `permissions` extra cannot override them. */
+const RESERVED_DENY_PERMISSIONS: RolePermission[] = [
+  { action: "browser", resource: "*", effect: "deny" },
+  { action: "skill", resource: "browser", effect: "deny" },
+  { action: "subagent", resource: "*", effect: "deny" },
+];
+
+const RESERVED_AGENT_IDS = new Set(["build", "plan", "general", "explore"]);
+
 export function chiefAgentPermissions(): RolePermission[] {
   return [...BASE_AGENT_PERMISSIONS];
 }
@@ -114,7 +123,7 @@ export function managedAgentDescription(description: string): string {
 }
 
 function rolePermissions(extra: RolePermission[] = []): RolePermission[] {
-  return [...BASE_AGENT_PERMISSIONS, ...extra];
+  return [...BASE_AGENT_PERMISSIONS, ...extra, ...RESERVED_DENY_PERMISSIONS];
 }
 
 async function getAgent(ctx: Ctx, agentID: string): Promise<AgentData | undefined> {
@@ -138,6 +147,11 @@ export async function ensureRoleAgent(
   );
   const project = await ensureProjectInfo(projectRoot);
   const explicitAgent = input.agent?.trim();
+  if (explicitAgent && RESERVED_AGENT_IDS.has(explicitAgent.toLowerCase())) {
+    throw new Error(
+      `agent ${explicitAgent} is reserved; use a project-owned team agent instead`,
+    );
+  }
   const agentID = explicitAgent || projectRoleAgent(project, projectRoot, input.role);
   const file = rolePromptFile(projectRoot, input.role);
   const permissions = rolePermissions(input.permissions);
