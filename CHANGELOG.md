@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Secret deletion is user-only: remove `vault_remove`, and reject obvious shell
   delete commands against the secret API.
 - Add `secret_list` so agents check existing secret names before prompting.
+- Release workflow creates a GitHub Release; npm publishing is optional until an
+  npm token is configured.
+- CI retries flaky tests once.
 
 ## 0.1.0
 
