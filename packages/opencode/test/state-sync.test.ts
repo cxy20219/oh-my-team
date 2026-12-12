@@ -330,6 +330,7 @@ describe("state sync", () => {
       .find((key) => STATE_DELTA_RE.test(key))!;
     expect(STATE_KEY < chiefDeltaKey).toBe(true);
     expect(STATE_KEY < backendDeltaKey).toBe(true);
+    expect(chiefDeltaKey > "oh-my-team.zz.recall").toBe(true);
     expect(h.get("ses_chief", chiefDeltaKey)).toContain("| backend | backend | ses_backend |");
     expect(h.get("ses_chief", chiefDeltaKey)).not.toContain("| frontend | frontend |");
     expect(h.get("ses_backend", backendDeltaKey)).toContain("| backend | running | two |");
@@ -355,7 +356,7 @@ describe("state sync", () => {
       .filter((key) => STATE_DELTA_RE.test(key))
       .sort();
     expect(backendDeltas).toHaveLength(2);
-    expect(backendDeltas[1]).toBe("oh-my-team.state.0000000002.delta");
+    expect(backendDeltas[1]).toBe("oh-my-team.zzz.state.0000000002.delta");
 
     // team_publish calls saveAndPublish(false) repeatedly; an identical delta
     // must not be appended twice.

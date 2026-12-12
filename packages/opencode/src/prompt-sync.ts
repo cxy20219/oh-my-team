@@ -135,7 +135,11 @@ export async function syncRuntimePrompts(root: string): Promise<PromptSyncResult
   }
 
   const next: Manifest = { version: 1, defaults };
-  await writeAtomic(root, manifestPath, `${JSON.stringify(next, null, 2)}\n`);
+  const manifestText = `${JSON.stringify(next, null, 2)}\n`;
+  // Setup and compaction both sync; skip the atomic write when nothing moved.
+  if ((await readText(manifestPath)) !== manifestText) {
+    await writeAtomic(root, manifestPath, manifestText);
+  }
   return { updated, preserved, unchanged };
 }
 

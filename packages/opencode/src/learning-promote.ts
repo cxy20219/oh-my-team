@@ -210,22 +210,43 @@ async function promoteSkillCandidateLocked(
   }
   await ensureAgentWorkspace(root, role);
   const body = skillBody(candidate);
-  const proposed = candidate.proposedSkillID?.trim() || slugify(candidate.title ?? "");
+  const index = await readSkills(root, role);
+  const updating = candidate.op === "update";
+  const targetID = candidate.targetID?.trim() ?? "";
+  const existing = updating
+    ? index.skills.find((skill) => skill.id === targetID)
+    : undefined;
+  if (updating) {
+    if (!SKILL_ID_PATTERN.test(targetID)) {
+      throw new Error(`invalid update target: ${targetID || "(empty)"}`);
+    }
+    if (!existing) {
+      throw new Error(`skill ${targetID} is not active`);
+    }
+  }
+  const proposed = updating
+    ? targetID
+    : candidate.proposedSkillID?.trim() || slugify(candidate.title ?? "");
   if (!SKILL_ID_PATTERN.test(proposed)) {
     throw new Error(`invalid skill id: ${proposed || "(empty)"}`);
   }
-  const index = await readSkills(root, role);
-  if (index.skills.length >= SKILLS_MAX_ENTRIES) {
-    throw new Error(`skills.json already has ${index.skills.length} entries`);
+  if (!updating) {
+    if (index.skills.length >= SKILLS_MAX_ENTRIES) {
+      throw new Error(`skills.json already has ${index.skills.length} entries`);
+    }
+    if (index.skills.some((skill) => skill.id === proposed)) {
+      throw new Error(`skill ${proposed} is already active`);
+    }
+    if (index.skills.length + 1 > SKILL_ACTIVE_MAX.agent) {
+      throw new Error(`active skill limit reached (${SKILL_ACTIVE_MAX.agent})`);
+    }
   }
-  if (index.skills.some((skill) => skill.id === proposed)) {
-    throw new Error(`skill ${proposed} is already active`);
-  }
-  if (index.skills.length + 1 > SKILL_ACTIVE_MAX.agent) {
-    throw new Error(`active skill limit reached (${SKILL_ACTIVE_MAX.agent})`);
-  }
-  const title = candidate.title?.trim() || proposed;
-  const description = candidate.description?.trim() || "";
+  const title = candidate.title?.trim() || existing?.title || proposed;
+  const description = candidate.description?.trim() || existing?.description || "";
+  const previousChars = existing
+    ? Array.from(existing.title ?? "").length +
+      Array.from(existing.description ?? "").length
+    : 0;
   const chars =
     index.skills.reduce(
       (total, skill) =>
@@ -233,7 +254,8 @@ async function promoteSkillCandidateLocked(
         Array.from(skill.title ?? "").length +
         Array.from(skill.description ?? "").length,
       0,
-    ) +
+    ) -
+    previousChars +
     Array.from(title).length +
     Array.from(description).length +
     Array.from(body).length;
@@ -258,15 +280,15 @@ async function promoteSkillCandidateLocked(
     await assertNoSymlinkPath(root, path);
     resources.push({ file, path, before: await readText(path) });
   }
-  const nextSkills: SkillIndexEntry[] = [
-    ...index.skills,
-    {
-      id: proposed,
-      title,
-      ...(description ? { description } : {}),
-      path: `skills/${proposed}/SKILL.md`,
-    },
-  ];
+  const nextEntry: SkillIndexEntry = {
+    id: proposed,
+    title,
+    ...(description ? { description } : {}),
+    path: `skills/${proposed}/SKILL.md`,
+  };
+  const nextSkills: SkillIndexEntry[] = updating
+    ? index.skills.map((skill) => (skill.id === proposed ? nextEntry : skill))
+    : [...index.skills, nextEntry];
   const afterSkills = `${JSON.stringify({ skills: nextSkills }, null, 2)}\n`;
   if (Buffer.byteLength(afterSkills) > SKILLS_FILE_MAX_BYTES) {
     throw new Error(`skills.json would exceed ${SKILLS_FILE_MAX_BYTES} bytes`);

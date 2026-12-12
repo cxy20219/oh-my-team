@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.10
+
+- Learning: promoting an `update` skill candidate now replaces the active
+  skill body and index entry instead of failing with "already active"; the
+  change is audited and undoable.
+- Prompt cache: state deltas use a key after the recall entry, so appending a
+  delta no longer shifts recall out of the cached prefix; cleanup still removes
+  the older delta prefix.
+- Prompt sync skips rewriting an unchanged manifest.
+
 ## 0.1.9
 
 - Prompt context: normal turns append state and skills deltas instead of

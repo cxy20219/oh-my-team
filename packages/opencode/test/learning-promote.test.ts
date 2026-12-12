@@ -176,6 +176,44 @@ describe("learning promote/reject (P1)", () => {
     expect(usage.some((event) => event.event === "helpful")).toBe(true);
   });
 
+  it("updates an active skill through an update candidate", async () => {
+    const { project } = await setup();
+    const first = candidate("cand-666666666666", "update-target");
+    await writeCandidate(project, "backend", first);
+    await promoteSkillCandidate(project, "backend", first.id);
+    const skillPath = join(
+      roleDir(project, "backend"),
+      "skills",
+      "update-target",
+      "SKILL.md",
+    );
+    const before = await readFile(skillPath, "utf8");
+
+    const update = candidate("cand-777777777777", "", {
+      op: "update",
+      targetID: "update-target",
+      proposedSkillID: undefined,
+      title: "Updated title",
+      description: "Updated description",
+      body: "Updated workflow.",
+    });
+    await writeCandidate(project, "backend", update);
+    const result = await promoteSkillCandidate(project, "backend", update.id);
+    expect(result.skillID).toBe("update-target");
+    const skills = await listSkills(project, "backend");
+    expect(skills.filter((skill) => skill.id === "update-target")).toHaveLength(1);
+    expect(skills.find((skill) => skill.id === "update-target")?.title).toBe(
+      "Updated title",
+    );
+    expect(await readFile(skillPath, "utf8")).toContain("Updated workflow.");
+    expect((await readCandidate(project, "backend", update.id))?.status).toBe(
+      "promoted",
+    );
+
+    await undoBatch(project, "backend", result.audit, await learningDeviceID(project));
+    expect(await readFile(skillPath, "utf8")).toBe(before);
+  });
+
   it("records helpful automatically when the Chief marks a role done", async () => {
     const { project, tools } = await setup();
     const draft = candidate("cand-cccccccccccc", "auto-helpful");
@@ -321,6 +359,23 @@ describe("learning promote/reject (P1)", () => {
     ]);
     expect((await readCandidate(project, "backend", first.id))?.status).toBe("promoted");
     expect((await readCandidate(project, "backend", second.id))?.status).toBe("promoted");
+  });
+
+  it("rejects an update candidate when the target skill is not active", async () => {
+    const { project } = await setup();
+    const update = candidate("cand-888888888888", "", {
+      op: "update",
+      targetID: "missing-skill",
+      proposedSkillID: undefined,
+      title: "Missing target",
+      description: "Missing target description",
+      body: "Updated workflow.",
+    });
+    await writeCandidate(project, "backend", update);
+    await expect(
+      promoteSkillCandidate(project, "backend", update.id),
+    ).rejects.toThrow(/not active/);
+    expect((await readCandidate(project, "backend", update.id))?.status).toBe("draft");
   });
 
   it("rejects a candidate whose content was modified after its hash", async () => {

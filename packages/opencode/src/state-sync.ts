@@ -16,11 +16,16 @@ export type Ctx = Parameters<PluginDefinition["setup"]>[0];
 
 export const STATE_KEY = "oh-my-team.state";
 
-/** Append-only state deltas sort after STATE_KEY and include a reload-safe seq. */
-export const STATE_DELTA_RE = /^oh-my-team\.state\.(\d{10})\.delta$/;
+/**
+ * Append-only state deltas sort after STATE_KEY and after the fixed recall
+ * entry, so appending one does not shift recall out of the cached prefix. The
+ * regex also matches the earlier prefix for cleanup.
+ */
+export const STATE_DELTA_RE = /^oh-my-team\.(?:zzz\.state|state)\.(\d{10})\.delta$/;
+export const STATE_DELTA_PREFIX = "oh-my-team.zzz.state";
 
 function stateDeltaKey(sequence: number): string {
-  return `${STATE_KEY}.${String(sequence).padStart(10, "0")}.delta`;
+  return `${STATE_DELTA_PREFIX}.${String(sequence).padStart(10, "0")}.delta`;
 }
 
 function maxStateDeltaSequence(entries: StateInstructionEntry[]): number {
