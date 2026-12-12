@@ -120,6 +120,7 @@ function harness(projectRoot: string, options: Record<string, unknown> = {}) {
         if (promptError) throw promptError;
         prompts.push(input);
       },
+      get: async () => ({ outcome: "succeeded", time: { idle: 1 } }),
       instructions: { entry: { put: async () => undefined } },
     },
   } as unknown as Ctx;
@@ -220,6 +221,171 @@ describe("batch D: wake Chief when workers finish", () => {
       await waitFor(() => run.prompts.length === 2);
       expect(run.prompts[1]?.text).toContain("backend");
       expect(run.prompts[1]?.text).toContain("review");
+    } finally {
+      await stop();
+    }
+  });
+
+  it("reopens review workers on step/text/tool activity and wakes again on the next idle", async () => {
+    const project = await root();
+    const types = [
+      ["backend", "ses_backend", "session.step.started"],
+      ["frontend", "ses_frontend", "session.text.started"],
+      ["test", "ses_test", "session.tool.input.started"],
+      ["review", "ses_review", "session.tool.called"],
+    ] as const;
+    await stateWith(
+      project,
+      types.map(([role, sessionID]) =>
+        session(role, sessionID, {
+          status: "review",
+          notifiedStatus: "review",
+          notifiedAt: new Date(Date.now() - 10_000).toISOString(),
+        }),
+      ),
+      "ses_chief",
+    );
+    const run = harness(project);
+    const stop = startWatcher(project, run, 10);
+    try {
+      for (const [, sessionID, type] of types) {
+        run.bus.push({ type, data: { sessionID } });
+      }
+      await waitFor(async () => {
+        const saved = await readTeamState(project);
+        return saved.sessions.every((entry) => entry.status === "running");
+      });
+      const saved = await readTeamState(project);
+      for (const entry of saved.sessions) {
+        expect(entry.status).toBe("running");
+        expect(entry.notifiedAt).toBeUndefined();
+        expect(entry.notifiedStatus).toBeUndefined();
+        expect(entry.lastActivityAt).toBeTruthy();
+      }
+      await sleep(40);
+      expect(run.prompts).toHaveLength(0);
+
+      // The next idle is a real completion, not a repeat of the first wake.
+      run.bus.push({ type: "session.idle", data: { sessionID: "ses_backend" } });
+      await waitFor(() => run.prompts.length === 1);
+      expect(run.prompts[0]?.text).toContain("backend");
+      expect(run.prompts[0]?.text).toContain("review");
+
+      // The same completion's succeeded+idle pair must not wake again.
+      run.bus.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses_backend" },
+      });
+      run.bus.push({ type: "session.idle", data: { sessionID: "ses_backend" } });
+      await sleep(80);
+      expect(run.prompts).toHaveLength(1);
+    } finally {
+      await stop();
+    }
+  });
+
+  it("wakes for a review worker whose activity is newer than the last notification", async () => {
+    const project = await root();
+    const notifiedAt = new Date(Date.now() - 10_000).toISOString();
+    const lastActivityAt = new Date(Date.now() - 5_000).toISOString();
+    await stateWith(
+      project,
+      [
+        session("backend", "ses_backend", {
+          status: "review",
+          notifiedStatus: "review",
+          notifiedAt,
+          lastActivityAt,
+        }),
+        session("frontend", "ses_frontend", {
+          status: "review",
+          notifiedStatus: "review",
+          notifiedAt,
+          lastActivityAt,
+        }),
+      ],
+      "ses_chief",
+    );
+    const run = harness(project);
+    const stop = startWatcher(project, run, 300);
+    try {
+      run.bus.push({ type: "session.execution.succeeded", data: { sessionID: "ses_backend" } });
+      run.bus.push({ type: "session.idle", data: { sessionID: "ses_frontend" } });
+      await waitFor(() => run.prompts.length === 1);
+      expect(run.prompts[0]?.text).toContain("backend");
+      expect(run.prompts[0]?.text).toContain("frontend");
+    } finally {
+      await stop();
+    }
+  });
+
+  it("lets the completion fallback run for a review worker with newer activity", async () => {
+    const previous = process.env.OH_MY_TEAM_COMPLETION_DELAY_MS;
+    process.env.OH_MY_TEAM_COMPLETION_DELAY_MS = "0";
+    try {
+      const project = await root();
+      await stateWith(
+        project,
+        [
+          session("backend", "ses_backend", {
+            status: "review",
+            notifiedStatus: "review",
+            notifiedAt: new Date(Date.now() - 10_000).toISOString(),
+            lastActivityAt: new Date(Date.now() - 5_000).toISOString(),
+          }),
+        ],
+        "ses_chief",
+      );
+      const run = harness(project);
+      const stop = startWatcher(project, run, 10);
+      try {
+        run.bus.push({ type: "session.text.ended", data: { sessionID: "ses_backend" } });
+        await waitFor(() => run.prompts.length === 1);
+        expect(run.prompts[0]?.text).toContain("backend");
+
+        // A second fallback check for the same completion stays deduped.
+        run.bus.push({ type: "session.text.ended", data: { sessionID: "ses_backend" } });
+        await sleep(80);
+        expect(run.prompts).toHaveLength(1);
+      } finally {
+        await stop();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.OH_MY_TEAM_COMPLETION_DELAY_MS;
+      else process.env.OH_MY_TEAM_COMPLETION_DELAY_MS = previous;
+    }
+  });
+
+  it("does not reopen chief sessions or workers without promptedAt", async () => {
+    const project = await root();
+    const worker = session("backend", "ses_backend", {
+      status: "review",
+      notifiedStatus: "review",
+      notifiedAt: new Date(Date.now() - 10_000).toISOString(),
+    });
+    delete worker.promptedAt;
+    await stateWith(
+      project,
+      [
+        session("chief", "ses_chief", {
+          status: "review",
+          notifiedStatus: "review",
+          notifiedAt: new Date(Date.now() - 10_000).toISOString(),
+        }),
+        worker,
+      ],
+      "ses_chief",
+    );
+    const run = harness(project);
+    const stop = startWatcher(project, run, 10);
+    try {
+      run.bus.push({ type: "session.step.started", data: { sessionID: "ses_chief" } });
+      run.bus.push({ type: "session.step.started", data: { sessionID: "ses_backend" } });
+      await sleep(80);
+      const saved = await readTeamState(project);
+      expect(saved.sessions.find((entry) => entry.role === "chief")?.status).toBe("review");
+      expect(saved.sessions.find((entry) => entry.role === "backend")?.status).toBe("review");
+      expect(run.prompts).toHaveLength(0);
     } finally {
       await stop();
     }
