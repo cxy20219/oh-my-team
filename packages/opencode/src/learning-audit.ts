@@ -392,10 +392,14 @@ export async function commitReview(
   const reviewAt = input.reviewAt ?? nowIso();
   const cursor = commitCursor(before, input.deviceID, input.batch, reviewAt);
   const today = dateKey(new Date(reviewAt), before.timezone);
+  // A manual review updates the cursor but must not consume the once-per-day
+  // daily review slot; otherwise an early manual review blocks the day's
+  // automatic review and its own-memory ops are never applied.
+  const advancesDaily = input.trigger !== "manual";
   const expectedAfter: LearningSchedule = {
     ...before,
     cursor: { ...before.cursor, [input.deviceID]: cursor },
-    lastReviewDate: today,
+    lastReviewDate: advancesDaily ? today : before.lastReviewDate,
     lastReviewAt: reviewAt,
     lastReviewBy: input.deviceID,
     lastCheckedAt: reviewAt,
@@ -491,7 +495,7 @@ export async function commitReview(
     const schedule = await mergeSchedule(root, role, {
       deviceID: input.deviceID,
       cursor,
-      lastReviewDate: today,
+      lastReviewDate: advancesDaily ? today : before.lastReviewDate,
       lastReviewAt: reviewAt,
       lastReviewBy: input.deviceID,
       lastCheckedAt: reviewAt,

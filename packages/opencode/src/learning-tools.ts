@@ -709,7 +709,7 @@ async function runReview(
         agent: role.role,
         scope: scope === "team" ? "team" : `agent:${role.role}`,
         deviceID,
-        trigger: "manual",
+        trigger: internal ? "daily" : "manual",
         candidates,
         rejected: validated.rejected,
         stats,

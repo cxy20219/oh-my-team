@@ -1,6 +1,6 @@
 {
   "name": "@oh-my-team/core",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Platform-neutral team planning, state, and project-local worktree primitives for oh-my-team.",
   "license": "Apache-2.0",
   "type": "module",

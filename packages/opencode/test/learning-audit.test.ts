@@ -130,6 +130,8 @@ describe("learning audit", () => {
     );
     const schedule = await readSchedule(project, "backend");
     expect(schedule.lastReviewAt).toBe("2026-12-11T10:00:00.000Z");
+    // A manual review must not consume the once-per-day daily review slot.
+    expect(schedule.lastReviewDate).toBeNull();
     expect(schedule.cursor["dev-test"]?.sessions.ses_a?.lastMessageID).toBe("msg_1");
 
     await expect(
@@ -149,6 +151,42 @@ describe("learning audit", () => {
     await expect(
       undoBatch(project, "backend", committed.audit.batch, "dev-test"),
     ).rejects.toThrow("changed since review");
+  });
+
+  it("advances lastReviewDate only for a daily review", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    const manual = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+    expect((await readSchedule(project, "backend")).lastReviewDate).toBeNull();
+    expect((await readAudit(project, "backend", manual.audit.batch))?.trigger).toBe(
+      "manual",
+    );
+
+    const daily = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "daily",
+      candidates: [],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T11:00:00.000Z",
+    });
+    expect((await readSchedule(project, "backend")).lastReviewDate).toBe("2026-12-11");
+    expect((await readAudit(project, "backend", daily.audit.batch))?.trigger).toBe(
+      "daily",
+    );
   });
 
   it("refuses to undo when a candidate was edited after review", async () => {

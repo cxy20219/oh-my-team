@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.13
+
+- Learning: a manual review no longer consumes the once-per-day daily review
+  slot; audits record the manual or daily trigger accurately, so an early
+  manual review cannot block the day's automatic own-memory review.
+- Chief prompt: write own memory for lasting user preferences and management
+  decisions, and team memory for cross-role facts.
+
 ## 0.1.12
 
 - Do not log a `memory pending rejected` warning when there is no pending
