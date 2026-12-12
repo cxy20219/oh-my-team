@@ -49,11 +49,11 @@ Chief available in that project. Uninitialized projects do not get a Chief.
 
 ## Upgrading
 
-Runtime prompts live in `.oh-my-team/agents/` and are not overwritten by plugin
-updates. After upgrading a checkout, run `pnpm prompts:sync`. For an npm
-install, delete `.oh-my-team/agents/base.md`, `team-rules.md`, and
-`chief/prompt.md` so the next setup recreates the current defaults; custom role
-prompts are preserved.
+Runtime prompts live in `.oh-my-team/agents/` and are synced by `.prompt-sync.json`.
+On setup and after compaction the plugin updates a file only when it still
+matches the recorded default hash; customized files are preserved and only
+reported. After changing the bundled defaults, run `pnpm prompts:sync` and
+`pnpm prompts:check`; do not delete customized prompt files to force an update.
 
 ## What it registers
 

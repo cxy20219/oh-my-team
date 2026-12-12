@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -83,6 +83,18 @@ describe("missing worktree recovery", () => {
 
     expect(await recoverMissingWorktrees(ctx, root)).toEqual({ moved: [], failed: [] });
     expect((await readTeamState(root)).sessions[0]?.directory).toBe(existing);
+  });
+
+  it("rejects a symlinked worktrees root", async () => {
+    const root = await project();
+    const outside = await project();
+    await mkdir(join(root, ".oh-my-team"), { recursive: true });
+    await symlink(outside, join(root, ".oh-my-team", "worktrees"));
+    await writeTeamState(
+      root,
+      stateWith(root, "backend", join(root, ".oh-my-team", "worktrees", "backend")),
+    );
+    await expect(recoverMissingWorktrees({} as Ctx, root)).rejects.toThrow(/symbolic link/);
   });
 
   it("keeps the placeholder when the session cannot be moved", async () => {

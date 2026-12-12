@@ -51,6 +51,11 @@ describe("secret policy", () => {
     expect(
       isSecretDeleteCommand("curl https://example.test/api/experimental/secret -XDELETE"),
     ).toBe(true);
+    expect(
+      isSecretDeleteCommand(
+        "curl --request=DELETE https://example.test/api/experimental/secret",
+      ),
+    ).toBe(true);
     expect(isSecretDeleteCommand("opencode api GET /api/experimental/secret")).toBe(false);
     expect(isSecretDeleteCommand("echo DELETE /api/experimental/secret")).toBe(false);
   });

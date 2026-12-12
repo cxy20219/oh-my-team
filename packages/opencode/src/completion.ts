@@ -17,6 +17,7 @@ export interface CompletionMessage {
 export function lastAssistantFinal(messages: CompletionMessage[]): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (message?.type === "user") return false;
     if (message?.type !== "assistant") continue;
     if (message.finish !== "stop") return false;
     const tools = (message.content ?? []).filter((part) => part.type === "tool");

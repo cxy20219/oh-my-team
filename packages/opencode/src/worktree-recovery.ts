@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { nowIso, readTeamState } from "@oh-my-team/core";
+import { assertProjectLocal, nowIso, readTeamState } from "@oh-my-team/core";
 import type { Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
+import { assertNoSymlinkPath } from "./skill-files.js";
 import { updateTeamState } from "./state-queue.js";
 
 export interface WorktreeRecoveryResult {
@@ -22,16 +23,26 @@ export async function recoverMissingWorktrees(
 ): Promise<WorktreeRecoveryResult> {
   const projectRoot = resolve(root);
   const worktrees = resolve(projectRoot, ".oh-my-team", "worktrees");
+  assertProjectLocal(projectRoot, worktrees);
+  await assertNoSymlinkPath(projectRoot, worktrees);
   const state = await readTeamState(projectRoot).catch(() => undefined);
   if (!state) return { moved: [], failed: [] };
 
   const moved: string[] = [];
+  const movedIDs: Array<{ role: string; sessionID: string }> = [];
   const failed: string[] = [];
   for (const session of state.sessions) {
     if (!session.sessionID) continue;
-    const directory = resolve(session.directory);
+    const directory = resolve(projectRoot, session.directory);
     if (directory === projectRoot) continue;
     if (!directory.startsWith(`${worktrees}${sep}`)) continue;
+    try {
+      assertProjectLocal(projectRoot, directory);
+      await assertNoSymlinkPath(projectRoot, directory);
+    } catch (error) {
+      failed.push(`${session.role}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (existsSync(directory)) continue;
 
     // Keep reload safe even if the move cannot be completed.
@@ -56,17 +67,18 @@ export async function recoverMissingWorktrees(
         // best effort
       }
       moved.push(session.role);
+      movedIDs.push({ role: session.role, sessionID: session.sessionID });
     } catch (error) {
       failed.push(`${session.role}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  if (moved.length > 0) {
+  if (movedIDs.length > 0) {
     await updateTeamState(projectRoot, (latest) => {
       let changed = false;
-      for (const role of moved) {
-        const session = latest.sessions.find((item) => item.role === role);
-        if (!session || resolve(session.directory) === projectRoot) continue;
+      for (const { sessionID } of movedIDs) {
+        const session = latest.sessions.find((item) => item.sessionID === sessionID);
+        if (!session || resolve(projectRoot, session.directory) === projectRoot) continue;
         session.directory = projectRoot;
         session.updatedAt = nowIso();
         changed = true;

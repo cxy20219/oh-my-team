@@ -127,6 +127,16 @@ export function logQueueDepth(): number {
   return queues.size;
 }
 
+/** Wait for pending log writes; used by tests before removing a project. */
+export async function flushLogs(root?: string): Promise<void> {
+  if (root) {
+    const pending = queues.get(logFile(root));
+    if (pending) await pending;
+    return;
+  }
+  await Promise.all([...queues.values()]);
+}
+
 /** Fire-and-forget logging for hot paths. */
 export function log(
   root: string,

@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTeamState } from "@oh-my-team/core";
-import {
-  POLICY_VERSION,
-  policyTexts,
-  publishPolicyInstructions,
-} from "../src/policy-instruction.js";
+import { POLICY_VERSION, publishPolicyInstructions } from "../src/policy-instruction.js";
 import type { Ctx } from "../src/state-sync.js";
 
 function state() {
@@ -28,6 +24,7 @@ function state() {
 function fakeCtx() {
   const store = new Map<string, Map<string, string>>();
   const puts: Array<{ sessionID: string; key: string; value: string }> = [];
+  const removes: Array<{ sessionID: string; key: string }> = [];
   const ctx = {
     session: {
       instructions: {
@@ -40,11 +37,15 @@ function fakeCtx() {
             entries.set(input.key, input.value);
             store.set(input.sessionID, entries);
           },
+          remove: async (input: { sessionID: string; key: string }) => {
+            removes.push(input);
+            store.get(input.sessionID)?.delete(input.key);
+          },
         },
       },
     },
   } as unknown as Ctx;
-  return { ctx, puts };
+  return { ctx, puts, removes };
 }
 
 describe("policy instructions", () => {
@@ -60,6 +61,18 @@ describe("policy instructions", () => {
     const second = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", state());
     expect(second).toEqual({ chief: false, workers: 0 });
     expect(puts).toHaveLength(2);
+  });
+
+  it("keeps the wake and sleep rules in the policy text", async () => {
+    const { ctx, puts } = fakeCtx();
+    await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", state());
+    const chief = puts.find((put) => put.key === "oh-my-team.policy.chief")?.value ?? "";
+    const worker = puts.find((put) => put.key === "oh-my-team.policy.worker")?.value ?? "";
+    expect(chief).toContain("wake");
+    expect(chief).toContain("sleep >10s");
+    expect(chief).toContain("后台运行");
+    expect(worker).toContain("后台运行");
+    expect(worker).not.toContain("team_wait");
   });
 
   it("uses the chief policy for any chief-role session", async () => {
@@ -85,22 +98,20 @@ describe("policy instructions", () => {
     expect(puts[0]?.key).toBe("oh-my-team.policy.chief");
   });
 
-  it("skips a worker whose agent prompt already has the policy", async () => {
+  it("removes an old delta when the agent prompt already has the policy", async () => {
     const value = state();
     value.managerSessionID = undefined;
-    const { ctx, puts } = fakeCtx();
+    const { ctx, puts, removes } = fakeCtx();
+    await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", value);
+    expect(puts).toHaveLength(1);
+
     (ctx as unknown as { agent: { get: () => Promise<{ data: { system: string } }> } }).agent = {
       get: async () => ({ data: { system: "## 长任务与验证" } }),
     };
     const result = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", value);
     expect(result).toEqual({ chief: false, workers: 0 });
-    expect(puts).toHaveLength(0);
+    expect(puts).toHaveLength(1);
+    expect(removes).toHaveLength(1);
   });
 
-  it("keeps the policy text small and explicit", () => {
-    const text = policyTexts();
-    expect(text.chief).toContain("sleep");
-    expect(text.chief).toContain("wake");
-    expect(text.worker).toContain("后台运行");
-  });
 });

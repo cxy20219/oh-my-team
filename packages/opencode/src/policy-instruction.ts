@@ -98,10 +98,16 @@ export async function publishPolicyInstructions(
     const isChief = target.role === "chief";
     const agentID = isChief ? (target.agent ?? resolved?.agentID) : target.agent;
     if (isChief) {
-      if (await agentHasSection(ctx, agentID, "## 等待与委派")) continue;
+      if (await agentHasSection(ctx, agentID, "## 等待与委派")) {
+        await removePolicyInstruction(ctx, target.sessionID, "chief");
+        continue;
+      }
       if (await putIfChanged(ctx, target.sessionID, CHIEF_KEY, CHIEF_TEXT)) chief = true;
     } else {
-      if (await agentHasSection(ctx, agentID, "## 长任务与验证")) continue;
+      if (await agentHasSection(ctx, agentID, "## 长任务与验证")) {
+        await removePolicyInstruction(ctx, target.sessionID, "worker");
+        continue;
+      }
       if (await putIfChanged(ctx, target.sessionID, WORKER_KEY, WORKER_TEXT)) workers += 1;
     }
   }
@@ -122,8 +128,4 @@ export async function removePolicyInstruction(
   } catch {
     return false;
   }
-}
-
-export function policyTexts(): { chief: string; worker: string } {
-  return { chief: CHIEF_TEXT, worker: WORKER_TEXT };
 }

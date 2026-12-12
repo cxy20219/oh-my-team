@@ -12,8 +12,8 @@ export const SECRET_SCOPE = "global";
 
 const SECRET_DELETE_PATTERNS: RegExp[] = [
   /\bopencode\s+api\s+delete\b[\s\S]*\/api\/experimental\/secret/i,
-  /\bcurl\b[\s\S]*\/api\/experimental\/secret[\s\S]*(-X\s*DELETE|--request\s+DELETE)/i,
-  /\bcurl\b[\s\S]*(-X\s*DELETE|--request\s+DELETE)[\s\S]*\/api\/experimental\/secret/i,
+  /\bcurl\b[\s\S]*\/api\/experimental\/secret[\s\S]*(-X\s*DELETE|--request[= ]DELETE)/i,
+  /\bcurl\b[\s\S]*(-X\s*DELETE|--request[= ]DELETE)[\s\S]*\/api\/experimental\/secret/i,
   /\bexperimental\/secret\b[\s\S]*\bDELETE\b/i,
 ];
 

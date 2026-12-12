@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -58,23 +58,22 @@ describe("runtime prompt sync", () => {
     expect(await readFile(basePath, "utf8")).toBe(custom);
   });
 
-  it("migrates a legacy marker even when a manifest exists", async () => {
-    const root = await project();
-    await syncRuntimePrompts(root);
-    const basePath = join(root, ".oh-my-team", "agents", "base.md");
-    await writeFile(basePath, "old: 单次 shell 输出目标 ≤200 行或 8K chars\n", "utf8");
-    const result = await syncRuntimePrompts(root);
-    expect(result.updated).toContain("base");
-    expect(await readFile(basePath, "utf8")).toBe(defaultBasePrompt());
-  });
-
-  it("migrates a known legacy vault prompt without a manifest", async () => {
+  it("preserves an unknown prompt even if it mentions legacy keywords", async () => {
     const root = await project();
     const agents = join(root, ".oh-my-team", "agents");
     await mkdir(agents, { recursive: true });
-    await writeFile(join(agents, "base.md"), "old: use vault_shell\n", "utf8");
+    const custom = "my custom base\nuse vault_shell\n";
+    await writeFile(join(agents, "base.md"), custom, "utf8");
     const result = await syncRuntimePrompts(root);
-    expect(result.updated).toContain("base");
-    expect(await readFile(join(agents, "base.md"), "utf8")).toBe(defaultBasePrompt());
+    expect(result.preserved).toContain("base");
+    expect(await readFile(join(agents, "base.md"), "utf8")).toBe(custom);
+  });
+
+  it("rejects a symlinked agents directory", async () => {
+    const root = await project();
+    const outside = await project();
+    await mkdir(join(root, ".oh-my-team"), { recursive: true });
+    await symlink(outside, join(root, ".oh-my-team", "agents"));
+    await expect(syncRuntimePrompts(root)).rejects.toThrow(/symbolic link/);
   });
 });

@@ -35,6 +35,12 @@ describe("completion fallback", () => {
       ]),
     ).toBe(false);
     expect(lastAssistantFinal([{ type: "user" }])).toBe(false);
+    expect(
+      lastAssistantFinal([
+        { type: "assistant", finish: "stop", content: [{ type: "text" }] },
+        { type: "user" },
+      ]),
+    ).toBe(false);
   });
 
   it("uses a bounded debounce", () => {

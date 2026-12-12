@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyShellPolicy,
-  blockingSleepSeconds,
-  registerShellPolicy,
-} from "../src/shell-policy.js";
+import { applyShellPolicy, blockingSleepSeconds } from "../src/shell-policy.js";
 
 describe("shell policy", () => {
   it("detects foreground sleeps over 10 seconds", () => {
     expect(blockingSleepSeconds("sleep 120; echo waited")).toBe(120);
     expect(blockingSleepSeconds("sleep 2m && echo done")).toBe(120);
     expect(blockingSleepSeconds("sleep 5")).toBeUndefined();
-    expect(blockingSleepSeconds("echo sleep 120")).toBeUndefined();
+    expect(blockingSleepSeconds("sudo sleep 60")).toBe(60);
+    expect(blockingSleepSeconds("bash -lc 'sleep 60'")).toBe(60);
+    expect(blockingSleepSeconds("python -c 'time.sleep(60)'")).toBe(60);
     expect(blockingSleepSeconds("sleep 120 &")).toBeUndefined();
     expect(blockingSleepSeconds("nohup sleep 120 >/dev/null 2>&1 &")).toBeUndefined();
   });
@@ -24,21 +22,4 @@ describe("shell policy", () => {
     expect(() => applyShellPolicy("shell", { command: "echo ok" })).not.toThrow();
   });
 
-  it("registers an execute.before hook", async () => {
-    let callback: ((input: { tool: string; input: unknown }) => void) | undefined;
-    const ctx = {
-      tool: {
-        hook: async (name: string, fn: (input: { tool: string; input: unknown }) => void) => {
-          expect(name).toBe("execute.before");
-          callback = fn;
-          return { dispose: async () => undefined };
-        },
-      },
-    };
-    await registerShellPolicy(ctx as never);
-    expect(callback).toBeDefined();
-    expect(() =>
-      callback!({ tool: "shell", input: { command: "sleep 90; echo waited" } }),
-    ).toThrow(/blocking sleep/);
-  });
 });

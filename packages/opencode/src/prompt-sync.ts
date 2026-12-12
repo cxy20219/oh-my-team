@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { DEFAULT_ROLE_TEMPLATES } from "@oh-my-team/core";
+import { assertProjectLocal, DEFAULT_ROLE_TEMPLATES } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import {
   defaultBasePrompt,
   defaultRolePrompt,
   defaultTeamRules,
 } from "./prompts.js";
+import { assertNoSymlinkPath } from "./skill-files.js";
 
 export interface PromptSyncResult {
   updated: string[];
@@ -31,27 +31,7 @@ async function readText(path: string): Promise<string | undefined> {
   }
 }
 
-function legacyDefault(key: string, text: string): boolean {
-  if (key === "base") {
-    return (
-      text.includes("vault_shell") ||
-      text.includes("vault_request") ||
-      text.includes("team_wait") ||
-      text.includes("单次 shell 输出目标 ≤200 行或 8K chars") ||
-      text.includes("大范围搜索先用 `rg -l`")
-    );
-  }
-  if (key === "chief") {
-    return (
-      text.includes("vault_request") ||
-      text.includes("vault_unlock") ||
-      text.includes("vault_shell") ||
-      text.includes("team_wait") ||
-      (!text.includes("## 等待与委派") && text.includes("## 隐私与密钥"))
-    );
-  }
-  return false;
-}
+
 
 interface Manifest {
   version: 1;
@@ -72,16 +52,34 @@ async function readManifest(path: string): Promise<Manifest | undefined> {
   }
 }
 
+async function writeAtomic(root: string, path: string, content: string): Promise<void> {
+  assertProjectLocal(root, path);
+  await assertNoSymlinkPath(root, path);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => undefined);
+  }
+}
+
 /**
  * Sync managed runtime prompts with the plugin defaults.
  *
  * A file is updated only when it still matches the default recorded in the
- * manifest (or is a known legacy vault prompt). Customized files are preserved.
+ * manifest. Customized or unknown files are preserved; no substring heuristic
+ * is allowed to overwrite them.
  */
 export async function syncRuntimePrompts(root: string): Promise<PromptSyncResult> {
   const agentsDir = join(root, ".oh-my-team", "agents");
+  assertProjectLocal(root, agentsDir);
+  await assertNoSymlinkPath(root, agentsDir);
   await mkdir(agentsDir, { recursive: true, mode: 0o700 });
   const manifestPath = join(agentsDir, MANIFEST);
+  assertProjectLocal(root, manifestPath);
+  await assertNoSymlinkPath(root, manifestPath);
   const manifest = await readManifest(manifestPath);
   const defaults: Record<string, string> = {};
   const updated: string[] = [];
@@ -110,14 +108,15 @@ export async function syncRuntimePrompts(root: string): Promise<PromptSyncResult
   }
 
   for (const target of targets) {
+    assertProjectLocal(root, target.path);
+    await assertNoSymlinkPath(root, target.path);
     const current = await readText(target.path);
     const defaultHash = hash(target.content);
     const currentHash = current === undefined ? undefined : hash(current);
     defaults[target.key] = defaultHash;
 
     if (current === undefined) {
-      await mkdir(dirname(target.path), { recursive: true, mode: 0o700 });
-      await writeFile(target.path, target.content, { encoding: "utf8", mode: 0o600 });
+      await writeAtomic(root, target.path, target.content);
       updated.push(target.key);
       continue;
     }
@@ -127,10 +126,8 @@ export async function syncRuntimePrompts(root: string): Promise<PromptSyncResult
     }
 
     const lastDefault = manifest?.defaults[target.key];
-    const unmodified = lastDefault !== undefined && currentHash === lastDefault;
-    const legacy = legacyDefault(target.key, current);
-    if (unmodified || legacy) {
-      await writeFile(target.path, target.content, { encoding: "utf8", mode: 0o600 });
+    if (lastDefault !== undefined && currentHash === lastDefault) {
+      await writeAtomic(root, target.path, target.content);
       updated.push(target.key);
       continue;
     }
@@ -138,17 +135,10 @@ export async function syncRuntimePrompts(root: string): Promise<PromptSyncResult
   }
 
   const next: Manifest = { version: 1, defaults };
-  await writeFile(manifestPath, `${JSON.stringify(next, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  await writeAtomic(root, manifestPath, `${JSON.stringify(next, null, 2)}\n`);
   return { updated, preserved, unchanged };
 }
 
 export function promptManifestPath(root: string): string {
   return join(root, ".oh-my-team", "agents", MANIFEST);
-}
-
-export function promptManifestExists(root: string): boolean {
-  return existsSync(promptManifestPath(root));
 }

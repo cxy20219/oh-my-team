@@ -1,6 +1,5 @@
-import type { Ctx } from "./state-sync.js";
-
-const SLEEP_PATTERN = /(?:^|[;&|]\s*)sleep\s+(\d+(?:\.\d+)?)\s*([smhd]?)(?=\s|$|[;&|])/gi;
+const SLEEP_PATTERN = /\bsleep\s+(\d+(?:\.\d+)?)\s*([smhd]?)(?=\s|$|[;&|'"])/gi;
+const PY_SLEEP_PATTERN = /\btime\.sleep\(\s*(\d+(?:\.\d+)?)\s*\)/gi;
 
 function seconds(value: number, unit: string): number {
   switch (unit.toLowerCase()) {
@@ -18,16 +17,18 @@ function seconds(value: number, unit: string): number {
 /** Return the longest foreground sleep over 10 seconds, if any. */
 export function blockingSleepSeconds(command: string): number | undefined {
   let longest: number | undefined;
-  for (const match of command.matchAll(SLEEP_PATTERN)) {
-    const value = Number(match[1]);
-    if (!Number.isFinite(value)) continue;
-    const total = seconds(value, match[2] ?? "s");
-    if (total <= 10) continue;
-    const rest = command.slice((match.index ?? 0) + match[0].length);
-    const segment = rest.split(/[;|]/)[0] ?? "";
-    // A single & backgrounds the sleep; && does not.
-    if (/(^|[^&])&([^&]|$)/.test(segment)) continue;
-    longest = Math.max(longest ?? 0, total);
+  for (const pattern of [SLEEP_PATTERN, PY_SLEEP_PATTERN]) {
+    for (const match of command.matchAll(pattern)) {
+      const value = Number(match[1]);
+      if (!Number.isFinite(value)) continue;
+      const total = seconds(value, match[2] ?? "s");
+      if (total <= 10) continue;
+      const rest = command.slice((match.index ?? 0) + match[0].length);
+      const segment = rest.split(/[;|]/)[0] ?? "";
+      // A single & backgrounds the sleep; && does not.
+      if (/(^|[^&])&([^&]|$)/.test(segment)) continue;
+      longest = Math.max(longest ?? 0, total);
+    }
   }
   return longest;
 }
@@ -43,17 +44,4 @@ export function applyShellPolicy(tool: string, input: unknown): void {
       `blocking sleep of ${blocked}s is not allowed; end the turn and let wake resume you, or background it with &`,
     );
   }
-}
-
-export async function registerShellPolicy(ctx: Ctx): Promise<void> {
-  const tool = ctx.tool as unknown as {
-    hook?: (
-      name: "execute.before",
-      callback: (input: { tool: string; input: unknown }) => void,
-    ) => Promise<unknown>;
-  };
-  if (typeof tool.hook !== "function") return;
-  await tool.hook("execute.before", ({ tool: name, input }) => {
-    applyShellPolicy(name, input);
-  });
 }

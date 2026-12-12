@@ -287,10 +287,6 @@ async function installRuntime(
   await run("prompt sync", async () => {
     await syncRuntimePrompts(root);
   });
-  await run("policy instruction", async () => {
-    const state = await readTeamState(root).catch(() => undefined);
-    if (state) await publishPolicyInstructions(ctx, root, state);
-  });
   await run("worktree recovery", async () => {
     await recoverMissingWorktrees(ctx, root);
   });
@@ -309,6 +305,10 @@ async function installRuntime(
   await run("role agent registration", () =>
     reconcileRoleAgents(ctx, root, options.logEnabled),
   );
+  await run("policy instruction", async () => {
+    const state = await readTeamState(root).catch(() => undefined);
+    if (state) await publishPolicyInstructions(ctx, root, state);
+  });
   if (options.strict && errors.length > 0) {
     throw new Error(`oh-my-team runtime setup incomplete: ${errors.join("; ")}`);
   }
@@ -677,6 +677,15 @@ export async function watchEvents(
       "session.deleted",
       "permission.asked",
       "form.created",
+      "session.compaction.ended",
+      "session.tool.input.started",
+      "session.tool.called",
+      "session.tool.success",
+      "session.tool.failed",
+      "session.step.started",
+      "session.step.ended",
+      "session.text.started",
+      "session.text.ended",
     ],
     signal: controller.signal,
   });
