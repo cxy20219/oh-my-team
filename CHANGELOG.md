@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Update active sessions with a small append-only policy instruction for
+  wait/delegate/sleep rules; no new session is required. Unchanged versions
+  skip the write to preserve the prompt-cache prefix.
+
 ## 0.1.2
 
 - Show the running tool and its age in `team_status` / `team_collect`; warn in

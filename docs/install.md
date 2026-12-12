@@ -5,7 +5,7 @@
 Check out the release tag and run the local installer:
 
 ```sh
-git clone --branch v0.1.2 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v0.1.3 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build
