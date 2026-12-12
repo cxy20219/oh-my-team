@@ -544,6 +544,11 @@ async function checkCompletion(
   if (liveTool(sessionID)) return;
   const info = await ctx.session.get({ sessionID }).catch(() => undefined);
   if (!info) return;
+  // A stale outcome from the previous run must not complete a session that is
+  // busy again; the host's busy/idle pair is the only reliable current signal.
+  const idle = info.time?.idle;
+  const busy = info.time?.busy;
+  if (busy !== undefined && (idle === undefined || idle < busy)) return;
   if (info.outcome === "succeeded") {
     return handleEvent(ctx, root, { type: "session.execution.succeeded", data: { sessionID } }, wake);
   }

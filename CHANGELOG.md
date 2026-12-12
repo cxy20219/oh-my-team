@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11
+
+- Completion fallback ignores a stale previous-run outcome while the host
+  reports the session busy, so a continued worker is not marked review early.
+- Skill promotion avoids a duplicate top-level heading when the candidate body
+  already starts with one.
+
 ## 0.1.10
 
 - Learning: promoting an `update` skill candidate now replaces the active

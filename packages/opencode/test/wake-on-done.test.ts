@@ -97,7 +97,14 @@ function session(
   };
 }
 
-function harness(projectRoot: string, options: Record<string, unknown> = {}) {
+function harness(
+  projectRoot: string,
+  options: Record<string, unknown> = {},
+  info: { outcome?: string; time?: { idle?: number; busy?: number } } = {
+    outcome: "succeeded",
+    time: { idle: 1 },
+  },
+) {
   const prompts: Array<{
     sessionID: string;
     text: string;
@@ -120,7 +127,7 @@ function harness(projectRoot: string, options: Record<string, unknown> = {}) {
         if (promptError) throw promptError;
         prompts.push(input);
       },
-      get: async () => ({ outcome: "succeeded", time: { idle: 1 } }),
+      get: async () => info,
       instructions: { entry: { put: async () => undefined } },
     },
   } as unknown as Ctx;
@@ -347,6 +354,32 @@ describe("batch D: wake Chief when workers finish", () => {
         run.bus.push({ type: "session.text.ended", data: { sessionID: "ses_backend" } });
         await sleep(80);
         expect(run.prompts).toHaveLength(1);
+      } finally {
+        await stop();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.OH_MY_TEAM_COMPLETION_DELAY_MS;
+      else process.env.OH_MY_TEAM_COMPLETION_DELAY_MS = previous;
+    }
+  });
+
+  it("does not complete a busy worker with a stale outcome", async () => {
+    const previous = process.env.OH_MY_TEAM_COMPLETION_DELAY_MS;
+    process.env.OH_MY_TEAM_COMPLETION_DELAY_MS = "0";
+    try {
+      const project = await root();
+      await stateWith(project, [session("backend", "ses_backend")], "ses_chief");
+      const run = harness(project, {}, {
+        outcome: "succeeded",
+        time: { busy: 2, idle: 1 },
+      });
+      const stop = startWatcher(project, run, 10);
+      try {
+        run.bus.push({ type: "session.text.ended", data: { sessionID: "ses_backend" } });
+        await sleep(80);
+        expect(run.prompts).toHaveLength(0);
+        const saved = await readTeamState(project);
+        expect(saved.sessions[0]?.status).toBe("running");
       } finally {
         await stop();
       }
