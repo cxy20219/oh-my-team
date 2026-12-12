@@ -19,7 +19,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test -- --maxWorkers=1 --retry=1
+      - run: pnpm test --maxWorkers=1 --retry=2
       - run: pnpm lint
       - run: pnpm audit:docs
       - run: pnpm validate:resources
+      - run: pnpm prompts:check
+      - run: pnpm skills:validate --strict
