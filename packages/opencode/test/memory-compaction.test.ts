@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ensureAgentWorkspace,
   ensureProjectWorkspace,
   mutateMemory,
   readSnapshot,
@@ -90,6 +91,7 @@ async function seed(project: string, role: TeamRole): Promise<void> {
 function addSimpleEntries(harness: Harness, role: TeamRole, teamChars: number, agentChars: number): void {
   harness.values.set(STATE_KEY, "# Team State\n\n| role | status |\n|---|---|\n| worker | running |");
   harness.values.set(`oh-my-team.memory.0000000002.skills.${role.role}.snapshot`, "<skills />");
+  harness.values.set(`oh-my-team.memory.0000000005.skills.${role.role}.delta`, "<skills delta />");
   harness.values.set("oh-my-team.memory.0000000003.team.delta", "t".repeat(teamChars));
   harness.values.set("oh-my-team.memory.0000000004.agent.test.delta", "a".repeat(agentChars));
   const legacy = legacyMemoryCompactionKeys(role.role);
@@ -102,18 +104,24 @@ describe("memory instruction compaction", () => {
     const keys = memoryCompactionKeys("backend");
     expect(keys.team).toBe("oh-my-team.memory.0000000000.team.snapshot");
     expect(keys.agent).toBe("oh-my-team.memory.0000000000.agent.backend.snapshot");
+    expect(keys.skills).toBe("oh-my-team.memory.0000000000.skills.backend.snapshot");
     expect(keys.team < "oh-my-team.memory.0000000003.team.delta").toBe(true);
     expect(keys.agent < "oh-my-team.memory.0000000004.agent.test.delta").toBe(true);
+    expect(keys.skills < "oh-my-team.memory.0000000005.skills.backend.delta").toBe(true);
     expect(legacyMemoryCompactionKeys("backend").team > keys.team).toBe(true);
   });
 
-  it("compacts team and agent deltas to two snapshots and keeps state/skills", async () => {
+  it("compacts team, agent and skills deltas to snapshots and keeps state/recall", async () => {
     const project = await root();
     const role: TeamRole = { role: "backend", scope: { kind: "agent", role: "backend" } };
     await seed(project, role);
     const h = ctxWith();
     await injectMemory(h.ctx, project, "ses_worker", role);
     addSimpleEntries(h, role, MEMORY_COMPACTION_MAX_CHARS + 100, 500);
+    h.values.set(
+      "oh-my-team.memory.0000000006.skills.zzz.delta",
+      "<other role skills delta />",
+    );
     h.values.set(
       "oh-my-team.zz.recall",
       '<oh-my-team-recall trust="data">fixed key</oh-my-team-recall>',
@@ -125,22 +133,84 @@ describe("memory instruction compaction", () => {
     expect(result.mode).toBe("remove");
     expect(result.beforeChars).toBeGreaterThan(MEMORY_COMPACTION_MAX_CHARS);
     expect(h.values.has(STATE_KEY)).toBe(true);
-    expect(h.values.has(`oh-my-team.memory.0000000002.skills.${role.role}.snapshot`)).toBe(true);
+    expect(h.values.has(`oh-my-team.memory.0000000002.skills.${role.role}.snapshot`)).toBe(false);
+    expect(h.values.has(`oh-my-team.memory.0000000005.skills.${role.role}.delta`)).toBe(false);
     expect(h.values.get("oh-my-team.zz.recall")).toContain("fixed key");
-    expect(h.values.has(memoryCompactionKeys(role.role).team)).toBe(true);
-    expect(h.values.has(memoryCompactionKeys(role.role).agent)).toBe(true);
-    expect(h.values.get(memoryCompactionKeys(role.role).team)).toContain("team durable fact");
-    expect(h.values.get(memoryCompactionKeys(role.role).agent)).toContain("agent durable fact");
+    const keys = memoryCompactionKeys(role.role);
+    expect(h.values.has(keys.team)).toBe(true);
+    expect(h.values.has(keys.agent)).toBe(true);
+    expect(h.values.has(keys.skills)).toBe(true);
+    expect(h.values.get(keys.team)).toContain("team durable fact");
+    expect(h.values.get(keys.agent)).toContain("agent durable fact");
+    expect(h.values.get(keys.skills)).toContain('mode="snapshot"');
     const legacy = legacyMemoryCompactionKeys(role.role);
     expect(h.values.has(legacy.team)).toBe(false);
     expect(h.values.has(legacy.agent)).toBe(false);
     expect(h.removes).toContain(legacy.team);
     expect(h.removes).toContain(legacy.agent);
+    expect(h.removes).toContain(`oh-my-team.memory.0000000005.skills.${role.role}.delta`);
     expect(h.removes).not.toContain(STATE_KEY);
-    expect(h.removes.some((key) => key.includes(".skills."))).toBe(false);
+    expect(h.removes).not.toContain(keys.skills);
     const snapshot = await readSnapshot(project, "ses_worker");
     expect(snapshot?.compaction?.mode).toBe("remove");
-    expect(snapshot?.compaction?.afterEntries).toBe(2);
+    expect(snapshot?.compaction?.afterEntries).toBe(3);
+    expect((snapshot as { skills?: unknown[] } | undefined)?.skills).toEqual([]);
+  });
+
+  it("force rebuilds snapshots below the threshold, including skills", async () => {
+    const project = await root();
+    const role: TeamRole = { role: "backend", scope: { kind: "agent", role: "backend" } };
+    await seed(project, role);
+    await ensureAgentWorkspace(project, "backend");
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      `${JSON.stringify({
+        version: 1,
+        skills: [{ id: "alpha", title: "Alpha", path: "skills/alpha/SKILL.md" }],
+      })}\n`,
+      "utf8",
+    );
+    const h = ctxWith();
+    await injectMemory(h.ctx, project, "ses_worker", role);
+    h.values.set(`oh-my-team.memory.0000000005.skills.${role.role}.delta`, "<skills delta />");
+    h.puts.length = 0;
+    h.removes.length = 0;
+
+    const result = await maybeCompactMemory(h.ctx, project, "ses_worker", role, {
+      force: true,
+    });
+    expect(result.compacted).toBe(true);
+    expect(result.mode).toBe("remove");
+    const keys = memoryCompactionKeys(role.role);
+    expect(h.values.has(keys.team)).toBe(true);
+    expect(h.values.has(keys.agent)).toBe(true);
+    expect(h.values.has(keys.skills)).toBe(true);
+    expect(h.values.get(keys.skills)).toContain("alpha: Alpha");
+    expect(h.removes).toContain(`oh-my-team.memory.0000000005.skills.${role.role}.delta`);
+    const snapshot = await readSnapshot(project, "ses_worker");
+    expect((snapshot as { skills?: Array<{ id: string }> }).skills?.[0]?.id).toBe("alpha");
+  });
+
+  it("force still respects the busy guard and missing remove capability", async () => {
+    const project = await root();
+    const role: TeamRole = { role: "backend", scope: { kind: "agent", role: "backend" } };
+    await seed(project, role);
+    const busy = ctxWith({ idle: false });
+    await injectMemory(busy.ctx, project, "ses_worker", role);
+    expect(
+      (await maybeCompactMemory(busy.ctx, project, "ses_worker", role, { force: true }))
+        .reason,
+    ).toBe("session-busy");
+
+    const noRemove = ctxWith({ remove: "missing" });
+    await injectMemory(noRemove.ctx, project, "ses_worker", role);
+    expect(
+      (
+        await maybeCompactMemory(noRemove.ctx, project, "ses_worker", role, {
+          force: true,
+        })
+      ).reason,
+    ).toBe("instruction-remove-unavailable");
   });
 
   it("is below threshold for a small session and does not compact twice", async () => {

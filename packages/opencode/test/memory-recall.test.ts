@@ -7,9 +7,15 @@ import {
   RECALL_INSTRUCTION_KEY,
   injectRecall,
   registerMemoryHooks,
+  removeRecallInstruction,
   resetIdleHookState,
 } from "../src/memory-hooks.js";
-import { ensureProjectWorkspace, mutateMemory } from "../src/memory-store.js";
+import {
+  ensureProjectWorkspace,
+  mutateMemory,
+  readSnapshot,
+  writeSnapshot,
+} from "../src/memory-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -121,6 +127,36 @@ describe("automatic topic recall", () => {
     });
     expect(values.has(RECALL_INSTRUCTION_KEY)).toBe(false);
     expect([...values.keys()].filter((key) => key === RECALL_INSTRUCTION_KEY)).toHaveLength(0);
+  });
+
+  it("removes the fixed recall key at compaction so the same message reinjects", async () => {
+    const project = await root();
+    await seedTopic(project);
+    const values = new Map<string, string>();
+    const ctx = recallCtx(values, []);
+    values.set(
+      RECALL_INSTRUCTION_KEY,
+      '<oh-my-team-recall trust="data">old recall</oh-my-team-recall>',
+    );
+    await writeSnapshot(project, "ses_backend", {
+      teamRevision: 0,
+      nextSeq: 0,
+      updatedAt: new Date().toISOString(),
+      recallMessageID: "msg_1",
+      recallQueryHash: "old-hash",
+    });
+
+    await removeRecallInstruction(ctx, project, "ses_backend");
+    expect(values.has(RECALL_INSTRUCTION_KEY)).toBe(false);
+    const snapshot = await readSnapshot(project, "ses_backend");
+    expect(snapshot?.recallMessageID).toBeUndefined();
+    expect(snapshot?.recallQueryHash).toBeUndefined();
+
+    await injectRecall(ctx, project, "ses_backend", chief, {
+      id: "msg_1",
+      text: "window seats for the flight",
+    });
+    expect(values.get(RECALL_INSTRUCTION_KEY)).toContain("window seats");
   });
 
   it("escapes recalled text so it cannot close the data boundary", async () => {

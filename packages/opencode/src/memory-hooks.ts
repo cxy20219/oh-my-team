@@ -23,6 +23,7 @@ import {
   recoverPending,
   writeSnapshot,
   type MemorySnapshot,
+  type SkillInfo,
 } from "./memory-store.js";
 import { runMaintenance } from "./memory-maintenance.js";
 import { containsSecretText } from "./learning-extract.js";
@@ -153,6 +154,60 @@ function safePart(value: string): string {
   return value.replace(/[^a-z0-9_-]+/gi, "-").toLowerCase();
 }
 
+interface SkillSnapshotEntry {
+  id: string;
+  title?: string;
+  description?: string;
+  path: string;
+}
+
+type SnapshotWithSkills = MemorySnapshot & {
+  /** Full skill metadata used to render added/removed deltas on later turns. */
+  skills?: SkillSnapshotEntry[];
+};
+
+function skillSnapshotEntries(skills: SkillInfo[]): SkillSnapshotEntry[] {
+  return skills.map((skill) => ({
+    id: skill.id,
+    ...(skill.title ? { title: skill.title } : {}),
+    ...(skill.description ? { description: skill.description } : {}),
+    path: skill.path,
+  }));
+}
+
+function skillSummary(skill: SkillSnapshotEntry): string {
+  const safe = (value: string): string => escapeBoundaryText(value);
+  return `${safe(skill.id)}: ${safe(skill.title ?? skill.id)}${
+    skill.description ? ` — ${safe(skill.description)}` : ""
+  } (${safe(skill.path)})`;
+}
+
+/** Append-only catalog changes: added, removed, or changed entries. */
+function renderSkillDelta(
+  before: SkillSnapshotEntry[],
+  after: SkillSnapshotEntry[],
+): string {
+  const previous = new Map(before.map((skill) => [skill.id, skill]));
+  const next = new Map(after.map((skill) => [skill.id, skill]));
+  const lines: string[] = [];
+  for (const [id, skill] of next) {
+    const old = previous.get(id);
+    if (!old) {
+      lines.push(`+ ${skillSummary(skill)}`);
+      continue;
+    }
+    if (JSON.stringify(old) !== JSON.stringify(skill)) {
+      lines.push(`- ${skillSummary(old)}`);
+      lines.push(`+ ${skillSummary(skill)}`);
+    }
+  }
+  for (const [id, skill] of previous) {
+    if (!next.has(id)) lines.push(`- ${skillSummary(skill)}`);
+  }
+  return lines.join("\n");
+}
+
+
 function memoryKey(seq: number, scope: string, mode: string): string {
   return `oh-my-team.memory.${String(seq).padStart(10, "0")}.${scope}.${mode}`;
 }
@@ -174,6 +229,7 @@ export const MEMORY_COMPACTION_RETRY_MS = 10 * 60_000;
 export function memoryCompactionKeys(role: string): {
   team: string;
   agent: string;
+  skills: string;
 } {
   // Snapshots must sort before every delta key so later deltas append after
   // them (the host renders instructions in key order). Alpha keys used to sort
@@ -181,6 +237,7 @@ export function memoryCompactionKeys(role: string): {
   return {
     team: memoryKey(0, "team", "snapshot"),
     agent: memoryKey(0, `agent.${safePart(role)}`, "snapshot"),
+    skills: memoryKey(0, `skills.${safePart(role)}`, "snapshot"),
   };
 }
 
@@ -198,7 +255,7 @@ export function legacyMemoryCompactionKeys(role: string): {
 function isTeamAgentMemoryKey(key: string): boolean {
   return (
     key.startsWith("oh-my-team.memory.") &&
-    (key.includes(".team.") || key.includes(".agent."))
+    (key.includes(".team.") || key.includes(".agent.") || key.includes(".skills."))
   );
 }
 
@@ -264,6 +321,8 @@ function maxSequence(entries: InstructionEntryInfo[]): number {
 export interface CompactMemoryOptions {
   /** Idle hook already knows the session is between turns. */
   assumeIdle?: boolean;
+  /** Host compaction: ignore entry/char thresholds and failed-remove cooldown. */
+  force?: boolean;
   now?: Date;
 }
 
@@ -281,12 +340,13 @@ export interface CompactMemoryResult {
  * Bound the per-session memory instruction history.
  *
  * The human-readable memory files stay the source of truth. When a session has
- * accumulated too many team/agent memory instruction deltas, replace them with
- * one team snapshot and one agent snapshot. This is intentionally conservative:
- * - it never removes the state key or the skills catalog;
+ * accumulated too many team/agent/skills instruction deltas, replace them with
+ * one snapshot per scope. This is intentionally conservative:
+ * - it never removes the state key, but does replace the skills catalog;
  * - it writes the replacement snapshots before removing old keys;
  * - it skips while the session is running and when the host has no list/remove;
- * - failed remove attempts are recorded and retried after a cooldown.
+ * - failed remove attempts are recorded and retried after a cooldown;
+ * - `force` (host compaction) ignores thresholds/cooldown, not busy or remove.
  */
 export async function maybeCompactMemory(
   ctx: Ctx,
@@ -347,6 +407,7 @@ export async function maybeCompactMemory(
         ? CHIEF_MEMORY_COMPACTION_MAX_CHARS
         : MEMORY_COMPACTION_MAX_CHARS;
     if (
+      !options.force &&
       memoryEntries.length <= MEMORY_COMPACTION_MAX_ENTRIES &&
       beforeChars <= limit
     ) {
@@ -360,7 +421,10 @@ export async function maybeCompactMemory(
       };
     }
 
-    const snapshot = await readSnapshot(root, sessionID);
+    const snapshot = (await readSnapshot(
+      root,
+      sessionID,
+    )) as SnapshotWithSkills | undefined;
     const lastAttempt = snapshot?.compaction?.at
       ? Date.parse(snapshot.compaction.at)
       : undefined;
@@ -368,6 +432,7 @@ export async function maybeCompactMemory(
       snapshot?.compaction?.mode === "skip" ||
       snapshot?.compaction?.mode === "overwrite";
     if (
+      !options.force &&
       failedBefore &&
       lastAttempt !== undefined &&
       now.getTime() - lastAttempt < MEMORY_COMPACTION_RETRY_MS
@@ -385,7 +450,12 @@ export async function maybeCompactMemory(
     const keys = memoryCompactionKeys(role.role);
     const oldKeys = memoryEntries
       .map((entry) => entry.key)
-      .filter((entryKey) => entryKey !== keys.team && entryKey !== keys.agent);
+      .filter(
+        (entryKey) =>
+          entryKey !== keys.team &&
+          entryKey !== keys.agent &&
+          entryKey !== keys.skills,
+      );
 
     if (!api.remove) {
       if (snapshot) {
@@ -420,6 +490,8 @@ export async function maybeCompactMemory(
 
     const team = await readEntriesWithRevision(root, { kind: "team" });
     const agent = await readEntriesWithRevision(root, role.scope);
+    const skills = await listSkills(root, role.role);
+    const skillEntries = skillSnapshotEntries(skills);
     const teamText = wrap(
       "team",
       team.revision,
@@ -432,12 +504,19 @@ export async function maybeCompactMemory(
       "snapshot",
       renderMemory(role.scope, agent.entries),
     );
+    const skillsText = wrap(
+      `skills:${role.role}`,
+      0,
+      "snapshot",
+      renderSkillCatalog(role.role, skillEntries),
+    );
 
     // Write replacements first so a failed remove can never lose current
     // memory. Old keys that fail to remove are stale but harmless duplicates.
     try {
       await api.put({ sessionID, key: keys.team, value: teamText });
       await api.put({ sessionID, key: keys.agent, value: agentText });
+      await api.put({ sessionID, key: keys.skills, value: skillsText });
     } catch (error) {
       log(root, "WARN", "memory compaction snapshot write failed", {
         sessionID,
@@ -473,8 +552,8 @@ export async function maybeCompactMemory(
       }, error);
     }
 
-    let afterEntries = memoryEntries.length - removed + 2;
-    let afterChars = entryChars(teamText) + entryChars(agentText);
+    let afterEntries = memoryEntries.length - removed + 3;
+    let afterChars = entryChars(teamText) + entryChars(agentText) + entryChars(skillsText);
     try {
       const remaining = await api.list({ sessionID });
       const memoryRemaining = remaining.filter((entry) =>
@@ -499,7 +578,7 @@ export async function maybeCompactMemory(
       nextSeq,
       updatedAt: now.toISOString(),
     };
-    await writeSnapshot(root, sessionID, {
+    const next: SnapshotWithSkills = {
       ...baseSnapshot,
       teamRevision: team.revision,
       agentRevision: agent.revision,
@@ -507,6 +586,7 @@ export async function maybeCompactMemory(
       updatedAt: now.toISOString(),
       teamEntries: team.entries,
       agentEntries: agent.entries,
+      skills: skillEntries,
       teamHash: createHash("sha1")
         .update(JSON.stringify(team.entries))
         .digest("hex"),
@@ -514,7 +594,7 @@ export async function maybeCompactMemory(
         .update(JSON.stringify(agent.entries))
         .digest("hex"),
       skillsHash: createHash("sha1")
-        .update(JSON.stringify(await listSkills(root, role.role)))
+        .update(JSON.stringify(skills))
         .digest("hex"),
       compaction: {
         version: 1,
@@ -527,7 +607,8 @@ export async function maybeCompactMemory(
         removed,
         ...(reason ? { reason } : {}),
       },
-    });
+    };
+    await writeSnapshot(root, sessionID, next);
 
     log(root, "INFO", "memory instructions compacted", {
       sessionID,
@@ -587,8 +668,11 @@ export async function injectMemory(
     const teamHash = createHash("sha1").update(JSON.stringify(team.entries)).digest("hex");
     const agentHash = createHash("sha1").update(JSON.stringify(agent.entries)).digest("hex");
     const skills = await listSkills(root, role.role);
+    const skillEntries = skillSnapshotEntries(skills);
     const skillsHash = createHash("sha1").update(JSON.stringify(skills)).digest("hex");
-    const snapshot = await readSnapshot(root, sessionID);
+    const snapshot = (await readSnapshot(root, sessionID)) as
+      | SnapshotWithSkills
+      | undefined;
     const texts: string[] = [];
     let seq = snapshot?.nextSeq ?? 0;
 
@@ -608,15 +692,7 @@ export async function injectMemory(
             `skills:${role.role}`,
             0,
             "snapshot",
-            renderSkillCatalog(
-              role.role,
-              skills.map((skill) => ({
-                id: skill.id,
-                ...(skill.title ? { title: skill.title } : {}),
-                ...(skill.description ? { description: skill.description } : {}),
-                path: skill.path,
-              })),
-            ),
+            renderSkillCatalog(role.role, skillEntries),
           ),
         );
       }
@@ -643,27 +719,30 @@ export async function injectMemory(
           texts.push(wrap(`agent:${role.role}`, agent.revision, "delta", delta));
         }
       }
-      if (skills.length > 0 && snapshot.skillsHash !== skillsHash) {
-        texts.push(
-          wrap(
-            `skills:${role.role}`,
-            0,
-            "delta",
-            renderSkillCatalog(
-              role.role,
-              skills.map((skill) => ({
-                id: skill.id,
-                ...(skill.title ? { title: skill.title } : {}),
-                ...(skill.description ? { description: skill.description } : {}),
-                path: skill.path,
-              })),
-            ),
-          ),
-        );
+      if (snapshot.skillsHash !== skillsHash) {
+        if (snapshot.skills === undefined) {
+          // Legacy snapshot without a list: fall back to the full catalog once
+          // and write the list back below.
+          if (skills.length > 0) {
+            texts.push(
+              wrap(
+                `skills:${role.role}`,
+                0,
+                "delta",
+                renderSkillCatalog(role.role, skillEntries),
+              ),
+            );
+          }
+        } else {
+          const delta = renderSkillDelta(snapshot.skills, skillEntries);
+          if (delta) {
+            texts.push(wrap(`skills:${role.role}`, 0, "delta", delta));
+          }
+        }
       }
     }
 
-    if (texts.length === 0) return;
+    if (texts.length === 0 && snapshot?.skills !== undefined) return;
     for (const text of texts) {
       const scopeName = text.includes('scope="team"')
         ? "team"
@@ -683,14 +762,15 @@ export async function injectMemory(
       }
       seq += 1;
     }
-    if (system) system.push({ type: "text", text: texts.join("\n\n") });
-    const next: MemorySnapshot = {
+    if (system && texts.length > 0) system.push({ type: "text", text: texts.join("\n\n") });
+    const next: SnapshotWithSkills = {
       teamRevision: team.revision,
       agentRevision: agent.revision,
       nextSeq: seq,
       updatedAt: new Date().toISOString(),
       teamEntries: team.entries,
       agentEntries: agent.entries,
+      skills: skillEntries,
       teamHash,
       agentHash,
       skillsHash,
@@ -811,6 +891,53 @@ export async function injectRecall(
         updatedAt: new Date().toISOString(),
       });
     }
+  });
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  injectionLocks.set(lockKey, tail);
+  try {
+    await run;
+  } finally {
+    if (injectionLocks.get(lockKey) === tail) injectionLocks.delete(lockKey);
+  }
+}
+
+/**
+ * Host compaction: drop the fixed recall entry and forget which user message it
+ * matched, so the next context hook recomputes recall for the current turn.
+ */
+export async function removeRecallInstruction(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<void> {
+  const api = instructionEntryApi(ctx);
+  if (!api) return;
+  const lockKey = `${root}:${sessionID}`;
+  const previous = injectionLocks.get(lockKey) ?? Promise.resolve();
+  const run = previous.then(async () => {
+    try {
+      if (api.remove) {
+        await api.remove({ sessionID, key: RECALL_INSTRUCTION_KEY });
+      } else {
+        await api.put({ sessionID, key: RECALL_INSTRUCTION_KEY, value: "" });
+      }
+    } catch (error) {
+      log(root, "WARN", "recall instruction removal failed", { sessionID }, error);
+    }
+    recallRuns.delete(lockKey);
+    const snapshot = (await readSnapshot(root, sessionID)) as
+      | SnapshotWithSkills
+      | undefined;
+    if (!snapshot) return;
+    const {
+      recallMessageID: _recallMessageID,
+      recallQueryHash: _recallQueryHash,
+      ...rest
+    } = snapshot;
+    await writeSnapshot(root, sessionID, rest);
   });
   const tail = run.then(
     () => undefined,

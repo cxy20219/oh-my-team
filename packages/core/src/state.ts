@@ -251,6 +251,26 @@ function mdCell(value: string, limit: number): string {
   return `${chars.slice(0, limit).join("")}…[truncated ${chars.length - limit}]`;
 }
 
+function instructionFullRow(session: TeamSession): string {
+  return `| ${mdCell(session.role, 120)} | ${mdCell(session.title, 200)} | ${mdCell(
+    session.sessionID ?? "",
+    128,
+  )} | ${session.status} | ${mdCell(session.current, MARK_LIMITS.current)} | ${mdCell(
+    session.directory,
+    1_000,
+  )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} | ${mdCell(
+    session.agent ?? "",
+    200,
+  )} |`;
+}
+
+function instructionLocalRow(session: TeamSession): string {
+  return `| ${mdCell(session.role, 120)} | ${session.status} | ${mdCell(
+    session.current,
+    MARK_LIMITS.current,
+  )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} |`;
+}
+
 export function renderSessionState(state: TeamState): string {
   const lines = [
     "# Team State",
@@ -296,12 +316,7 @@ export function renderLocalSessionState(state: TeamState, role: string): string 
     "|---|---|---|---|",
   ];
   for (const session of rows) {
-    lines.push(
-      `| ${mdCell(session.role, 120)} | ${session.status} | ${mdCell(
-        session.current,
-        MARK_LIMITS.current,
-      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} |`,
-    );
+    lines.push(instructionLocalRow(session));
   }
   lines.push("");
   return lines.join("\n");
@@ -341,18 +356,7 @@ export function renderSessionStateInstruction(state: TeamState): string {
     "|---|---|---|---|---|---|---|---|",
   ];
   for (const session of state.sessions) {
-    lines.push(
-      `| ${mdCell(session.role, 120)} | ${mdCell(session.title, 200)} | ${mdCell(
-        session.sessionID ?? "",
-        128,
-      )} | ${session.status} | ${mdCell(session.current, MARK_LIMITS.current)} | ${mdCell(
-        session.directory,
-        1_000,
-      )} | ${mdCell(session.blocker, MARK_LIMITS.blocker)} | ${mdCell(
-        session.agent ?? "",
-        200,
-      )} |`,
-    );
+    lines.push(instructionFullRow(session));
   }
   lines.push("");
   return lines.join("\n");
@@ -373,6 +377,49 @@ export function renderSessionStateForInstruction(
     return renderSessionStateInstruction(state);
   }
   return renderLocalSessionState(state, session.role);
+}
+
+/**
+ * Append-only state delta: only the rows that changed this turn. A worker sees
+ * its own row and nothing else; Chief sees the changed rows from the full
+ * table. Returns "" when the target has no changed row.
+ */
+export function renderSessionStateDeltaForInstruction(
+  state: TeamState,
+  sessionID: string | undefined,
+  changedSessionIDs: ReadonlyArray<string>,
+): string {
+  const changed = new Set(changedSessionIDs);
+  const viewer = sessionID
+    ? state.sessions.find((item) => item.sessionID === sessionID)
+    : undefined;
+
+  if (viewer && viewer.role !== "chief") {
+    if (!viewer.sessionID || !changed.has(viewer.sessionID)) return "";
+    const lines = [
+      "# Team State (delta)",
+      "",
+      "| role | status | current | blocker |",
+      "|---|---|---|---|",
+      instructionLocalRow(viewer),
+      "",
+    ];
+    return lines.join("\n");
+  }
+
+  const rows = state.sessions.filter(
+    (session) => session.sessionID && changed.has(session.sessionID),
+  );
+  if (rows.length === 0) return "";
+  const lines = [
+    "# Team State (delta)",
+    "",
+    "| role | title | sessionID | status | current | worktree | blocker | agent |",
+    "|---|---|---|---|---|---|---|---|",
+  ];
+  for (const session of rows) lines.push(instructionFullRow(session));
+  lines.push("");
+  return lines.join("\n");
 }
 
 /** One-line state tally for tool results; never echoes the full table. */

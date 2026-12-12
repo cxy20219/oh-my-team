@@ -5,6 +5,7 @@ import {
   nowIso,
   publishSessionState,
   readTeamState,
+  renderSessionStateDeltaForInstruction,
   renderSessionStateForInstruction,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
@@ -26,7 +27,7 @@ import {
   isProjectInitialized,
   type ProjectInfo,
 } from "./project-store.js";
-import { putStateInstructionIfChanged, type Ctx } from "./state-sync.js";
+import { appendStateInstruction, rebuildStateInstructionAfterCompaction, type Ctx } from "./state-sync.js";
 import { updateTeamState } from "./state-queue.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
@@ -45,7 +46,7 @@ import {
 } from "./cross-device.js";
 import { recordSkillOutcome } from "./learning-usage.js";
 import { forgetAssistantSnapshot } from "./session-latest.js";
-import { registerMemoryHooks } from "./memory-hooks.js";
+import { maybeCompactMemory, registerMemoryHooks, removeRecallInstruction, type TeamRole } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { registerLearningTools } from "./learning-tools.js";
 import { registerVaultTools } from "./vault-tools.js";
@@ -459,6 +460,55 @@ async function refreshPromptAfterCompaction(
 }
 
 /**
+ * Host compaction is the one safe point to replace append-only context:
+ * refresh the system prompt, rebuild memory/skills/state snapshots, and drop
+ * recall so the next turn recomputes it.
+ */
+async function refreshContextAfterCompaction(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<void> {
+  await refreshPromptAfterCompaction(ctx, root, sessionID);
+  const state = await readTeamState(root).catch(() => undefined);
+  if (!state) return;
+  const manager = sessionID === state.managerSessionID;
+  const session = state.sessions.find((item) => item.sessionID === sessionID);
+  if (!manager && !session) return;
+  const role: TeamRole | undefined =
+    manager || session?.role === "chief"
+      ? { role: "chief", scope: { kind: "agent", role: "chief" } }
+      : session?.role
+        ? { role: session.role, scope: { kind: "agent", role: session.role } }
+        : undefined;
+  if (!role) return;
+
+  try {
+    const result = await maybeCompactMemory(ctx, root, sessionID, role, {
+      force: true,
+    });
+    if (!result.compacted) {
+      log(root, "INFO", "compaction memory rebuild skipped", {
+        sessionID,
+        reason: result.reason,
+      });
+    }
+  } catch (error) {
+    log(root, "WARN", "compaction memory rebuild failed", { sessionID }, error);
+  }
+  try {
+    await rebuildStateInstructionAfterCompaction(ctx, root, sessionID);
+  } catch (error) {
+    log(root, "WARN", "compaction state rebuild failed", { sessionID }, error);
+  }
+  try {
+    await removeRecallInstruction(ctx, root, sessionID);
+  } catch (error) {
+    log(root, "WARN", "compaction recall cleanup failed", { sessionID }, error);
+  }
+}
+
+/**
  * Fallback for hosts that finish a worker's final message without emitting
  * session.idle/execution.succeeded. The normal event path still wins; this only
  * fills the gap after a short debounce and only while the worker is running.
@@ -514,7 +564,7 @@ async function handleEvent(
     return;
   }
   if (event.type === "session.compaction.ended") {
-    await refreshPromptAfterCompaction(ctx, root, sessionID);
+    await refreshContextAfterCompaction(ctx, root, sessionID);
     return;
   }
   if (
@@ -624,11 +674,12 @@ async function handleEvent(
   // published file; review/blocked/done still refresh the instruction.
   // A chief-role session (legacy state) keeps every status write.
   if (updated.role === "chief" || updated.status !== "running") {
-    await putStateInstructionIfChanged(
+    await appendStateInstruction(
       ctx,
       root,
       sessionID,
       renderSessionStateForInstruction(saved, sessionID),
+      renderSessionStateDeltaForInstruction(saved, sessionID, [sessionID]),
     );
   }
   if (!notify || !wake) return;
