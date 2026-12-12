@@ -126,17 +126,18 @@ function skillBody(candidate: LearningCandidate): string {
 function skillMarkdown(candidate: LearningCandidate, body: string, name: string): string {
   const title = candidate.title?.trim() || candidate.proposedSkillID || candidate.id;
   const description = candidate.description?.trim() || "";
+  const trimmed = body.trimStart();
+  const hasHeading = /^#\s+\S/.test(trimmed);
   const parts = [
     "---",
     `name: ${JSON.stringify(name)}`,
     `description: ${JSON.stringify(description)}`,
     "---",
-    "",
-    `# ${title}`,
   ];
+  if (!hasHeading) parts.push("", `# ${title}`);
   if (candidate.trigger?.length) parts.push("", `Trigger: ${candidate.trigger.join(", ")}`);
   if (candidate.keywords?.length) parts.push(`Keywords: ${candidate.keywords.join(", ")}`);
-  parts.push("", body, "");
+  parts.push("", hasHeading ? trimmed : body, "");
   return parts.join("\n");
 }
 

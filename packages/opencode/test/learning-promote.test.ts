@@ -195,7 +195,7 @@ describe("learning promote/reject (P1)", () => {
       proposedSkillID: undefined,
       title: "Updated title",
       description: "Updated description",
-      body: "Updated workflow.",
+      body: "# Updated workflow\n\nUpdated body.",
     });
     await writeCandidate(project, "backend", update);
     const result = await promoteSkillCandidate(project, "backend", update.id);
@@ -205,7 +205,9 @@ describe("learning promote/reject (P1)", () => {
     expect(skills.find((skill) => skill.id === "update-target")?.title).toBe(
       "Updated title",
     );
-    expect(await readFile(skillPath, "utf8")).toContain("Updated workflow.");
+    const updated = await readFile(skillPath, "utf8");
+    expect(updated).toContain("Updated body.");
+    expect(updated.match(/# Updated workflow/g)).toHaveLength(1);
     expect((await readCandidate(project, "backend", update.id))?.status).toBe(
       "promoted",
     );
