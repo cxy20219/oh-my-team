@@ -158,9 +158,32 @@ isolation keeps a worker from seeing (and spending tokens on) another role's
 skills, and on-demand injection keeps the prompt small. Bridging them into the
 native skill registry is a separate product decision.
 
-## Secrets vault
+## Secrets
 
-Project secrets are encrypted at rest and never returned to the model:
+### Native OpenCode Secrets (recommended)
+
+OpenCode can store write-only environment secrets and inject them into shell
+commands. Enable the experimental feature once:
+
+```json
+{ "experimental": { "env_secrets": true } }
+```
+
+Then use either the desktop app's **Settings › Secrets** (or `/secret NAME` in
+the composer), or the built-in `request_secret` tool. Both show a masked input;
+the model only receives the secret name and status, never the value. Project
+secrets are injected into shell commands for that project and scrubbed from
+tool output.
+
+Plugin-created forms are **not** rendered by the desktop app's native secret
+input. On desktop, use `request_secret` or Settings › Secrets instead of a
+custom form.
+
+### Encrypted vault (optional, offline/headless)
+
+The vault remains available for offline or headless use where OpenCode's
+secret store is not an option. Project secrets are encrypted at rest and never
+returned to the model:
 
 ```text
 .oh-my-team/secrets/vault.json   # 0600, AES-256-GCM
@@ -174,7 +197,7 @@ export OH_MY_TEAM_SECRETS_PASSPHRASE='at least 8 characters'
 export OH_MY_TEAM_SECRETS_PASSPHRASE_FILE="$HOME/.config/opencode/oh-my-team-vault-pass"
 ```
 
-Tools:
+Vault tools (optional):
 
 | Tool | Purpose |
 |---|---|

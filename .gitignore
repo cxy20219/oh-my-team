@@ -6,3 +6,5 @@ coverage/
 .opencode-team/
 .oh-my-team/
 .opencode/agents/team-*.md
+# Local experimental feature flags
+.opencode/opencode.json
