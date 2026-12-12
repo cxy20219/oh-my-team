@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -28,6 +28,49 @@ const MAX_TIMEOUT_MS = 300_000;
 const FORM_POLL_MS = 200;
 const DEFAULT_FORM_TIMEOUT_MS = 5 * 60_000;
 const PURPOSE_MAX = 300;
+
+type UiLanguage = "zh" | "en";
+let cachedLanguage: UiLanguage | undefined;
+
+/** Follow the user's UI language; allow an explicit override for headless hosts. */
+export function uiLanguage(): UiLanguage {
+  if (cachedLanguage) return cachedLanguage;
+  const override = process.env.OH_MY_TEAM_LANGUAGE?.trim().toLowerCase();
+  if (override === "zh" || override?.startsWith("zh-")) cachedLanguage = "zh";
+  else if (override === "en" || override?.startsWith("en-")) cachedLanguage = "en";
+  if (cachedLanguage) return cachedLanguage;
+  if (process.platform === "darwin") {
+    try {
+      const languages = execFileSync("defaults", ["read", "-g", "AppleLanguages"], {
+        encoding: "utf8",
+        timeout: 2_000,
+      });
+      cachedLanguage = /zh/i.test(languages) ? "zh" : "en";
+      return cachedLanguage;
+    } catch {
+      // fall through to locale/env
+    }
+  }
+  const locale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "";
+  if (/^zh/i.test(locale)) cachedLanguage = "zh";
+  else {
+    try {
+      cachedLanguage = /^zh/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en";
+    } catch {
+      cachedLanguage = "en";
+    }
+  }
+  return cachedLanguage;
+}
+
+function ui(zh: string, en: string): string {
+  return uiLanguage() === "zh" ? zh : en;
+}
+
+/** Test helper: forget the cached system language. */
+export function clearUiLanguageCache(): void {
+  cachedLanguage = undefined;
+}
 
 interface VaultToolContext {
   readonly sessionID: string;
@@ -147,9 +190,11 @@ function nativeHiddenPrompt(title: string, message: string): Promise<string | un
   if (process.platform !== "darwin") {
     throw new Error("native hidden input is only available on macOS");
   }
+  const cancel = ui("取消", "Cancel");
+  const ok = ui("确定", "OK");
   const script = [
     `display dialog ${JSON.stringify(message)} default answer ""`,
-    'with hidden answer buttons {"Cancel", "OK"} default button "OK"',
+    `with hidden answer buttons {${JSON.stringify(cancel)}, ${JSON.stringify(ok)}} default button ${JSON.stringify(ok)}`,
     `with title ${JSON.stringify(title)}`,
   ].join(" ");
   return new Promise((resolvePrompt, rejectPrompt) => {
@@ -319,8 +364,11 @@ export async function registerVaultTools(
           try {
             passphrase = await nativeValue(
               ctx,
-              "Unlock oh-my-team vault",
-              "Vault passphrase (kept in memory for this process only):",
+              ui("解锁 oh-my-team 密钥库", "Unlock oh-my-team vault"),
+              ui(
+                "请输入密钥库口令；仅解锁，不保存新密钥；口令只保存在当前进程内存",
+                "Enter the vault passphrase; unlock only, no new secret; kept in process memory",
+              ),
             );
           } catch (error) {
             log(root, "ERROR", "vault native unlock failed", { form: true }, error);
@@ -335,13 +383,16 @@ export async function registerVaultTools(
           try {
             const created = await form.create({
               sessionID: context.sessionID,
-              title: "Unlock oh-my-team vault",
+              title: ui("解锁 oh-my-team 密钥库", "Unlock oh-my-team vault"),
               metadata: { "oh-my-team": { vault: true, unlock: true } },
               fields: [
                 {
                   key: "passphrase",
-                  title: "Vault passphrase",
-                  description: "Kept in memory for this process only.",
+                  title: ui("密钥库口令", "Vault passphrase"),
+                  description: ui(
+                    "仅保存在当前进程内存",
+                    "Kept in process memory only",
+                  ),
                   type: "string",
                   required: true,
                   minLength: 8,
@@ -430,8 +481,11 @@ export async function registerVaultTools(
           try {
             secretValue = await nativeValue(
               ctx,
-              `Secret request: ${name}`,
-              `${purpose}\n\nEnter ${name}:`,
+              ui(`保存密钥：${name}`, `Save secret: ${name}`),
+              ui(
+                `即将保存到项目密钥库：${name}；用途：${purpose}；请输入值（不会显示在聊天中）`,
+                `Store in project vault: ${name}; purpose: ${purpose}; enter value (never shown in chat)`,
+              ),
             );
           } catch (error) {
             log(root, "ERROR", "vault native prompt failed", { form: true }, error);
@@ -446,13 +500,16 @@ export async function registerVaultTools(
           try {
             const created = await form.create({
               sessionID: context.sessionID,
-              title: `Secret request: ${name}`,
+              title: ui(`保存密钥：${name}`, `Save secret: ${name}`),
               metadata: { "oh-my-team": { vault: true, name } },
               fields: [
                 {
                   key: "value",
-                  title: name,
-                  description: purpose,
+                  title: ui("密钥值", "Secret value"),
+                  description: ui(
+                    `用途：${purpose}；保存后模型不可见`,
+                    `Purpose: ${purpose}; never shown to the model`,
+                  ),
                   type: "string",
                   required: true,
                   minLength: VAULT_MIN_VALUE,

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
-import { registerVaultTools } from "../src/vault-tools.js";
+import { clearUiLanguageCache, registerVaultTools } from "../src/vault-tools.js";
 import {
   clearVaultSessionPassphrase,
   loadVault,
@@ -117,6 +117,8 @@ const WORKER = { sessionID: "ses_backend", agent: backend };
 
 afterEach(async () => {
   clearVaultSessionPassphrase();
+  clearUiLanguageCache();
+  delete process.env.OH_MY_TEAM_LANGUAGE;
   if (originalPass === undefined) delete process.env.OH_MY_TEAM_SECRETS_PASSPHRASE;
   else process.env.OH_MY_TEAM_SECRETS_PASSPHRASE = originalPass;
   await Promise.all(
@@ -143,6 +145,22 @@ describe("vault tools", () => {
     expect(result.metadata).toMatchObject({ name: "API_TOKEN", purpose: "call the API" });
     expect(result.metadata).not.toHaveProperty("value");
     expect((await loadVault(projectRoot)).secrets[0]?.value).toBe("form-secret-value");
+  });
+
+  it("uses the user's language in the request form", async () => {
+    process.env.OH_MY_TEAM_LANGUAGE = "zh";
+    process.env.OH_MY_TEAM_SECRETS_PASSPHRASE = PASS;
+    const projectRoot = await project();
+    const run = harness(projectRoot);
+    await registerVaultTools(run.ctx, chief);
+    await run.tools.get("vault_request").execute(
+      { name: "API_TOKEN", purpose: "调用接口" },
+      CHIEF,
+    );
+    expect(run.forms[0]?.input.title).toContain("保存密钥");
+    const fields = run.forms[0]?.input.fields as Array<Record<string, unknown>>;
+    expect(fields[0]?.title).toBe("密钥值");
+    expect(String(fields[0]?.description)).toContain("用途：调用接口");
   });
 
   it("handles cancelled forms and missing form APIs without writing", async () => {
