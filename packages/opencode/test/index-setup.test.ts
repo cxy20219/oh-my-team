@@ -328,8 +328,26 @@ describe("plugin init lifecycle", () => {
     expect(run.tools.has("spawn")).toBe(true);
     expect(run.tools.has("remember")).toBe(true);
     expect(run.tools.has("review")).toBe(true);
-    expect(run.tools.has("vault_request")).toBe(true);
-    expect(run.tools.has("vault_unlock")).toBe(true);
+    // Project-local vault tools are legacy and opt-in only.
+    expect(run.tools.has("vault_request")).toBe(false);
+    expect(run.tools.has("vault_unlock")).toBe(false);
     expect(run.bus.subscribeCount).toBe(1);
+  });
+
+  it("registers legacy vault tools only when OH_MY_TEAM_VAULT=1", async () => {
+    const project = await root();
+    const run = harness(project);
+    const previous = process.env.OH_MY_TEAM_VAULT;
+    process.env.OH_MY_TEAM_VAULT = "1";
+    try {
+      await plugin.setup(run.ctx);
+      const command = run.commands.get("team-init");
+      await command.execute({ sessionID: "ses_chief" });
+      expect(run.tools.has("vault_request")).toBe(true);
+      expect(run.tools.has("vault_unlock")).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.OH_MY_TEAM_VAULT;
+      else process.env.OH_MY_TEAM_VAULT = previous;
+    }
   });
 });

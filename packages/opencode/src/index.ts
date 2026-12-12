@@ -49,6 +49,7 @@ import { registerMemoryHooks } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { registerLearningTools } from "./learning-tools.js";
 import { registerVaultTools } from "./vault-tools.js";
+import { registerSecretPolicy } from "./secret-policy.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 
 function projectRoot(ctx: Ctx): string {
@@ -273,9 +274,14 @@ async function installRuntime(
   };
 
   await run("tool registration", () => registerTools(ctx, agentID));
+  await run("secret policy registration", () => registerSecretPolicy(ctx));
   await run("memory tool registration", () => registerMemoryTools(ctx, agentID));
   await run("learning tool registration", () => registerLearningTools(ctx, agentID));
-  await run("vault tool registration", () => registerVaultTools(ctx, agentID));
+  // The vault stores secrets inside the project. Keep it as an explicit
+  // legacy/offline opt-in; the native Secrets path is machine-local.
+  if (process.env.OH_MY_TEAM_VAULT === "1") {
+    await run("vault tool registration", () => registerVaultTools(ctx, agentID));
+  }
   await run("memory hook registration", () => registerMemoryHooks(ctx, agentID));
   await run("chief registration", () => registerChief(ctx, root, agentID));
   await run("role agent registration", () =>

@@ -171,19 +171,22 @@ commands. Enable the experimental feature once:
 
 Then use either the desktop app's **Settings › Secrets** (or `/secret NAME` in
 the composer), or the built-in `request_secret` tool. Both show a masked input;
-the model only receives the secret name and status, never the value. Project
-secrets are injected into shell commands for that project and scrubbed from
-tool output.
+the model only receives the secret name and status, never the value. All team
+agents can call `request_secret`; it defaults to machine-local `global` scope,
+and project scope is only used when explicitly requested. Secrets are injected
+into shell commands and scrubbed from tool output.
 
 Plugin-created forms are **not** rendered by the desktop app's native secret
 input. On desktop, use `request_secret` or Settings › Secrets instead of a
 custom form.
 
-### Encrypted vault (optional, offline/headless)
+### Encrypted vault (legacy, opt-in)
 
 The vault remains available for offline or headless use where OpenCode's
-secret store is not an option. Project secrets are encrypted at rest and never
-returned to the model:
+secret store is not an option. Vault tools are disabled by default; set
+`OH_MY_TEAM_VAULT=1` to register them. They store secrets inside the project,
+so they are not the default for team agents. Secrets are encrypted at rest and
+never returned to the model:
 
 ```text
 .oh-my-team/secrets/vault.json   # 0600, AES-256-GCM
