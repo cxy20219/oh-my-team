@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- Fix `prompts:check` in a fresh checkout: runtime prompts absent from the
+  repository are expected and no longer fail the check. The v0.1.6 release
+  workflow failed on this gate, so v0.1.6 has no published release.
+
 ## 0.1.6
 
 - Fix: subscribe to the compaction, tool, step and text events the handler
