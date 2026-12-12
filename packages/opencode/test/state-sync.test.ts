@@ -378,6 +378,27 @@ describe("state sync", () => {
     expect(reloaded.get("ses_chief", STATE_KEY)).toContain("three");
   });
 
+  it("folds state deltas into the baseline when the history grows", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push(session("backend", "ses_backend"));
+    await writeTeamState(project, state);
+    const h = listCtx();
+    for (let index = 1; index <= 21; index += 1) {
+      await saveAndPublish(
+        h.ctx,
+        project,
+        (latest) => {
+          latest.sessions.find((entry) => entry.role === "backend")!.current = `step-${index}`;
+          return true;
+        },
+        ["ses_backend"],
+      );
+    }
+    expect(h.keys("ses_backend").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+    expect(h.get("ses_backend", STATE_KEY)).toContain("step-21");
+  });
+
   it("falls back to a full baseline when the host cannot remove entries", async () => {
     const project = await root();
     const state = createTeamState(project, "main");

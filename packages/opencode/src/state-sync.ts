@@ -23,6 +23,9 @@ export const STATE_KEY = "oh-my-team.state";
  */
 export const STATE_DELTA_RE = /^oh-my-team\.(?:zzz\.state|state)\.(\d{10})\.delta$/;
 export const STATE_DELTA_PREFIX = "oh-my-team.zzz.state";
+/** Bound append-only state history between host compactions. */
+export const STATE_DELTA_MAX_ENTRIES = 20;
+export const STATE_DELTA_MAX_CHARS = 8_000;
 
 function stateDeltaKey(sequence: number): string {
   return `${STATE_DELTA_PREFIX}.${String(sequence).padStart(10, "0")}.delta`;
@@ -198,11 +201,31 @@ export async function appendStateInstruction(
       .at(-1)?.value;
     if (typeof lastDelta === "string" && lastDelta === delta) return;
     const sequence = maxStateDeltaSequence(entries) + 1;
+    const nextKey = stateDeltaKey(sequence);
     await api.put({
       sessionID,
-      key: stateDeltaKey(sequence),
+      key: nextKey,
       value: delta,
     });
+    const stateDeltas = [
+      ...entries.filter((entry) => STATE_DELTA_RE.test(entry.key)),
+      { key: nextKey, value: delta },
+    ];
+    const chars = stateDeltas.reduce(
+      (total, entry) => total + Array.from(String(entry.value ?? "")).length,
+      0,
+    );
+    if (
+      stateDeltas.length >= STATE_DELTA_MAX_ENTRIES ||
+      chars > STATE_DELTA_MAX_CHARS
+    ) {
+      // Fold the history into the baseline before it dominates the context.
+      await api.put({ sessionID, key: STATE_KEY, value: baseline });
+      rememberStateInstruction(projectRoot, sessionID, baseline);
+      for (const entry of stateDeltas) {
+        await api.remove({ sessionID, key: entry.key }).catch(() => undefined);
+      }
+    }
   });
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+- Bound append-only state history: after 20 state deltas or 8000 characters,
+  fold the deltas into the full state baseline. Long sessions no longer
+  accumulate unchecked state context between host compactions.
+
 ## 0.1.13
 
 - Learning: a manual review no longer consumes the once-per-day daily review
