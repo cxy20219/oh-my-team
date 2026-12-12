@@ -185,6 +185,13 @@ export async function appendStateInstruction(
       return;
     }
     if (!delta) return;
+    // Tools such as team_publish re-publish without a coordination change;
+    // do not append an identical delta on every call.
+    const lastDelta = entries
+      .filter((entry) => STATE_DELTA_RE.test(entry.key))
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .at(-1)?.value;
+    if (typeof lastDelta === "string" && lastDelta === delta) return;
     const sequence = maxStateDeltaSequence(entries) + 1;
     await api.put({
       sessionID,

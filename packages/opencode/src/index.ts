@@ -496,8 +496,11 @@ async function refreshContextAfterCompaction(
   if (!role) return;
 
   try {
+    // Compaction has already invalidated the prompt; replace the append-only
+    // history even when the host still reports the session as busy.
     const result = await maybeCompactMemory(ctx, root, sessionID, role, {
       force: true,
+      assumeIdle: true,
     });
     if (!result.compacted) {
       log(root, "INFO", "compaction memory rebuild skipped", {

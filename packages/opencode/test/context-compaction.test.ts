@@ -67,7 +67,7 @@ function eventBus() {
   };
 }
 
-function harness(projectRoot: string) {
+function harness(projectRoot: string, options: { busy?: boolean } = {}) {
   const bus = eventBus();
   const values = new Map<string, string>();
   const storage = (sessionID: string, key: string) => `${sessionID}\u0000${key}`;
@@ -88,7 +88,10 @@ function harness(projectRoot: string) {
     options: {},
     event: { subscribe: (input: { signal?: AbortSignal }) => bus.subscribe(input) },
     session: {
-      get: async () => ({ agent: "chief", time: { idle: 1 } }),
+      get: async () => ({
+        agent: "chief",
+        time: options.busy ? { busy: Date.now() } : { idle: 1 },
+      }),
       instructions: { entry },
     },
     agent: {
@@ -125,6 +128,40 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 3_00
 }
 
 describe("host compaction context rebuild", () => {
+  it("rebuilds even when the host still reports the session busy", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const state = createTeamState(project, "main");
+    state.managerSessionID = "ses_chief";
+    state.sessions.push({
+      role: "chief",
+      title: "Chief",
+      sessionID: "ses_chief",
+      branch: "main",
+      directory: project,
+      status: "running",
+      current: "",
+      blocker: "",
+      updatedAt: new Date().toISOString(),
+    });
+    await writeTeamState(project, state);
+
+    const run = harness(project, { busy: true });
+    const controller = new AbortController();
+    const done = watchEvents(run.ctx, project, controller);
+    try {
+      run.bus.push({
+        type: "session.compaction.ended",
+        data: { sessionID: "ses_chief" },
+      });
+      await waitFor(() => run.keys("ses_chief").includes(memoryCompactionKeys("chief").skills));
+      expect(run.keys("ses_chief")).toContain(memoryCompactionKeys("chief").team);
+    } finally {
+      controller.abort();
+      await done;
+    }
+  });
+
   it("force-rebuilds memory/skills/state baselines and removes recall", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");

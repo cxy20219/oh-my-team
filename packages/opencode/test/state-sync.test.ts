@@ -357,6 +357,17 @@ describe("state sync", () => {
     expect(backendDeltas).toHaveLength(2);
     expect(backendDeltas[1]).toBe("oh-my-team.state.0000000002.delta");
 
+    // team_publish calls saveAndPublish(false) repeatedly; an identical delta
+    // must not be appended twice.
+    await saveAndPublish(reloaded.ctx, project, false, ["ses_chief"]);
+    const chiefDeltas = reloaded
+      .keys("ses_chief")
+      .filter((key) => STATE_DELTA_RE.test(key)).length;
+    await saveAndPublish(reloaded.ctx, project, false, ["ses_chief"]);
+    expect(
+      reloaded.keys("ses_chief").filter((key) => STATE_DELTA_RE.test(key)).length,
+    ).toBe(chiefDeltas);
+
     await rebuildStateInstructionAfterCompaction(reloaded.ctx, project, "ses_backend");
     expect(reloaded.keys("ses_backend").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
     expect(reloaded.get("ses_backend", STATE_KEY)).toContain("three");
