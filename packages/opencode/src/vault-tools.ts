@@ -203,20 +203,38 @@ function nativeHiddenPrompt(title: string, message: string): Promise<string | un
     });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGTERM");
+      rejectPrompt(new Error("native hidden input timed out"));
+    }, 120_000);
+    timer.unref?.();
+    const finish = (work: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      work();
+    };
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
-    child.on("error", () => rejectPrompt(new Error("native hidden input could not start")));
+    child.on("error", () =>
+      finish(() => rejectPrompt(new Error("native hidden input could not start"))),
+    );
     child.on("close", (code) => {
-      if (code !== 0) {
-        if (stderr.includes("-128")) return resolvePrompt(undefined);
-        return rejectPrompt(new Error("native hidden input failed"));
-      }
-      const match = /text returned:([^\n]*)/.exec(stdout);
-      resolvePrompt(match?.[1]);
+      finish(() => {
+        if (code !== 0) {
+          if (stderr.includes("-128")) return resolvePrompt(undefined);
+          return rejectPrompt(new Error("native hidden input failed"));
+        }
+        const match = /text returned:([^\n]*)/.exec(stdout);
+        resolvePrompt(match?.[1]);
+      });
     });
   });
 }
@@ -384,7 +402,10 @@ export async function registerVaultTools(
             const created = await form.create({
               sessionID: context.sessionID,
               title: ui("解锁 oh-my-team 密钥库", "Unlock oh-my-team vault"),
-              metadata: { "oh-my-team": { vault: true, unlock: true } },
+              metadata: {
+              kind: "question",
+              "oh-my-team": { vault: true, unlock: true },
+            },
               fields: [
                 {
                   key: "passphrase",
@@ -501,7 +522,10 @@ export async function registerVaultTools(
             const created = await form.create({
               sessionID: context.sessionID,
               title: ui(`保存密钥：${name}`, `Save secret: ${name}`),
-              metadata: { "oh-my-team": { vault: true, name } },
+              metadata: {
+                kind: "question",
+                "oh-my-team": { vault: true, name },
+              },
               fields: [
                 {
                   key: "value",
