@@ -1,23 +1,20 @@
 # Install in OpenCode
 
-## From npm (release)
+## From a release checkout
 
-The release workflow publishes `@oh-my-team/opencode` and its
-`@oh-my-team/core` dependency to npm. Add the plugin package to the global
-config:
-
-```jsonc
-// ~/.config/opencode/opencode.jsonc
-{
-  "plugins": ["@oh-my-team/opencode"]
-}
-```
-
-Then reload:
+Check out the release tag and run the local installer:
 
 ```sh
-opencode reload
+git clone --branch v0.1.0 https://github.com/cxy20219/oh-my-team.git
+cd oh-my-team
+pnpm install
+pnpm build
+pnpm install:opencode
 ```
+
+Add the printed plugin entry to `~/.config/opencode/opencode.jsonc` and reload
+with `opencode reload`. npm publishing is not part of the default release
+workflow yet.
 
 ## Local development copy
 

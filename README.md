@@ -20,24 +20,21 @@ A skill can describe a workflow, but an OpenCode plugin can own it:
 
 ## Install
 
-From npm (release):
-
-```jsonc
-// ~/.config/opencode/opencode.jsonc
-{
-  "plugins": ["@oh-my-team/opencode"]
-}
-```
-
-Then reload with `opencode reload`.
-
-Local development:
+From a release checkout:
 
 ```sh
+git clone --branch v0.1.0 https://github.com/cxy20219/oh-my-team.git
+cd oh-my-team
 pnpm install
 pnpm build
 pnpm install:opencode
 ```
+
+The installer prints the global `plugins` entry; add it to
+`~/.config/opencode/opencode.jsonc` and reload with `opencode reload`.
+
+npm publishing is not part of the default release workflow yet; add an
+`NPM_TOKEN` and a publish step when you are ready.
 
 The install script prints the global `plugins` entry; add it to
 `~/.config/opencode/opencode.jsonc` and reload OpenCode. Then initialize a

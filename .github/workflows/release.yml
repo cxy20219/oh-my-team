@@ -4,45 +4,49 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example v0.1.0)
+        required: true
+        type: string
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - name: Verify tag matches package versions
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           CORE_VERSION=$(node -p "require('./packages/core/package.json').version")
           PLUGIN_VERSION=$(node -p "require('./packages/opencode/package.json').version")
           test "$CORE_VERSION" = "$PLUGIN_VERSION"
-          test "${GITHUB_REF_NAME}" = "v${PLUGIN_VERSION}"
-      - name: Check npm versions are unpublished
-        run: |
-          VERSION=$(node -p "require('./packages/opencode/package.json').version")
-          for package in @oh-my-team/core @oh-my-team/opencode; do
-            if npm view "${package}@${VERSION}" version >/dev/null 2>&1; then
-              echo "${package}@${VERSION} already exists on npm" >&2
-              exit 1
-            fi
-          done
+          test "$RELEASE_TAG" = "v${PLUGIN_VERSION}"
       - run: pnpm typecheck
       - run: pnpm test -- --retry=1
       - run: pnpm lint
       - run: pnpm audit:docs
       - run: pnpm validate:resources
       - run: pnpm build
-      - run: pnpm --filter @oh-my-team/core publish --access public --no-git-checks
+      - name: Create GitHub release
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: pnpm --filter @oh-my-team/opencode publish --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists"
+          else
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file CHANGELOG.md
+          fi
