@@ -114,6 +114,10 @@ describe("memory instruction compaction", () => {
     const h = ctxWith();
     await injectMemory(h.ctx, project, "ses_worker", role);
     addSimpleEntries(h, role, MEMORY_COMPACTION_MAX_CHARS + 100, 500);
+    h.values.set(
+      "oh-my-team.zz.recall",
+      '<oh-my-team-recall trust="data">fixed key</oh-my-team-recall>',
+    );
     h.puts.length = 0;
 
     const result = await maybeCompactMemory(h.ctx, project, "ses_worker", role);
@@ -122,6 +126,7 @@ describe("memory instruction compaction", () => {
     expect(result.beforeChars).toBeGreaterThan(MEMORY_COMPACTION_MAX_CHARS);
     expect(h.values.has(STATE_KEY)).toBe(true);
     expect(h.values.has(`oh-my-team.memory.0000000002.skills.${role.role}.snapshot`)).toBe(true);
+    expect(h.values.get("oh-my-team.zz.recall")).toContain("fixed key");
     expect(h.values.has(memoryCompactionKeys(role.role).team)).toBe(true);
     expect(h.values.has(memoryCompactionKeys(role.role).agent)).toBe(true);
     expect(h.values.get(memoryCompactionKeys(role.role).team)).toContain("team durable fact");

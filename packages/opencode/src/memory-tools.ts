@@ -1,10 +1,12 @@
 import {
+  cleanTopicName,
   escapeBoundaryText,
   MEMORY_ENTRY_LIMIT,
   memoryLimit,
   memoryUsage,
   parseOps,
   readTeamState,
+  topicUsage,
   type MemoryEntry,
   type MemoryOp,
   type MemoryScope,
@@ -41,6 +43,7 @@ const opSchema = {
       id: { type: "string" },
       text: { type: "string", maxLength: MEMORY_ENTRY_LIMIT },
       pinned: { type: "boolean" },
+      topic: { type: "string" },
     },
     required: ["op"],
     additionalProperties: false,
@@ -84,6 +87,11 @@ function usageLine(entries: MemoryEntry[], scope: MemoryScope): string {
   return `${scopeKey(scope)}: ${usage.used}/${usage.limit} (${usage.remaining} left)`;
 }
 
+function topicUsageLine(entries: MemoryEntry[], scope: MemoryScope): string {
+  const usage = topicUsage(entries);
+  return `${scopeKey(scope)} topics: ${usage.topics}/${usage.limitTopics}, ${usage.used}/${usage.limitCharsTotal} chars (max ${usage.limitCharsPerTopic}/topic)`;
+}
+
 export async function registerMemoryTools(
   ctx: Ctx,
   chiefAgentID: string,
@@ -109,7 +117,9 @@ export async function registerMemoryTools(
         const queue = await readQueue(root);
         const lines = [
           usageLine(team, { kind: "team" }),
+          topicUsageLine(team, { kind: "team" }),
           usageLine(own, role.scope),
+          topicUsageLine(own, role.scope),
           `team revision: ${await revisionOf(root, { kind: "team" })}`,
           `agent revision: ${await revisionOf(root, role.scope)}`,
           "queue:",
@@ -127,13 +137,14 @@ export async function registerMemoryTools(
     editor.add({
       name: "remember",
       description:
-        "Record a durable convention, pitfall, command, or user preference in own or team memory; never task status, logs, or secrets.",
+        "Record a durable convention, pitfall, command, or user preference in own or team memory; never task status, logs, or secrets. Use topic for a detail only some conversations need.",
       input: {
         type: "object",
         properties: {
           text: { type: "string", maxLength: MEMORY_ENTRY_LIMIT },
           scope: scopeSchema,
           pinned: { type: "boolean" },
+          topic: { type: "string" },
         },
         required: ["text"],
         additionalProperties: false,
@@ -144,7 +155,7 @@ export async function registerMemoryTools(
         const state = await readTeamState(root).catch(() => undefined);
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
-        const value = input as { text: string; scope?: "own" | "team"; pinned?: boolean };
+        const value = input as { text: string; scope?: "own" | "team"; pinned?: boolean; topic?: string };
         assertCanWriteScope(role, value.scope);
         if (!value.text?.trim()) throw new Error("text is required");
         const scope = targetScope(role, value.scope);
@@ -152,7 +163,14 @@ export async function registerMemoryTools(
           root,
           scope,
           () => ({
-            ops: [{ op: "add", text: value.text, pinned: value.pinned === true }],
+            ops: [
+              {
+                op: "add",
+                text: value.text,
+                pinned: value.pinned === true,
+                ...(value.topic !== undefined ? { topic: value.topic } : {}),
+              },
+            ],
             reason: "remember",
           }),
           role.role,
@@ -206,12 +224,13 @@ export async function registerMemoryTools(
 
     editor.add({
       name: "recall",
-      description: "Read current and archived entries for own or team memory.",
+      description: "Read current and archived entries for own or team memory; topic filters one topic and shows where each entry lives.",
       input: {
         type: "object",
         properties: {
           scope: { type: "string", enum: ["own", "team", "all"] },
           includeArchive: { type: "boolean" },
+          topic: { type: "string" },
         },
         additionalProperties: false,
       } as const,
@@ -221,31 +240,48 @@ export async function registerMemoryTools(
         const state = await readTeamState(root).catch(() => undefined);
         const role = roleOf(ctx, state, context.sessionID, context.agent, chiefAgentID);
         if (!role) throw new Error("memory tools are only available to team agents");
-        const value = input as { scope?: "own" | "team" | "all"; includeArchive?: boolean };
+        const value = input as {
+          scope?: "own" | "team" | "all";
+          includeArchive?: boolean;
+          topic?: string;
+        };
+        const topicFilter =
+          value.topic === undefined ? undefined : (cleanTopicName(value.topic) ?? "");
+        const matches = (entry: MemoryEntry): boolean => {
+          if (topicFilter === undefined) return true;
+          if (topicFilter === "") return !entry.topic;
+          return entry.topic === topicFilter;
+        };
         const scopes =
           value.scope === "all"
             ? [{ kind: "team" } as MemoryScope, role.scope]
             : [targetScope(role, value.scope === "team" ? "team" : "own")];
         const sections: string[] = [];
+        const label = (entry: MemoryEntry): string =>
+          `- [${entry.id}]${entry.topic ? ` (topic: ${entry.topic})` : ""} ${entry.text}`;
         for (const scope of scopes) {
           const memory = await recallMemory(root, scope);
+          const entries = memory.entries.filter(matches);
           sections.push(`## ${scopeKey(scope)} revision=${memory.revision}`);
-          sections.push(memory.entries.map((entry) => `- [${entry.id}] ${entry.text}`).join("\n") || "(empty)");
-          if (value.includeArchive && memory.archive.length > 0) {
-            sections.push("archive:");
-            sections.push(
-              memory.archive
-                .map((entry) => {
-                  const meta = [
-                    entry.archivedAt ? `archived ${entry.archivedAt}` : "",
-                    entry.reason ? `reason: ${entry.reason}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(", ");
-                  return `- [${entry.id}] ${entry.text}${meta ? ` (${meta})` : ""}`;
-                })
-                .join("\n"),
-            );
+          sections.push(entries.map(label).join("\n") || "(empty)");
+          if (value.includeArchive) {
+            const archived = memory.archive.filter(matches);
+            if (archived.length > 0) {
+              sections.push("archive:");
+              sections.push(
+                archived
+                  .map((entry) => {
+                    const meta = [
+                      entry.archivedAt ? `archived ${entry.archivedAt}` : "",
+                      entry.reason ? `reason: ${entry.reason}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(", ");
+                    return `${label(entry)}${meta ? ` (${meta})` : ""}`;
+                  })
+                  .join("\n"),
+              );
+            }
           }
         }
         return { content: sections.join("\n\n") };
