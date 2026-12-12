@@ -1,4 +1,5 @@
 import type { TeamState } from "@oh-my-team/core";
+import { resolveChiefAgentID } from "./chief-id.js";
 import type { Ctx } from "./state-sync.js";
 
 /** Bump when the policy delta changes; stable keys replace the previous entry. */
@@ -46,26 +47,66 @@ async function putIfChanged(
   }
 }
 
+async function agentHasSection(
+  ctx: Ctx,
+  agentID: string | undefined,
+  section: string,
+): Promise<boolean> {
+  if (!agentID) return false;
+  const agent = ctx.agent as unknown as {
+    get?: (input: { agentID: string }) => Promise<{ data?: { system?: string } }>;
+  };
+  if (typeof agent?.get !== "function") return false;
+  try {
+    const value = await agent.get({ agentID });
+    return typeof value.data?.system === "string" && value.data.system.includes(section);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Put a small append-only policy delta into active sessions. This updates the
  * original session without recreating it and leaves the cached prompt prefix
- * intact; unchanged versions are skipped.
+ * intact; unchanged versions and sessions whose agent prompt already contains
+ * the policy are skipped.
  */
 export async function publishPolicyInstructions(
   ctx: Ctx,
+  root: string,
   state: TeamState,
 ): Promise<{ chief: boolean; workers: number }> {
   let chief = false;
   let workers = 0;
   if (state.managerSessionID) {
-    chief = await putIfChanged(ctx, state.managerSessionID, CHIEF_KEY, CHIEF_TEXT);
+    const resolved = await resolveChiefAgentID(root).catch(() => undefined);
+    if (!(await agentHasSection(ctx, resolved?.agentID, "## 等待与委派"))) {
+      chief = await putIfChanged(ctx, state.managerSessionID, CHIEF_KEY, CHIEF_TEXT);
+    }
   }
   for (const session of state.sessions) {
     if (!session.sessionID) continue;
     if (session.sessionID === state.managerSessionID || session.role === "chief") continue;
+    if (await agentHasSection(ctx, session.agent, "## 长任务与验证")) continue;
     if (await putIfChanged(ctx, session.sessionID, WORKER_KEY, WORKER_TEXT)) workers += 1;
   }
   return { chief, workers };
+}
+
+export async function removePolicyInstruction(
+  ctx: Ctx,
+  sessionID: string,
+  role: "chief" | "worker",
+): Promise<boolean> {
+  const remove = (ctx.session.instructions.entry as { remove?: (input: { sessionID: string; key: string }) => Promise<void> })
+    .remove;
+  if (typeof remove !== "function") return false;
+  try {
+    await remove({ sessionID, key: role === "chief" ? CHIEF_KEY : WORKER_KEY });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function policyTexts(): { chief: string; worker: string } {

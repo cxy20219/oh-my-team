@@ -13,6 +13,7 @@ function state() {
   value.sessions.push({
     role: "backend",
     title: "后端",
+    agent: "team-backend",
     sessionID: "ses_backend",
     branch: "omt/backend",
     directory: "/tmp/oh-my-team-policy",
@@ -49,16 +50,28 @@ function fakeCtx() {
 describe("policy instructions", () => {
   it("writes a chief and worker delta once, then skips the same version", async () => {
     const { ctx, puts } = fakeCtx();
-    const first = await publishPolicyInstructions(ctx, state());
+    const first = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", state());
     expect(first).toEqual({ chief: true, workers: 1 });
     expect(puts).toHaveLength(2);
     expect(puts.every((put) => put.value.includes(POLICY_VERSION))).toBe(true);
     expect(puts.some((put) => put.key === "oh-my-team.policy.chief")).toBe(true);
     expect(puts.some((put) => put.key === "oh-my-team.policy.worker")).toBe(true);
 
-    const second = await publishPolicyInstructions(ctx, state());
+    const second = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", state());
     expect(second).toEqual({ chief: false, workers: 0 });
     expect(puts).toHaveLength(2);
+  });
+
+  it("skips a worker whose agent prompt already has the policy", async () => {
+    const value = state();
+    value.managerSessionID = undefined;
+    const { ctx, puts } = fakeCtx();
+    (ctx as unknown as { agent: { get: () => Promise<{ data: { system: string } }> } }).agent = {
+      get: async () => ({ data: { system: "## 长任务与验证" } }),
+    };
+    const result = await publishPolicyInstructions(ctx, "/tmp/oh-my-team-policy", value);
+    expect(result).toEqual({ chief: false, workers: 0 });
+    expect(puts).toHaveLength(0);
   });
 
   it("keeps the policy text small and explicit", () => {

@@ -52,7 +52,7 @@ import { registerVaultTools } from "./vault-tools.js";
 import { registerSecretPolicy, registerSecretTools } from "./secret-policy.js";
 import { recoverMissingWorktrees } from "./worktree-recovery.js";
 import { syncRuntimePrompts } from "./prompt-sync.js";
-import { publishPolicyInstructions } from "./policy-instruction.js";
+import { publishPolicyInstructions, removePolicyInstruction } from "./policy-instruction.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 import { clearLiveTools, liveTool, trackToolEvent } from "./live-tools.js";
 import {
@@ -289,7 +289,7 @@ async function installRuntime(
   });
   await run("policy instruction", async () => {
     const state = await readTeamState(root).catch(() => undefined);
-    if (state) await publishPolicyInstructions(ctx, state);
+    if (state) await publishPolicyInstructions(ctx, root, state);
   });
   await run("worktree recovery", async () => {
     await recoverMissingWorktrees(ctx, root);
@@ -421,6 +421,43 @@ type EventLike = {
 };
 
 /**
+ * Compaction already invalidates the prompt cache. Use that boundary to replace
+ * the old agent system prompt with the current runtime prompt and drop the
+ * append-only policy delta once the full prompt carries the same rules.
+ */
+async function refreshPromptAfterCompaction(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<void> {
+  try {
+    const state = await readTeamState(root);
+    const manager = sessionID === state.managerSessionID;
+    const session = state.sessions.find((item) => item.sessionID === sessionID);
+    if (!manager && !session) return;
+    await syncRuntimePrompts(root);
+    if (manager) {
+      const resolved = await resolveChiefAgentID(root);
+      await registerChief(ctx, root, resolved.agentID);
+      await removePolicyInstruction(ctx, sessionID, "chief");
+      return;
+    }
+    if (!session) return;
+    const result = await ensureRoleAgent(ctx, root, {
+      role: session.role,
+      ...(session.title ? { title: session.title } : {}),
+      ...(session.agent ? { agent: session.agent } : {}),
+      updateProjectRole: false,
+    });
+    if (result.managed) {
+      await removePolicyInstruction(ctx, sessionID, "worker");
+    }
+  } catch (error) {
+    log(root, "WARN", "compaction prompt refresh failed", { sessionID }, error);
+  }
+}
+
+/**
  * Fallback for hosts that finish a worker's final message without emitting
  * session.idle/execution.succeeded. The normal event path still wins; this only
  * fills the gap after a short debounce and only while the worker is running.
@@ -473,6 +510,10 @@ async function handleEvent(
     await deleteSnapshot(root, sessionID).catch((error) => {
       log(root, "ERROR", "snapshot cleanup failed", { sessionID }, error);
     });
+    return;
+  }
+  if (event.type === "session.compaction.ended") {
+    await refreshPromptAfterCompaction(ctx, root, sessionID);
     return;
   }
   if (
