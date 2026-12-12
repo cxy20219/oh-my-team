@@ -174,9 +174,8 @@ the composer), or the built-in `request_secret` tool. Both show a masked input;
 the model only receives the secret name and status, never the value. Stored
 values are write-only: Settings lists names and scope and allows rotation or
 deletion, but cannot reveal the value; rotate the secret to replace it. All
-team agents can call `request_secret`; it defaults to machine-local `global`
-scope, and project scope is only used when explicitly requested. Secrets are
-injected into shell commands and scrubbed from tool output.
+team agents can call `request_secret`; it always uses machine-local `global`
+scope. Secrets are injected into shell commands and scrubbed from tool output.
 
 Plugin-created forms are **not** rendered by the desktop app's native secret
 input. On desktop, use `request_secret` or Settings › Secrets instead of a

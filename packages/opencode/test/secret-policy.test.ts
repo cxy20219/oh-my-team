@@ -1,41 +1,41 @@
 import { describe, expect, it } from "vitest";
 import {
-  SECRET_DEFAULT_SCOPE,
-  defaultSecretScope,
+  SECRET_SCOPE,
+  forceSecretScope,
   registerSecretPolicy,
 } from "../src/secret-policy.js";
 
 describe("secret policy", () => {
   it("defaults request_secret to global scope", () => {
     const input = { name: "API_KEY" };
-    defaultSecretScope("request_secret", input);
-    expect(input).toEqual({ name: "API_KEY", scope: SECRET_DEFAULT_SCOPE });
-    expect(SECRET_DEFAULT_SCOPE).toBe("global");
+    forceSecretScope("request_secret", input);
+    expect(input).toEqual({ name: "API_KEY", scope: SECRET_SCOPE });
+    expect(SECRET_SCOPE).toBe("global");
   });
 
-  it("keeps an explicit scope", () => {
+  it("forces global even when project scope was requested", () => {
     const input = { name: "API_KEY", scope: "project" };
-    defaultSecretScope("request_secret", input);
-    expect(input.scope).toBe("project");
+    forceSecretScope("request_secret", input);
+    expect(input.scope).toBe("global");
   });
 
   it("treats an empty scope as unset", () => {
     const input = { name: "API_KEY", scope: "" };
-    defaultSecretScope("request_secret", input);
+    forceSecretScope("request_secret", input);
     expect(input.scope).toBe("global");
   });
 
   it("ignores other tools and invalid input", () => {
     const other = { name: "API_KEY" };
-    defaultSecretScope("vault_request", other);
+    forceSecretScope("vault_request", other);
     expect(other).toEqual({ name: "API_KEY" });
 
-    expect(() => defaultSecretScope("request_secret", undefined)).not.toThrow();
-    expect(() => defaultSecretScope("request_secret", "x")).not.toThrow();
-    expect(() => defaultSecretScope("request_secret", [])).not.toThrow();
+    expect(() => forceSecretScope("request_secret", undefined)).not.toThrow();
+    expect(() => forceSecretScope("request_secret", "x")).not.toThrow();
+    expect(() => forceSecretScope("request_secret", [])).not.toThrow();
   });
 
-  it("registers an execute.before hook that applies the default", async () => {
+  it("registers an execute.before hook that applies the policy", async () => {
     let callback: ((input: { tool: string; input: unknown }) => void | Promise<void>) | undefined;
     const ctx = {
       tool: {
@@ -51,7 +51,7 @@ describe("secret policy", () => {
     };
     await registerSecretPolicy(ctx as never);
     expect(callback).toBeDefined();
-    const input = { name: "API_KEY" };
+    const input = { name: "API_KEY", scope: "project" };
     await callback!({ tool: "request_secret", input });
     expect(input).toEqual({ name: "API_KEY", scope: "global" });
   });

@@ -34,7 +34,7 @@
 
 ## 决策
 
-- 默认使用 OpenCode 原生 Secrets；密钥默认 `global`（本机存储，不写入项目）。
-- 所有团队 agent 都可调用 `request_secret`；`execute.before` 在未显式选择 scope 时补 `global`。
+- 默认使用 OpenCode 原生 Secrets；密钥强制 `global`（本机存储，不写入项目）。
+- 所有团队 agent 都可调用 `request_secret`；`execute.before` 始终把 scope 改为 `global`。
 - `vault_*` 默认不注册，仅在 `OH_MY_TEAM_VAULT=1` 时作为离线/无头场景的旧方案启用。
 - 桌面端不要再依赖插件自定义表单收集密钥。

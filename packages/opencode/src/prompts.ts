@@ -30,7 +30,7 @@ const BASE_PROMPT = `# 团队 Worker 基础提示词
 
 ## 隐私与密钥
 
-- 需要密钥时直接调用内置 \`request_secret\`，默认 \`scope: "global"\`；密钥只存本机 OpenCode Secrets，不写入项目文件。
+- 需要密钥时直接调用内置 \`request_secret\`，只用 \`scope: "global"\`；密钥只存本机 OpenCode Secrets，不写入项目文件。
 - 如果用户不在当前会话，向 Chief 报告需要哪个密钥，由 Chief 在用户可见的会话发起。
 - 不要在聊天里索取或粘贴密钥；不要打印、记录或写入记忆/技能。shell 会自动注入，工具输出会自动擦除。
 

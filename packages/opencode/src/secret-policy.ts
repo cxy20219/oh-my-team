@@ -2,24 +2,22 @@ import type { Ctx } from "./state-sync.js";
 
 /** Built-in OpenCode tool that opens the native masked secret prompt. */
 export const SECRET_TOOL = "request_secret";
-/** Secrets are machine-local by default; project scope must be explicit. */
-export const SECRET_DEFAULT_SCOPE = "global";
+/** Team secrets are machine-local only; project scope is never used. */
+export const SECRET_SCOPE = "global";
 
 /**
- * The built-in request_secret tool defaults to project scope. Team agents
- * should keep secrets on this machine instead, so fill in global scope when
- * the caller did not choose one. An explicit project/global choice is kept.
+ * The built-in request_secret tool accepts project scope. Team agents must keep
+ * secrets on this machine instead, so force global scope even when a caller
+ * supplied another value. Manual Settings entries are outside this policy.
  */
-export function defaultSecretScope(tool: string, input: unknown): void {
+export function forceSecretScope(tool: string, input: unknown): void {
   if (tool !== SECRET_TOOL) return;
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const value = input as Record<string, unknown>;
-  if (value.scope === undefined || value.scope === null || value.scope === "") {
-    value.scope = SECRET_DEFAULT_SCOPE;
-  }
+  value.scope = SECRET_SCOPE;
 }
 
-/** Applies the team-wide secret default to every agent's tool calls. */
+/** Applies the team-wide secret policy to every agent's tool calls. */
 export async function registerSecretPolicy(ctx: Ctx): Promise<void> {
   // Older hosts and lightweight test contexts may not expose tool hooks.
   // The policy is an enhancement, so skip registration instead of failing setup.
@@ -31,6 +29,6 @@ export async function registerSecretPolicy(ctx: Ctx): Promise<void> {
   };
   if (typeof tool.hook !== "function") return;
   await tool.hook("execute.before", ({ tool: name, input }) => {
-    defaultSecretScope(name, input);
+    forceSecretScope(name, input);
   });
 }
