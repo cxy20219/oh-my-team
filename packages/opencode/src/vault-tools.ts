@@ -12,6 +12,7 @@ import {
   redactSecretValues,
   removeSecret,
   secretEnvironment,
+  setVaultSessionPassphrase,
   upsertSecret,
   validateSecretName,
   vaultPassphrase,
@@ -35,7 +36,7 @@ interface VaultToolContext {
 
 function requireChief(role: TeamRole): void {
   if (role.role !== "chief") {
-    throw new Error("vault.request and vault.remove are only available to the Chief");
+    throw new Error("vault_request and vault_remove are only available to the Chief");
   }
 }
 
@@ -110,6 +111,7 @@ async function waitForForm(
   sessionID: string,
   formID: string,
   timeoutMs: number,
+  field = "value",
 ): Promise<
   | { status: "answered"; value: unknown }
   | { status: "cancelled"; message?: string }
@@ -120,7 +122,10 @@ async function waitForForm(
     const detail = await form.get!({ sessionID, formID });
     const state = (detail as unknown as { data?: FormStateDetail }).data?.state ?? detail?.state;
     if (state?.status === "answered") {
-      return { status: "answered", value: state.answer?.value };
+      return {
+        status: "answered",
+        value: state.answer?.[field] ?? state.answer?.value,
+      };
     }
     if (state?.status === "cancelled") {
       return {
@@ -209,13 +214,90 @@ export async function registerVaultTools(
     editor.namespace({
       name: "vault",
       description:
-        "Project secret vault. Never paste secret values into chat; use vault.request, reference OH_MY_TEAM_SECRET_<NAME> in vault.shell, and output is redacted.",
+        "Project secret vault. Never paste secret values into chat; use vault_request, reference OH_MY_TEAM_SECRET_<NAME> in vault_shell, and output is redacted.",
     });
 
     editor.add({
-      name: "request",
+      name: "vault_unlock",
       description:
-        "Ask the user for a secret in a form. The model never sees the value; it is encrypted and stored for vault.shell.",
+        "Unlock the vault for this process with a passphrase form. The passphrase is kept only in memory and is never returned.",
+      input: { type: "object", properties: {}, additionalProperties: false } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        allowedKeys(input, []);
+        const root = ctx.location.project.canonical;
+        const role = await callerRole(ctx, root, chiefAgentID, context);
+        requireChief(role);
+        try {
+          vaultPassphrase();
+          return { content: "vault_unlock: already available" };
+        } catch {
+          // fall through to the form
+        }
+        const form = formApi(ctx);
+        if (!form?.create || !form.get) {
+          return {
+            content:
+              "vault_unlock: error: the host does not provide ctx.session.form; use OH_MY_TEAM_SECRETS_PASSPHRASE/_FILE",
+          };
+        }
+        let formID: string;
+        try {
+          const created = await form.create({
+            sessionID: context.sessionID,
+            title: "Unlock oh-my-team vault",
+            metadata: { "oh-my-team": { vault: true, unlock: true } },
+            fields: [
+              {
+                key: "passphrase",
+                title: "Vault passphrase",
+                description: "Kept in memory for this process only.",
+                type: "string",
+                required: true,
+                minLength: 8,
+                maxLength: 1_024,
+              },
+            ],
+          });
+          formID = (created as unknown as { data?: FormInfo }).data?.id ?? created.id;
+        } catch (error) {
+          log(root, "ERROR", "vault unlock form create failed", { form: true }, error);
+          return { content: "vault_unlock: error: could not create the passphrase form" };
+        }
+        const configuredTimeout = ctx.options?.["vaultFormTimeoutMs"];
+        const timeoutMs =
+          typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout)
+            ? Math.max(50, configuredTimeout)
+            : DEFAULT_FORM_TIMEOUT_MS;
+        const result = await waitForForm(
+          form,
+          context.sessionID,
+          formID,
+          timeoutMs,
+          "passphrase",
+        );
+        if (result.status === "cancelled") return { content: "vault_unlock: cancelled" };
+        if (result.status === "timeout") {
+          return { content: "vault_unlock: timeout; vault remains locked" };
+        }
+        try {
+          setVaultSessionPassphrase(result.value);
+          const status = await vaultStatus(root);
+          return {
+            content: `vault_unlock: available${status.count !== undefined ? ` entries=${status.count}` : ""}`,
+            metadata: { available: true },
+          };
+        } catch (error) {
+          log(root, "ERROR", "vault unlock failed", undefined, error);
+          return { content: "vault_unlock: could not unlock; check the passphrase" };
+        }
+      },
+    });
+
+    editor.add({
+      name: "vault_request",
+      description:
+        "Ask the user for a secret in a form. The model never sees the value; it is encrypted and stored for vault_shell.",
       input: {
         type: "object",
         properties: {
@@ -311,7 +393,7 @@ export async function registerVaultTools(
     });
 
     editor.add({
-      name: "list",
+      name: "vault_list",
       description: "List secret names/purpose/timestamps. Values are never returned.",
       input: { type: "object", properties: {}, additionalProperties: false } as const,
       options: { codemode: true },
@@ -336,7 +418,7 @@ export async function registerVaultTools(
     });
 
     editor.add({
-      name: "status",
+      name: "vault_status",
       description: "Report whether the vault passphrase is available and how many entries exist.",
       input: { type: "object", properties: {}, additionalProperties: false } as const,
       options: { codemode: true },
@@ -358,7 +440,7 @@ export async function registerVaultTools(
     });
 
     editor.add({
-      name: "remove",
+      name: "vault_remove",
       description: "Remove a stored secret. Chief only; values are never returned.",
       input: {
         type: "object",
@@ -388,7 +470,7 @@ export async function registerVaultTools(
     });
 
     editor.add({
-      name: "shell",
+      name: "vault_shell",
       description:
         "Run a command with OH_MY_TEAM_SECRET_<NAME> injected. Never print secrets; stdout/stderr values are redacted.",
       input: {

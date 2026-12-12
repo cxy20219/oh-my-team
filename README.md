@@ -158,6 +158,35 @@ isolation keeps a worker from seeing (and spending tokens on) another role's
 skills, and on-demand injection keeps the prompt small. Bridging them into the
 native skill registry is a separate product decision.
 
+## Secrets vault
+
+Project secrets are encrypted at rest and never returned to the model:
+
+```text
+.oh-my-team/secrets/vault.json   # 0600, AES-256-GCM
+```
+
+Set a passphrase before use, or unlock once per process with `vault_unlock`:
+
+```sh
+export OH_MY_TEAM_SECRETS_PASSPHRASE='at least 8 characters'
+# or
+export OH_MY_TEAM_SECRETS_PASSPHRASE_FILE="$HOME/.config/opencode/oh-my-team-vault-pass"
+```
+
+Tools:
+
+| Tool | Purpose |
+|---|---|
+| `vault_unlock` | Ask for the passphrase in a form; kept in memory only |
+| `vault_request` | Chief-only form to enter a secret; returns metadata only |
+| `vault_list` | List names/purpose/timestamps; never values |
+| `vault_shell` | Run a command with `OH_MY_TEAM_SECRET_<NAME>`; output values are redacted |
+| `vault_remove` | Chief-only remove |
+
+Never ask the user to paste a key into chat. Use `vault_shell` placeholders and
+never print, log, or store secret values in memory/skills.
+
 ## Learning (P1 manual)
 
 Learning reviews turn conversations into durable memory and isolated skill

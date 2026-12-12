@@ -11,6 +11,8 @@ import {
   decryptVault,
   encryptVault,
   vaultPassphraseFromEnv,
+  VAULT_MAX_PASSPHRASE,
+  VAULT_MIN_PASSPHRASE,
   type VaultEnvelope,
 } from "./vault-crypto.js";
 import { assertNoSymlinkPath } from "./skill-files.js";
@@ -39,8 +41,25 @@ export interface VaultPayload {
 export interface VaultStatus {
   available: boolean;
   count?: number;
-  source?: "env" | "file";
+  source?: "env" | "file" | "session";
   reason?: string;
+}
+
+/** Process-lifetime passphrase from vault_unlock; never written to disk. */
+let sessionPassphrase: string | undefined;
+
+export function setVaultSessionPassphrase(value: unknown): void {
+  if (typeof value !== "string") throw new Error("passphrase must be a string");
+  if (value.length < VAULT_MIN_PASSPHRASE || value.length > VAULT_MAX_PASSPHRASE) {
+    throw new Error(
+      `passphrase must be ${VAULT_MIN_PASSPHRASE}-${VAULT_MAX_PASSPHRASE} characters`,
+    );
+  }
+  sessionPassphrase = value;
+}
+
+export function clearVaultSessionPassphrase(): void {
+  sessionPassphrase = undefined;
 }
 
 export function vaultDir(root: string): string {
@@ -67,10 +86,11 @@ function withVaultLock<T>(root: string, work: () => Promise<T>): Promise<T> {
 }
 
 export function vaultPassphrase(): string {
+  if (sessionPassphrase !== undefined) return sessionPassphrase;
   const value = vaultPassphraseFromEnv();
   if (!value) {
     throw new Error(
-      "vault is locked: set OH_MY_TEAM_SECRETS_PASSPHRASE or OH_MY_TEAM_SECRETS_PASSPHRASE_FILE",
+      "vault is locked: set OH_MY_TEAM_SECRETS_PASSPHRASE/_FILE or run vault_unlock",
     );
   }
   if ("error" in value) throw new Error(`vault is locked: ${value.error}`);
@@ -237,25 +257,28 @@ export async function removeSecret(
 }
 
 export async function vaultStatus(root: string): Promise<VaultStatus> {
-  const passphrase = vaultPassphraseFromEnv();
-  if (!passphrase) {
+  const env = vaultPassphraseFromEnv();
+  const source = sessionPassphrase !== undefined ? "session" : env && "passphrase" in env ? env.source : undefined;
+  if (!sessionPassphrase && !env) {
     return {
       available: false,
-      reason: "set OH_MY_TEAM_SECRETS_PASSPHRASE or OH_MY_TEAM_SECRETS_PASSPHRASE_FILE",
+      reason: "set OH_MY_TEAM_SECRETS_PASSPHRASE/_FILE or run vault_unlock",
     };
   }
-  if ("error" in passphrase) return { available: false, reason: passphrase.error };
+  if (!sessionPassphrase && env && "error" in env) {
+    return { available: false, reason: env.error };
+  }
   try {
     const payload = await loadVault(root);
     return {
       available: true,
       count: payload.secrets.length,
-      source: passphrase.source,
+      ...(source ? { source } : {}),
     };
   } catch (error) {
     return {
       available: false,
-      source: passphrase.source,
+      ...(source ? { source } : {}),
       reason: String(error),
     };
   }

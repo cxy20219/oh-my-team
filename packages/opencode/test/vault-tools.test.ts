@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { registerVaultTools } from "../src/vault-tools.js";
-import { loadVault, listSecrets, upsertSecret, vaultFile } from "../src/vault-store.js";
+import {
+  clearVaultSessionPassphrase,
+  loadVault,
+  listSecrets,
+  upsertSecret,
+  vaultFile,
+} from "../src/vault-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const PASS = "correct horse battery staple";
@@ -49,7 +55,15 @@ async function project(): Promise<string> {
   return project;
 }
 
-function harness(projectRoot: string, options: { form?: boolean; cancelled?: boolean; missingForm?: boolean } = {}) {
+function harness(
+  projectRoot: string,
+  options: {
+    form?: boolean;
+    cancelled?: boolean;
+    missingForm?: boolean;
+    formAnswer?: string;
+  } = {},
+) {
   const tools = new Map<string, any>();
   const forms: FormCall[] = [];
   const ctx = {
@@ -75,7 +89,9 @@ function harness(projectRoot: string, options: { form?: boolean; cancelled?: boo
                   sessionID: input.sessionID as string,
                   input,
                   state: options.cancelled ? "cancelled" : "answered",
-                  ...(options.cancelled ? {} : { answer: "form-secret-value" }),
+                  ...(options.cancelled
+                    ? {}
+                    : { answer: options.formAnswer ?? "form-secret-value" }),
                 });
                 return { id, sessionID: input.sessionID, title: input.title, fields: input.fields };
               },
@@ -97,6 +113,7 @@ const CHIEF = { sessionID: "ses_chief", agent: chief };
 const WORKER = { sessionID: "ses_backend", agent: backend };
 
 afterEach(async () => {
+  clearVaultSessionPassphrase();
   if (originalPass === undefined) delete process.env.OH_MY_TEAM_SECRETS_PASSPHRASE;
   else process.env.OH_MY_TEAM_SECRETS_PASSPHRASE = originalPass;
   await Promise.all(
@@ -112,7 +129,7 @@ describe("vault tools", () => {
     const projectRoot = await project();
     const run = harness(projectRoot);
     await registerVaultTools(run.ctx, chief);
-    const result = await run.tools.get("request").execute(
+    const result = await run.tools.get("vault_request").execute(
       { name: "API_TOKEN", purpose: "call the API" },
       CHIEF,
     );
@@ -130,7 +147,7 @@ describe("vault tools", () => {
     const cancelledProject = await project();
     const cancelled = harness(cancelledProject, { cancelled: true });
     await registerVaultTools(cancelled.ctx, chief);
-    const result = await cancelled.tools.get("request").execute(
+    const result = await cancelled.tools.get("vault_request").execute(
       { name: "API_TOKEN", purpose: "call the API" },
       CHIEF,
     );
@@ -140,7 +157,7 @@ describe("vault tools", () => {
     const missingProject = await project();
     const missing = harness(missingProject, { missingForm: true });
     await registerVaultTools(missing.ctx, chief);
-    const unavailable = await missing.tools.get("request").execute(
+    const unavailable = await missing.tools.get("vault_request").execute(
       { name: "API_TOKEN", purpose: "call the API" },
       CHIEF,
     );
@@ -157,11 +174,11 @@ describe("vault tools", () => {
     });
     const run = harness(projectRoot);
     await registerVaultTools(run.ctx, chief);
-    const listed = await run.tools.get("list").execute({}, WORKER);
+    const listed = await run.tools.get("vault_list").execute({}, WORKER);
     expect(listed.content).toContain("TEST_TOKEN");
     expect(listed.content).not.toContain("super-secret-value");
 
-    const shell = await run.tools.get("shell").execute(
+    const shell = await run.tools.get("vault_shell").execute(
       {
         command:
           'printf "%s" "$OH_MY_TEAM_SECRET_TEST_TOKEN"; printf "%s" "$OH_MY_TEAM_SECRET_TEST_TOKEN" >&2',
@@ -172,7 +189,7 @@ describe("vault tools", () => {
     expect(shell.content).not.toContain("super-secret-value");
     expect(shell.metadata.exitCode).toBe(0);
 
-    const status = await run.tools.get("status").execute({}, WORKER);
+    const status = await run.tools.get("vault_status").execute({}, WORKER);
     expect(status.content).toContain("available");
     expect(status.metadata).toMatchObject({ available: true, count: 1 });
   });
@@ -188,14 +205,33 @@ describe("vault tools", () => {
     const run = harness(projectRoot);
     await registerVaultTools(run.ctx, chief);
     await expect(
-      run.tools.get("request").execute({ name: "OTHER", purpose: "no" }, WORKER),
+      run.tools.get("vault_request").execute({ name: "OTHER", purpose: "no" }, WORKER),
     ).rejects.toThrow(/Chief/);
-    await expect(run.tools.get("remove").execute({ name: "TEST_TOKEN" }, WORKER)).rejects.toThrow(
+    await expect(run.tools.get("vault_remove").execute({ name: "TEST_TOKEN" }, WORKER)).rejects.toThrow(
       /Chief/,
     );
-    const removed = await run.tools.get("remove").execute({ name: "TEST_TOKEN" }, CHIEF);
+    const removed = await run.tools.get("vault_remove").execute({ name: "TEST_TOKEN" }, CHIEF);
     expect(removed.content).toContain("removed TEST_TOKEN");
     expect(await listSecrets(projectRoot)).toEqual([]);
+  });
+
+  it("unlocks through a form and keeps the passphrase only in memory", async () => {
+    delete process.env.OH_MY_TEAM_SECRETS_PASSPHRASE;
+    const projectRoot = await project();
+    const run = harness(projectRoot, { formAnswer: PASS });
+    await registerVaultTools(run.ctx, chief);
+    const unlocked = await run.tools.get("vault_unlock").execute({}, CHIEF);
+    expect(unlocked.content).toContain("vault_unlock: available");
+    expect(JSON.stringify(unlocked)).not.toContain(PASS);
+    const status = await run.tools.get("vault_status").execute({}, WORKER);
+    expect(status.metadata).toMatchObject({ available: true, source: "session" });
+    expect(run.forms).toHaveLength(1);
+    const request = await run.tools.get("vault_request").execute(
+      { name: "API_TOKEN", purpose: "after unlock" },
+      CHIEF,
+    );
+    expect(request.content).toContain("saved API_TOKEN");
+    clearVaultSessionPassphrase();
   });
 
   it("reports locked without opening a form when no passphrase is configured", async () => {
@@ -203,7 +239,7 @@ describe("vault tools", () => {
     const projectRoot = await project();
     const run = harness(projectRoot);
     await registerVaultTools(run.ctx, chief);
-    const result = await run.tools.get("request").execute(
+    const result = await run.tools.get("vault_request").execute(
       { name: "API_TOKEN", purpose: "call the API" },
       CHIEF,
     );

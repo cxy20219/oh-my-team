@@ -12,7 +12,7 @@ function section(text: string, start: string, end: string): string {
 describe("prompt learning loop", () => {
   it("keeps the worker memory section short and complete", () => {
     const body = defaultBasePrompt();
-    const memory = section(body, "## 记忆与技能（主动沉淀）", "## 交付");
+    const memory = section(body, "## 记忆与技能（主动沉淀）", "## 隐私与密钥");
     expect(memory.length).toBeGreaterThan(100);
     expect(memory.length).toBeLessThanOrEqual(450);
     expect(memory).toContain("memory.recall");
@@ -37,7 +37,7 @@ describe("prompt learning loop", () => {
   });
 
   it("keeps the Chief learning section short and closed-loop", () => {
-    const memory = section(CHIEF_SYSTEM, "## 记忆与技能闭环", "## 不可违反");
+    const memory = section(CHIEF_SYSTEM, "## 记忆与技能闭环", "## 隐私与密钥");
     expect(memory.length).toBeGreaterThan(100);
     expect(memory.length).toBeLessThanOrEqual(450);
     expect(memory).toContain("memory.recall");
