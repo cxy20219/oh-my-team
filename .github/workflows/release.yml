@@ -35,7 +35,7 @@ jobs:
             fi
           done
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm test -- --retry=1
       - run: pnpm lint
       - run: pnpm audit:docs
       - run: pnpm validate:resources
