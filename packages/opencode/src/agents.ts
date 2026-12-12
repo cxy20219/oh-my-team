@@ -24,6 +24,10 @@ const BASE_AGENT_PERMISSIONS: RolePermission[] = [
   { action: "read", resource: "*.env.*", effect: "ask" },
   { action: "read", resource: "*.env.example", effect: "allow" },
   { action: "question", resource: "*", effect: "allow" },
+  // Every team agent may request a machine-local secret through the native
+  // masked prompt. The wildcard above already allows it; keep this explicit
+  // so tightening the wildcard does not silently remove the secret path.
+  { action: "request_secret", resource: "*", effect: "allow" },
   { action: "browser", resource: "*", effect: "deny" },
   { action: "skill", resource: "browser", effect: "deny" },
   { action: "subagent", resource: "*", effect: "deny" },
