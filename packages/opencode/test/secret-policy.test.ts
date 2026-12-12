@@ -124,5 +124,8 @@ describe("secret policy", () => {
         input: { command: "curl -X DELETE https://x/api/experimental/secret" },
       }),
     ).toThrow(/user-only/);
+    expect(() =>
+      callback!({ tool: "shell", input: { command: "sleep 60; echo waited" } }),
+    ).toThrow(/blocking sleep/);
   });
 });

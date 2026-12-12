@@ -50,6 +50,8 @@ import { registerMemoryTools } from "./memory-tools.js";
 import { registerLearningTools } from "./learning-tools.js";
 import { registerVaultTools } from "./vault-tools.js";
 import { registerSecretPolicy, registerSecretTools } from "./secret-policy.js";
+import { recoverMissingWorktrees } from "./worktree-recovery.js";
+import { syncRuntimePrompts } from "./prompt-sync.js";
 import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 import { clearLiveTools, liveTool, trackToolEvent } from "./live-tools.js";
 import {
@@ -281,6 +283,12 @@ async function installRuntime(
     }
   };
 
+  await run("prompt sync", async () => {
+    await syncRuntimePrompts(root);
+  });
+  await run("worktree recovery", async () => {
+    await recoverMissingWorktrees(ctx, root);
+  });
   await run("tool registration", () => registerTools(ctx, agentID));
   await run("secret policy registration", () => registerSecretPolicy(ctx));
   await run("secret tool registration", () => registerSecretTools(ctx));

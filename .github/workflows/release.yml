@@ -35,7 +35,7 @@ jobs:
           test "$CORE_VERSION" = "$PLUGIN_VERSION"
           test "$RELEASE_TAG" = "v${PLUGIN_VERSION}"
       - run: pnpm typecheck
-      - run: pnpm test -- --retry=1
+      - run: pnpm test -- --maxWorkers=1 --retry=1
       - run: pnpm lint
       - run: pnpm audit:docs
       - run: pnpm validate:resources

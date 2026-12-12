@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { applyShellPolicy } from "./shell-policy.js";
 import type { Ctx } from "./state-sync.js";
 
 const execFileAsync = promisify(execFile);
@@ -130,5 +131,6 @@ export async function registerSecretPolicy(ctx: Ctx): Promise<void> {
   if (typeof tool.hook !== "function") return;
   await tool.hook("execute.before", ({ tool: name, input }) => {
     applySecretPolicy(name, input);
+    applyShellPolicy(name, input);
   });
 }

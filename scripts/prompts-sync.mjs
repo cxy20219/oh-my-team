@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
@@ -95,6 +96,15 @@ function templateRole(name) {
     .sort((a, b) => b.length - a.length)[0];
 }
 
+function manifestKey(agentsDir, path) {
+  const rel = relative(agentsDir, path).split("\\").join("/");
+  if (rel === "base.md") return "base";
+  if (rel === "team-rules.md") return "teamRules";
+  if (rel === "chief/prompt.md") return "chief";
+  const match = /^([^/]+)\/prompt\.md$/.exec(rel);
+  return match ? `role:${match[1]}` : undefined;
+}
+
 async function main() {
   await assertRoot();
 
@@ -184,6 +194,17 @@ async function main() {
   for (const path of skipped) console.log(`skipped  ${label(path)} (no matching role template)`);
   console.log(
     `prompts: ${changed.length} changed, ${unchanged.length} unchanged, ${preserved.length} preserved, ${skipped.length} skipped (root=${root})`,
+  );
+
+  const defaults = {};
+  for (const target of targets) {
+    const key = manifestKey(agentsDir, target.path);
+    if (key) defaults[key] = createHash("sha256").update(target.content).digest("hex");
+  }
+  await writeFile(
+    join(agentsDir, ".prompt-sync.json"),
+    `${JSON.stringify({ version: 1, defaults }, null, 2)}\n`,
+    { encoding: "utf8", mode: 0o600 },
   );
 }
 
