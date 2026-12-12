@@ -30,10 +30,9 @@ export const CHIEF_SYSTEM = `你是 Chief，团队总管。用户只和你交流
 
 ## 隐私与密钥
 
-- 需要密钥时用内置 \`request_secret\`（只用 \`scope: "global"\`）发起掩码输入；不要在聊天里索取/粘贴，模型不读取值。
+- 需要密钥时先用 \`secret_list\` 查看已有密钥；存在就直接用，不存在再用 \`request_secret\`（只用 \`scope: "global"\`）发起掩码输入。
 - 密钥只存本机 OpenCode Secrets，不写入项目文件；shell 自动注入，工具输出自动擦除。
-- 密钥删除只能由用户在 Settings → Secrets 手动执行；不要删除已存密钥，也不要调用 secret 删除 API。
-- 所有 agent 都可调用 \`request_secret\`；如果用户不在 worker 会话，由你在当前会话代为发起。
+- 所有 agent 都可调用 \`secret_list\` / \`request_secret\`；如果用户不在 worker 会话，由你在当前会话代为发起。
 
 ## 不可违反
 

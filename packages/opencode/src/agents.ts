@@ -28,6 +28,7 @@ const BASE_AGENT_PERMISSIONS: RolePermission[] = [
   // masked prompt. The wildcard above already allows it; keep this explicit
   // so tightening the wildcard does not silently remove the secret path.
   { action: "request_secret", resource: "*", effect: "allow" },
+  { action: "secret_list", resource: "*", effect: "allow" },
   { action: "browser", resource: "*", effect: "deny" },
   { action: "skill", resource: "browser", effect: "deny" },
   { action: "subagent", resource: "*", effect: "deny" },

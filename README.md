@@ -192,11 +192,13 @@ values are write-only: Settings lists names and scope and allows rotation or
 deletion, but cannot reveal the value; rotate the secret to replace it.
 Deletion is user-only: agents have no delete tool and obvious shell delete
 commands are rejected. All
-team agents can call `request_secret`; it always uses machine-local `global`
-scope. This policy covers the tool call: manual Settings entries and the host
-secret API can still create project-scoped secrets, so global-only is a team
-convention, not a security boundary. Secrets are injected into shell commands
-and scrubbed from tool output.
+team agents can call `secret_list` to check stored names/scopes (never values)
+before asking for a secret; existing secrets are reused automatically.
+`request_secret` always uses machine-local `global` scope. This policy covers
+the tool call: manual Settings entries and the host secret API can still create
+project-scoped secrets, so global-only is a team convention, not a security
+boundary. Secrets are injected into shell commands and scrubbed from tool
+output.
 
 Plugin-created forms are **not** rendered by the desktop app's native secret
 input. On desktop, use `request_secret` or Settings › Secrets instead of a

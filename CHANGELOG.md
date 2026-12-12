@@ -4,6 +4,7 @@
 
 - Secret deletion is user-only: remove `vault_remove`, and reject obvious shell
   delete commands against the secret API.
+- Add `secret_list` so agents check existing secret names before prompting.
 
 ## 0.1.0
 

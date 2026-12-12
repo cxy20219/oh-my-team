@@ -3,8 +3,10 @@ import {
   SECRET_SCOPE,
   applySecretPolicy,
   forceSecretScope,
+  formatSecretList,
   isSecretDeleteCommand,
   registerSecretPolicy,
+  registerSecretTools,
 } from "../src/secret-policy.js";
 
 describe("secret policy", () => {
@@ -61,6 +63,40 @@ describe("secret policy", () => {
     ).toThrow(/user-only/);
     expect(() => applySecretPolicy("vault_remove", { name: "X" })).toThrow(/user-only/);
     expect(() => applySecretPolicy("shell", { command: "echo hello" })).not.toThrow();
+  });
+
+  it("formats stored names and scopes without values", () => {
+    const text = formatSecretList({
+      data: [
+        { name: "PROJECT_KEY", scope: "project", value: "do-not-print" },
+        { name: "GLOBAL_KEY", scope: "global", value: "also-secret" },
+      ],
+    });
+    expect(text).toContain("GLOBAL_KEY (global)");
+    expect(text).toContain("PROJECT_KEY (project)");
+    expect(text).not.toContain("do-not-print");
+    expect(text).not.toContain("also-secret");
+    expect(formatSecretList({ data: [] })).toBe("secret_list: no stored secrets");
+    expect(formatSecretList("bad")).toContain("could not read");
+  });
+
+  it("registers a read-only secret_list tool", async () => {
+    let added: {
+      execute: (input: unknown, context: unknown) => Promise<{ content: string }>;
+    } | undefined;
+    const ctx = {
+      tool: {
+        transform: async (callback: (editor: { add: (tool: unknown) => void }) => void) => {
+          callback({ add: (tool: unknown) => { added = tool as typeof added; } });
+        },
+      },
+    };
+    await registerSecretTools(ctx as never, async () => ({
+      data: [{ name: "API_KEY", scope: "global" }],
+    }));
+    expect(added).toBeDefined();
+    const result = await added!.execute({}, {});
+    expect(result.content).toContain("API_KEY (global)");
   });
 
   it("registers an execute.before hook that applies the policy", async () => {
