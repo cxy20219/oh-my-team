@@ -2,6 +2,7 @@ import {
   createTeamState,
   publishSessionState,
   readTeamState,
+  renderSessionStateDeltaForInstruction,
   renderSessionStateForInstruction,
   type TeamSession,
   type TeamState,
@@ -15,6 +16,22 @@ export type Ctx = Parameters<PluginDefinition["setup"]>[0];
 
 export const STATE_KEY = "oh-my-team.state";
 
+/** Append-only state deltas sort after STATE_KEY and include a reload-safe seq. */
+export const STATE_DELTA_RE = /^oh-my-team\.state\.(\d{10})\.delta$/;
+
+function stateDeltaKey(sequence: number): string {
+  return `${STATE_KEY}.${String(sequence).padStart(10, "0")}.delta`;
+}
+
+function maxStateDeltaSequence(entries: StateInstructionEntry[]): number {
+  let max = 0;
+  for (const entry of entries) {
+    const match = STATE_DELTA_RE.exec(entry.key);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return max;
+}
+
 /**
  * Last value successfully written for a session's state instruction. This is
  * only a process-local hint used to avoid re-putting an identical value (which
@@ -22,6 +39,7 @@ export const STATE_KEY = "oh-my-team.state";
  * still use the instruction entry list API.
  */
 const stateValues = new Map<string, string>();
+const stateQueues = new Map<string, Promise<void>>();
 const MAX_STATE_VALUES = 500;
 
 function stateValueKey(projectRoot: string, sessionID: string): string {
@@ -54,6 +72,43 @@ interface StateInstructionEntry {
   value: unknown;
 }
 
+function stateEntryApi(ctx: Ctx) {
+  return ctx.session.instructions.entry;
+}
+
+/** Serialize instruction writes per session so delta sequences never collide. */
+async function withStateQueue<T>(
+  projectRoot: string,
+  sessionID: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = stateValueKey(projectRoot, sessionID);
+  const previous = stateQueues.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  stateQueues.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (stateQueues.get(key) === tail) stateQueues.delete(key);
+  }
+}
+
+async function removeStateDeltas(
+  api: ReturnType<typeof stateEntryApi>,
+  sessionID: string,
+  entries: StateInstructionEntry[],
+): Promise<void> {
+  if (typeof api.remove !== "function") return;
+  for (const entry of entries) {
+    if (!STATE_DELTA_RE.test(entry.key)) continue;
+    await api.remove({ sessionID, key: entry.key }).catch(() => undefined);
+  }
+}
+
 /**
  * Put STATE_KEY only when its stable value actually changed. The process-local
  * cache is the fast path; when it is cold (for example after a plugin reload)
@@ -68,10 +123,13 @@ export async function putStateInstructionIfChanged(
   value: string,
 ): Promise<boolean> {
   if (cachedStateInstruction(projectRoot, sessionID) === value) return false;
-  const list = ctx.session.instructions.entry.list;
+  const api = stateEntryApi(ctx);
+  const list = api.list;
+  let existing: StateInstructionEntry[] | undefined;
   if (typeof list === "function") {
     try {
       const entries = (await list({ sessionID })) as StateInstructionEntry[];
+      existing = entries;
       const current = entries.find((entry) => entry.key === STATE_KEY);
       if (current && typeof current.value === "string") {
         rememberStateInstruction(projectRoot, sessionID, current.value);
@@ -81,13 +139,86 @@ export async function putStateInstructionIfChanged(
       // The host may not expose list; the process-local cache remains a hint.
     }
   }
-  await ctx.session.instructions.entry.put({
+  await api.put({
     sessionID,
     key: STATE_KEY,
     value,
   });
   rememberStateInstruction(projectRoot, sessionID, value);
+  if (existing) await removeStateDeltas(api, sessionID, existing);
   return true;
+}
+
+/**
+ * Append a state delta when the host can list and remove instruction entries.
+ * First write (or host without list/remove) falls back to the full baseline.
+ *
+ * The sequence is derived from every existing STATE_KEY.NNNNNNNNNN.delta key,
+ * so it survives reloads and never reuses a key on the same host. Delta keys
+ * sort after STATE_KEY and are thereby rendered after the baseline.
+ */
+export async function appendStateInstruction(
+  ctx: Ctx,
+  projectRoot: string,
+  sessionID: string,
+  baseline: string,
+  delta: string | undefined,
+): Promise<void> {
+  await withStateQueue(projectRoot, sessionID, async () => {
+    const api = stateEntryApi(ctx);
+    if (typeof api.list !== "function" || typeof api.remove !== "function") {
+      await putStateInstructionIfChanged(ctx, projectRoot, sessionID, baseline);
+      return;
+    }
+    let entries: StateInstructionEntry[];
+    try {
+      entries = (await api.list({ sessionID })) as StateInstructionEntry[];
+    } catch {
+      await putStateInstructionIfChanged(ctx, projectRoot, sessionID, baseline);
+      return;
+    }
+    const baselineEntry = entries.find((entry) => entry.key === STATE_KEY);
+    if (!baselineEntry) {
+      await api.put({ sessionID, key: STATE_KEY, value: baseline });
+      rememberStateInstruction(projectRoot, sessionID, baseline);
+      await removeStateDeltas(api, sessionID, entries);
+      return;
+    }
+    if (!delta) return;
+    const sequence = maxStateDeltaSequence(entries) + 1;
+    await api.put({
+      sessionID,
+      key: stateDeltaKey(sequence),
+      value: delta,
+    });
+  });
+}
+
+/**
+ * Host compaction invalidated the cache: replace the baseline with the current
+ * full view and drop every delta so the next turn starts from one snapshot.
+ */
+export async function rebuildStateInstructionAfterCompaction(
+  ctx: Ctx,
+  projectRoot: string,
+  sessionID: string,
+): Promise<void> {
+  const state = await readTeamState(projectRoot).catch(() => undefined);
+  if (!state) return;
+  const baseline = renderSessionStateForInstruction(state, sessionID);
+  await withStateQueue(projectRoot, sessionID, async () => {
+    const api = stateEntryApi(ctx);
+    await api.put({ sessionID, key: STATE_KEY, value: baseline });
+    rememberStateInstruction(projectRoot, sessionID, baseline);
+    if (typeof api.list !== "function") return;
+    let entries: StateInstructionEntry[];
+    try {
+      entries = (await api.list({ sessionID })) as StateInstructionEntry[];
+    } catch {
+      return;
+    }
+    await removeStateDeltas(api, sessionID, entries);
+  });
 }
 
 export async function loadOrCreateState(
@@ -161,16 +292,17 @@ export async function saveAndPublish(
   }
   if (!saved) return undefined;
   await publishSessionState(projectRoot, saved);
-  const ids = new Set(
-    sessionIDs.filter((id): id is string => Boolean(id)),
-  );
-  if (update !== false) {
-    for (const sessionID of changedSessionIDs(before, saved)) ids.add(sessionID);
-  }
+  const explicit = sessionIDs.filter((id): id is string => Boolean(id));
+  // update=false is used after markSession/send changed the target outside the
+  // mutator; treat the explicit target IDs as this turn's deltas.
+  const changed = update === false ? explicit : changedSessionIDs(before, saved);
+  const ids = new Set(explicit);
+  for (const sessionID of changed) ids.add(sessionID);
   for (const sessionID of ids) {
-    const value = renderSessionStateForInstruction(saved, sessionID);
+    const baseline = renderSessionStateForInstruction(saved, sessionID);
+    const delta = renderSessionStateDeltaForInstruction(saved, sessionID, changed);
     try {
-      await putStateInstructionIfChanged(ctx, projectRoot, sessionID, value);
+      await appendStateInstruction(ctx, projectRoot, sessionID, baseline, delta);
     } catch (error) {
       log(projectRoot, "ERROR", "state injection failed", { sessionID }, error);
       console.error(`[oh-my-team] failed to inject state into ${sessionID}`, error);

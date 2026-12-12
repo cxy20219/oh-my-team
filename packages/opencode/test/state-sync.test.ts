@@ -11,6 +11,11 @@ import {
   type TeamSession,
 } from "@oh-my-team/core";
 import { loadOrCreateState, saveAndPublish } from "../src/state-sync.js";
+import {
+  STATE_DELTA_RE,
+  STATE_KEY,
+  rebuildStateInstructionAfterCompaction,
+} from "../src/state-sync.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -59,6 +64,67 @@ function fakeCtx(
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
 });
+
+interface EntryHarness {
+  ctx: Ctx;
+  values: Map<string, string>;
+  puts: string[];
+  removes: string[];
+  get(sessionID: string, key: string): string | undefined;
+  keys(sessionID: string): string[];
+}
+
+function listCtx(
+  seed?: Map<string, string>,
+  options: { remove?: boolean } = {},
+): EntryHarness {
+  const values = seed ?? new Map<string, string>();
+  const puts: string[] = [];
+  const removes: string[] = [];
+  const storage = (sessionID: string, key: string) => `${sessionID}\u0000${key}`;
+  const entry = {
+    put: async (input: { sessionID: string; key: string; value: string }) => {
+      values.set(storage(input.sessionID, input.key), input.value);
+      puts.push(input.key);
+    },
+    list: async (input: { sessionID: string }) =>
+      [...values.entries()]
+        .filter(([key]) => key.startsWith(`${input.sessionID}\u0000`))
+        .map(([key, value]) => ({ key: key.slice(input.sessionID.length + 1), value })),
+  } as {
+    put: (input: { sessionID: string; key: string; value: string }) => Promise<void>;
+    list: (input: { sessionID: string }) => Promise<Array<{ key: string; value: string }>>;
+    remove?: (input: { sessionID: string; key: string }) => Promise<void>;
+  };
+  if (options.remove !== false) {
+    entry.remove = async (input: { sessionID: string; key: string }) => {
+      values.delete(storage(input.sessionID, input.key));
+      removes.push(input.key);
+    };
+  }
+  const ctx = {
+    location: { project: { canonical: "/tmp/state-delta" } },
+    session: {
+      get: async () => ({ time: { idle: 1 } }),
+      instructions: { entry },
+    },
+  } as unknown as Ctx;
+  return {
+    ctx,
+    values,
+    puts,
+    removes,
+    get(sessionID, key) {
+      return values.get(storage(sessionID, key));
+    },
+    keys(sessionID) {
+      return [...values.keys()]
+        .filter((key) => key.startsWith(`${sessionID}\u0000`))
+        .map((key) => key.slice(sessionID.length + 1));
+    },
+  };
+}
+
 
 describe("state sync", () => {
   it("creates state only when it is missing and rejects corrupt JSON (P2-1)", async () => {
@@ -222,6 +288,112 @@ describe("state sync", () => {
     values.length = 0;
     await saveAndPublish(ctx, project, false, ["ses_chief"]);
     expect(values).toEqual([]);
+  });
+
+  it("appends delta rows and rebuilds the baseline at compaction", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push(
+      { ...session("backend", "ses_backend"), current: "old" },
+      { ...session("frontend", "ses_frontend"), current: "front" },
+    );
+    await writeTeamState(project, state);
+    const h = listCtx();
+
+    await saveAndPublish(
+      h.ctx,
+      project,
+      (latest) => {
+        latest.sessions.find((entry) => entry.role === "backend")!.current = "one";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    expect(h.get("ses_chief", STATE_KEY)).toContain("| backend | backend |");
+    expect(h.keys("ses_chief").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+    expect(h.keys("ses_backend").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+
+    await saveAndPublish(
+      h.ctx,
+      project,
+      (latest) => {
+        latest.sessions.find((entry) => entry.role === "backend")!.current = "two";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    const chiefDeltaKey = h
+      .keys("ses_chief")
+      .find((key) => STATE_DELTA_RE.test(key))!;
+    const backendDeltaKey = h
+      .keys("ses_backend")
+      .find((key) => STATE_DELTA_RE.test(key))!;
+    expect(STATE_KEY < chiefDeltaKey).toBe(true);
+    expect(STATE_KEY < backendDeltaKey).toBe(true);
+    expect(h.get("ses_chief", chiefDeltaKey)).toContain("| backend | backend | ses_backend |");
+    expect(h.get("ses_chief", chiefDeltaKey)).not.toContain("| frontend | frontend |");
+    expect(h.get("ses_backend", backendDeltaKey)).toContain("| backend | running | two |");
+    expect(h.get("ses_backend", backendDeltaKey)).not.toContain("sessionID");
+    // The baseline stays byte-identical until compaction.
+    expect(h.get("ses_chief", STATE_KEY)).toContain("| backend |");
+    expect(h.get("ses_chief", STATE_KEY)).not.toContain("| backend | backend | ses_backend | running | two |");
+    expect(h.get("ses_backend", STATE_KEY)).not.toContain("| backend | running | two |");
+
+    // A reload re-reads existing keys; the next delta must not reuse sequence 1.
+    const reloaded = listCtx(h.values);
+    await saveAndPublish(
+      reloaded.ctx,
+      project,
+      (latest) => {
+        latest.sessions.find((entry) => entry.role === "backend")!.current = "three";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    const backendDeltas = reloaded
+      .keys("ses_backend")
+      .filter((key) => STATE_DELTA_RE.test(key))
+      .sort();
+    expect(backendDeltas).toHaveLength(2);
+    expect(backendDeltas[1]).toBe("oh-my-team.state.0000000002.delta");
+
+    await rebuildStateInstructionAfterCompaction(reloaded.ctx, project, "ses_backend");
+    expect(reloaded.keys("ses_backend").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+    expect(reloaded.get("ses_backend", STATE_KEY)).toContain("three");
+
+    await rebuildStateInstructionAfterCompaction(reloaded.ctx, project, "ses_chief");
+    expect(reloaded.keys("ses_chief").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+    expect(reloaded.get("ses_chief", STATE_KEY)).toContain("three");
+  });
+
+  it("falls back to a full baseline when the host cannot remove entries", async () => {
+    const project = await root();
+    const state = createTeamState(project, "main");
+    state.sessions.push(session("backend", "ses_backend"));
+    await writeTeamState(project, state);
+    const h = listCtx(undefined, { remove: false });
+
+    await saveAndPublish(
+      h.ctx,
+      project,
+      (latest) => {
+        latest.sessions[0]!.current = "one";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    await saveAndPublish(
+      h.ctx,
+      project,
+      (latest) => {
+        latest.sessions[0]!.current = "two";
+        return true;
+      },
+      ["ses_chief"],
+    );
+    expect(h.keys("ses_chief").filter((key) => STATE_DELTA_RE.test(key))).toEqual([]);
+    expect(h.get("ses_chief", STATE_KEY)).toContain("| backend | backend | ses_backend | running | two |");
+    expect(h.get("ses_backend", STATE_KEY)).toContain("| backend | running | two |");
   });
 
   it("applies tool writes to the latest state instead of a stale snapshot (P1-2)", async () => {
