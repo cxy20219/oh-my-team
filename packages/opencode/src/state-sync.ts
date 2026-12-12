@@ -106,9 +106,10 @@ export async function loadOrCreateState(
 }
 
 /**
- * Sessions whose coordination fields changed. `updatedAt`/`notifiedAt` are
- * deliberately ignored: rewriting an instruction for those would only break
- * the prompt cache without changing what the model needs to know.
+ * Sessions whose coordination fields changed. `updatedAt`/`notifiedAt`/
+ * `lastActivityAt` are deliberately ignored: rewriting an instruction for
+ * those would only break the prompt cache without changing what the model
+ * needs to know.
  */
 function changedSessionIDs(before: TeamState | undefined, after: TeamState): string[] {
   const previous = new Map<string, TeamSession>();

@@ -6,6 +6,7 @@ import {
   publishSessionState,
   readTeamState,
   renderSessionStateForInstruction,
+  type TeamSession,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
@@ -459,6 +460,17 @@ async function refreshPromptAfterCompaction(
 }
 
 /**
+ * A worker that was marked review/blocked can start another turn without an
+ * execution.started event (steer continuation). Activity after the last wake
+ * is the signal that a later idle/succeeded is a new completion, not a repeat.
+ */
+function activityAfterNotify(session: TeamSession): boolean {
+  if (!session.lastActivityAt) return false;
+  if (!session.notifiedAt) return true;
+  return Date.parse(session.lastActivityAt) > Date.parse(session.notifiedAt);
+}
+
+/**
  * Fallback for hosts that finish a worker's final message without emitting
  * session.idle/execution.succeeded. The normal event path still wins; this only
  * fills the gap after a short debounce and only while the worker is running.
@@ -471,8 +483,11 @@ async function checkCompletion(
 ): Promise<void> {
   const state = await readTeamState(root).catch(() => undefined);
   const session = state?.sessions.find((item) => item.sessionID === sessionID);
-  if (!state || !session || session.status !== "running") return;
+  if (!state || !session || session.status === "done") return;
   if (session.role === "chief" || sessionID === state.managerSessionID) return;
+  // A review/blocked session may have continued without an execution.started
+  // event; activity after the last wake reopens it for completion.
+  if (session.status !== "running" && !activityAfterNotify(session)) return;
   if (liveTool(sessionID)) return;
   const info = await ctx.session.get({ sessionID }).catch(() => undefined);
   if (!info) return;
@@ -548,6 +563,7 @@ async function handleEvent(
     if (session.status === "done") return false;
 
     const previous = session.status;
+    const reopened = activityAfterNotify(session);
     switch (event.type) {
       case "session.execution.started":
         session.status = "running";
@@ -555,37 +571,57 @@ async function handleEvent(
         // A new run is a new wake episode.
         delete session.notifiedAt;
         delete session.notifiedStatus;
+        session.lastActivityAt = nowIso();
+        break;
+      case "session.step.started":
+      case "session.text.started":
+      case "session.tool.input.started":
+      case "session.tool.called":
+        if (session.role === "chief" || session.sessionID === state.managerSessionID) {
+          return false;
+        }
+        // A steer continuation may skip execution.started. Any started step or
+        // tool is a new turn, so reopen the wake episode without touching the
+        // state instruction while running.
+        if (session.status !== "review" && session.status !== "blocked") return false;
+        session.status = "running";
+        session.blocker = "";
+        delete session.notifiedAt;
+        delete session.notifiedStatus;
+        session.lastActivityAt = nowIso();
         break;
       case "session.execution.succeeded":
         session.status = "review";
         session.blocker = "";
-        notify = previous === "running" || session.notifiedStatus !== "review";
+        notify = previous === "running" || session.notifiedStatus !== "review" || reopened;
         break;
       case "session.execution.failed":
         session.status = "blocked";
         session.blocker = "execution failed";
-        notify = previous === "running" || session.notifiedStatus !== "blocked";
+        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
         break;
       case "session.execution.interrupted":
         session.status = "blocked";
         session.blocker = "execution interrupted";
-        notify = previous === "running" || session.notifiedStatus !== "blocked";
+        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
         break;
       case "session.idle":
         if (session.status === "running") {
           session.status = "review";
+          notify = true;
+        } else if (session.status === "review" && reopened) {
           notify = true;
         }
         break;
       case "permission.asked":
         session.status = "blocked";
         session.blocker = "permission pending";
-        notify = previous === "running" || session.notifiedStatus !== "blocked";
+        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
         break;
       case "form.created":
         session.status = "blocked";
         session.blocker = "form pending";
-        notify = previous === "running" || session.notifiedStatus !== "blocked";
+        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
         break;
       default:
         return false;
