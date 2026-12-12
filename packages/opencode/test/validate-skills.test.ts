@@ -156,6 +156,24 @@ describe("validate-skills", () => {
     expect(result.json?.groups[0]?.errors.map((item) => item.code)).toContain("secret");
   });
 
+  it("passes when the project root has not been created yet", () => {
+    const base = mkdtempSync(join(tmpdir(), "oh-my-team-skills-"));
+    roots.push(base);
+    const project = join(base, "missing");
+    const result = run(project);
+    expect(result.status).toBe(0);
+    expect(result.json?.absent).toBe(true);
+    expect(result.json?.skills).toBe(0);
+  });
+
+  it("fails when the root exists without an agents directory", () => {
+    const project = mkdtempSync(join(tmpdir(), "oh-my-team-skills-"));
+    roots.push(project);
+    const result = run(project);
+    expect(result.status).toBe(1);
+    expect(result.json?.error).toContain("agents directory not found");
+  });
+
   it("turns section warnings into failures with --strict", () => {
     const project = fixture();
     write(project, "backend", "demo", {}, false);

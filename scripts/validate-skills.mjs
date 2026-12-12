@@ -376,6 +376,26 @@ async function main() {
     return;
   }
   const root = resolve(process.cwd(), options.root);
+  if (!existsSync(root)) {
+    // A fresh checkout has no project state yet; there is nothing to validate.
+    const result = {
+      ok: true,
+      strict: options.strict,
+      root,
+      skills: 0,
+      errors: 0,
+      warnings: 0,
+      groups: [],
+      absent: true,
+    };
+    if (options.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log("skills: 0, errors: 0, warnings: 0");
+      console.log(`validate-skills: ok (root not created yet: ${root})`);
+    }
+    return;
+  }
   if (!existsSync(join(root, "agents"))) {
     const result = {
       ok: false,
