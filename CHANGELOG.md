@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8
+
+- Fix `skills:validate` for a fresh checkout: a missing `.oh-my-team` root means
+  there is nothing to validate and no longer fails. A root that exists without
+  `agents/` still fails. The v0.1.7 release workflow failed on this gate, so
+  neither v0.1.6 nor v0.1.7 has a published release.
+
 ## 0.1.7
 
 - Fix `prompts:check` in a fresh checkout: runtime prompts absent from the
