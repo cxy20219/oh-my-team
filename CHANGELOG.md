@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.6
+
+- Fix: skill similarity is scored per field (title, description, combined, and
+  keywords when both sides have them) and takes the maximum, so extra keywords
+  no longer dilute a near-duplicate below the threshold. The promote threshold
+  is 0.55; curator still archives at 0.7.
+- Fix: the learning tools no longer collide with team/memory tool ids:
+  `merge` → `merge_skills`, `apply` → `apply_memory`. Duplicate `promote` /
+  `reject` registrations were removed, and a regression test asserts every
+  registered tool id is unique.
+
 ## 1.0.5
 
 Memory and skill lifecycle follow-up.
