@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.3
+
+Follow-up hardening from the v1.0.2 optimization list.
+
+- Add: corrupt `works.json` is quarantined to `works.json.corrupt-<stamp>` and
+  replaced by an empty state; invalid Work entries are dropped with a warning.
+- Add: terminal Works beyond `OH_MY_TEAM_ARCHIVE_KEEP` (default 200) are moved
+  to `works-archive.jsonl`; their attachment directories are removed.
+  `work_status` can still read archived Works (marked read-only).
+- Add: completion/failure notices are batched per caller within
+  `OH_MY_TEAM_WORK_NOTICE_MS` (default 2500 ms, 0 = immediate); ask/answer stay
+  immediate.
+- Fix: concurrent finish/fail handling for one session reuses the in-flight
+  call; the latest assistant text comes from the session snapshot first.
+- Fix: notifications, queue pumps and delegation validate the target session's
+  project, directory and top-level status; invalid targets are rejected or
+  skipped instead of steered into.
+- Fix: non-Chief requests no longer see manager tools (`work_delegate`,
+  `work_accept`, `work_cancel`, `work_answer`, `team_plan`, `team_spawn`,
+  `team_verify`, `team_merge`, `team_cleanup`).
+- Fix: `team_verify({ workId })` only applies to running/waiting/review Works.
+- Change: `.env.example`/`.env.sample`/`.env.template` are allowed as
+  attachments; `.env*`, `*.pem`, `*.key`, `secrets.*`, `.secrets*`, `id_rsa`
+  and `id_ed25519` are refused.
+- Add: optional image downscaling through a dynamically loaded `sharp`
+  (skipped when unavailable); `OH_MY_TEAM_IMAGE_MAX_EDGE` (default 1568, 0
+  disables).
+- Fix: recursive directory removals retry on transient `ENOTEMPTY`-class
+  errors.
+
 ## 1.0.2
 
 Security and stability hardening from the v1.0.1 multi-angle review.
