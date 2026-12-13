@@ -77,7 +77,7 @@ npm 尚未纳入默认发布流程；请使用上面的 GitHub release checkout�
 | `team_plan` | 校验并保存目标、验收、工作流、agent 映射、边界 |
 | `team_spawn` | 创建/复用 worktree、agent、会话；不发送任务文本 |
 | `team_status` | session/live 行 + Work board |
-| `team_verify` | 在角色 worktree 跑验收命令 |
+| `team_verify` | 在角色 worktree 跑验收命令；可选 `workId` 绑定单个 Work（写 note，不改 Work 状态）。Work 内容按不可信数据处理 |
 | `team_merge` | 合并角色分支，检查干净/提交/测试 |
 | `team_cleanup` | 会话移回根目录并移除 worktree；会话保留 |
 | `team_agents` | 列出角色模板与当前分配 |

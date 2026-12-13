@@ -31,7 +31,7 @@ import {
   readAssistantSnapshot,
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
-import { readWorks } from "./works-store.js";
+import { readWorks, appendWorkNote, findWork } from "./works-store.js";
 import { renderWorkBoard } from "./work-board.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
@@ -177,6 +177,7 @@ const verifySchema = {
     commands: { type: "array", items: { type: "string" }, maxItems: 50 },
     timeoutMs: { type: "number" },
     maxChars: { type: "number" },
+    workId: { type: "string" },
   },
   required: ["commands"],
   additionalProperties: false,
@@ -728,6 +729,7 @@ export async function registerTools(
           commands: string[];
           timeoutMs?: number;
           maxChars?: unknown;
+          workId?: string;
         };
         const maxChars = charLimit(value.maxChars, VERIFY_DEFAULT_MAX_CHARS);
         if (!Array.isArray(value.commands) || value.commands.length === 0) {
@@ -736,12 +738,24 @@ export async function registerTools(
         if (value.commands.length > 50) {
           throw new Error("verify supports at most 50 commands");
         }
+        const bound = value.workId ? await findWork(root, value.workId) : undefined;
+        if (value.workId && !bound) throw new Error(`work not found: ${value.workId}`);
+        if (bound && value.roles?.length && !value.roles.includes(bound.toRole)) {
+          throw new Error(
+            `roles must include ${bound.toRole} for work #${bound.ref}`,
+          );
+        }
         const state = await readTeamState(root);
-        const selected =
-          value.roles && value.roles.length > 0
+        const selected = bound
+          ? state.sessions.filter((session) => session.role === bound.toRole)
+          : value.roles && value.roles.length > 0
             ? state.sessions.filter((session) => value.roles!.includes(session.role))
             : state.sessions;
-        if (selected.length === 0) throw new Error("no team sessions to verify");
+        if (selected.length === 0) {
+          throw new Error(
+            bound ? `no team session for work #${bound.ref}` : "no team sessions to verify",
+          );
+        }
         const timeoutMs = Math.min(Math.max(value.timeoutMs ?? 300_000, 1_000), 1_800_000);
         const notes: string[] = [];
         const issues: string[] = [];
@@ -813,15 +827,34 @@ export async function registerTools(
           },
           context.sessionID,
         );
+        if (bound) {
+          const note =
+            issues.length === 0
+              ? `verify ok (${value.commands.length} command(s))`
+              : `verify failed: ${issues[0] ?? "unknown failure"}`;
+          await appendWorkNote(root, bound.id, {
+            fromRole: "chief",
+            text: note,
+            at: nowIso(),
+          }).catch((error) => {
+            log(root, "WARN", "verify work note failed", { ref: bound.ref }, error);
+          });
+        }
         return {
           content: clipText(
-            `verify:${issues.length === 0 ? " ok" : " issues"}\n${notes.join("\n")}${
+            `verify:${issues.length === 0 ? " ok" : " issues"}${
+              bound ? `\nbound to #${bound.ref}` : ""
+            }\n${notes.join("\n")}${
               issues.length > 0 ? `\nissues:\n${issues.join("\n")}` : ""
             }\n${summary}`,
             maxChars,
             "verify truncated",
           ),
-          metadata: { notes, issues },
+          metadata: {
+            notes,
+            issues,
+            ...(bound ? { bound: bound.ref } : {}),
+          },
         };
       },
     });
