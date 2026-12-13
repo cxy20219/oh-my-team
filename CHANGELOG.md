@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15
+
+- Attachment forwarding now carries a short context header: the original user
+  request, the Chief's last analysis/decision, and the forwarded file list.
+  Applies to `team_send` / `team_spawn` only when files are sent; context is
+  bounded and credential-looking text is omitted.
+
 ## 0.1.14
 
 - Bound append-only state history: after 20 state deltas or 8000 characters,

@@ -38,7 +38,7 @@ import {
   recordAssistantSnapshot,
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
-import { callerAttachments } from "./attachments.js";
+import { callerForward, forwardPrompt } from "./attachments.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
   commitsAhead,
@@ -635,10 +635,15 @@ export async function registerTools(
         const plannedRoles = new Set(
           plan?.plan.workstreams.map((workstream) => workstream.role) ?? [],
         );
+        const needsForward = value.sessions.some(
+          (spec) => files((spec as { files?: unknown }).files).length > 0,
+        );
+        const forward =
+          value.forwardAttachments === false && !needsForward
+            ? { attachments: [] }
+            : await callerForward(ctx, context.sessionID, root);
         const forwarded =
-          value.forwardAttachments === false
-            ? []
-            : await callerAttachments(ctx, context.sessionID, root);
+          value.forwardAttachments === false ? [] : forward.attachments;
 
         for (const spec of value.sessions) {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
@@ -734,12 +739,13 @@ export async function registerTools(
           plannedEntries.set(spec.role, entry);
           lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
           const explicit = files(spec.files);
+          const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
           prepared.push({
             role: spec.role,
             sessionID,
             agentID: ensured.agentID,
-            prompt: spec.prompt,
-            files: dedupeFiles(explicit.length > 0 ? explicit : forwarded),
+            prompt: forwardPrompt(spec.prompt, forward, promptFiles),
+            files: promptFiles,
             task: entry.current,
           });
         }
@@ -1564,11 +1570,16 @@ export async function registerTools(
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
         await ensureProjectSession(ctx, session.sessionID, root);
         const explicit = files(value.files);
+        const forward =
+          explicit.length > 0 || value.forwardAttachments !== false
+            ? await callerForward(ctx, context.sessionID, root)
+            : { attachments: [] };
         const forwarded =
           explicit.length === 0 && value.forwardAttachments !== false
-            ? await callerAttachments(ctx, context.sessionID, root)
+            ? forward.attachments
             : [];
         const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
+        const promptText = forwardPrompt(value.text, forward, promptFiles);
         const promptedAt = nowIso();
         // Mark running before sending so an immediate completion event is not
         // overwritten by a later write based on this call's earlier snapshot.
@@ -1581,7 +1592,7 @@ export async function registerTools(
         try {
           await ctx.session.prompt({
             sessionID: session.sessionID,
-            text: value.text,
+            text: promptText,
             delivery: "steer",
             ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
             metadata: {

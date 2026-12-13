@@ -45,6 +45,7 @@ function session(
 function harness(projectRoot: string) {
   const tools = new Map<string, any>();
   const puts: Array<{ sessionID: string; key: string; value: string }> = [];
+  const prompts: Array<Record<string, unknown>> = [];
   const sessions = new Map<string, any>();
   sessions.set("ses_chief", {
     projectID: "proj_token",
@@ -75,7 +76,9 @@ function harness(projectRoot: string) {
         if (!info) throw new Error(`session not found: ${sessionID}`);
         return info;
       },
-      prompt: async () => undefined,
+      prompt: async (input: Record<string, unknown>) => {
+        prompts.push(input);
+      },
       move: async () => undefined,
       context: async () => [],
       instructions: {
@@ -98,7 +101,7 @@ function harness(projectRoot: string) {
       reply: async () => undefined,
     },
   } as unknown as Ctx;
-  return { ctx, tools, puts, sessions };
+  return { ctx, tools, puts, sessions, prompts };
 }
 
 const CHIEF = { sessionID: "ses_chief", agent: "chief" };
@@ -154,6 +157,45 @@ describe("tool results stay compact", () => {
     expect(cleaned.content).not.toContain("# Team State");
     expect(cleaned.content).toContain("cleanup: ok");
     expect(cleaned.content).toContain("state: 1 session(s)");
+  });
+
+  it("adds the original request and Chief analysis when forwarding attachments", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    (run.ctx.session as unknown as {
+      context: (input: { sessionID: string }) => Promise<unknown[]>;
+    }).context = async () => [
+      {
+        type: "user",
+        text: "授权为什么弹两次，把第二次弹窗去掉可以吗",
+        files: [
+          {
+            data: "aGVsbG8=",
+            mime: "image/png",
+            source: { type: "inline" },
+            name: "image.png",
+          },
+        ],
+      },
+      { type: "assistant", text: "两个弹窗职责不同，不建议直接删除原生弹窗。" },
+    ];
+    await registerTools(run.ctx);
+
+    await run.tools.get("send").execute(
+      { role: "backend", text: "请评估并给方案", forwardAttachments: true },
+      CHIEF,
+    );
+    expect(run.prompts).toHaveLength(1);
+    const text = String(run.prompts[0]?.text ?? "");
+    expect(text).toContain("用户原始请求：授权为什么弹两次");
+    expect(text).toContain("Chief 的分析/结论：两个弹窗职责不同");
+    expect(text).toContain("image.png");
+    expect(text).toContain("请评估并给方案");
+    expect(run.prompts[0]?.files).toHaveLength(1);
   });
 
   it("does not echo the full state table from spawn", async () => {
