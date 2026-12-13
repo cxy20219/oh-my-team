@@ -7,7 +7,7 @@ import {
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
-import { failActiveWork, finishActiveWork, registerWorkTools } from "./works-tools.js";
+import { failActiveWork, finishActiveWork, pumpQueuedWork, registerWorkTools } from "./works-tools.js";
 import {
   CHIEF_COLOR,
   CHIEF_DESCRIPTION,
@@ -575,6 +575,15 @@ async function handleEvent(ctx: Ctx, root: string, event: EventLike): Promise<vo
     await finishActiveWork(ctx, root, sessionID).catch((error) => {
       log(root, "WARN", "work finish failed", { sessionID }, error);
     });
+    if (event.type === "session.idle") {
+      const state = await readTeamState(root).catch(() => undefined);
+      const session = state?.sessions.find((item) => item.sessionID === sessionID);
+      if (session) {
+        await pumpQueuedWork(ctx, root, session.role).catch((error) => {
+          log(root, "WARN", "work queue pump failed", { sessionID }, error);
+        });
+      }
+    }
     return;
   }
   if (

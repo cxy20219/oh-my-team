@@ -225,7 +225,8 @@ describe("work tools", () => {
     expect(cancelled.content).toContain("cancelled #W2");
     state = await readWorks(project);
     expect(state.works.find((work) => work.ref === "W2")?.status).toBe("cancelled");
-    expect(run.prompts.some((prompt) => prompt.text.includes("cancelled"))).toBe(true);
+    // Cancelling must not inject a message that could be mistaken for the next Work.
+    expect(run.prompts.some((prompt) => prompt.text.includes("cancelled"))).toBe(false);
   });
 
   it("marks a failed Work and wakes the caller", async () => {

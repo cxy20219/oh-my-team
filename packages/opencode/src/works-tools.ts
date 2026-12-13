@@ -361,6 +361,17 @@ export async function pumpQueuedWork(
       (work.status === "running" || work.status === "waiting_input"),
   );
   if (busy) return undefined;
+  const get = ctx.session.get;
+  if (typeof get === "function") {
+    const info = await get({ sessionID: session.sessionID }).catch(() => undefined);
+    const idle = info?.time?.idle;
+    const hostBusy = info?.time?.busy;
+    // Do not steer the next Work into a session that is still finishing the
+    // previous turn; the next session.idle event will pump it.
+    if (hostBusy !== undefined && (idle === undefined || idle < hostBusy)) {
+      return undefined;
+    }
+  }
   for (const candidate of await listQueuedWorks(root, toRole)) {
     const work = await transitionWork(
       root,
@@ -818,12 +829,19 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
             current: `cancelled #${work.ref}`,
           });
         }
-        const reason = value.reason ? `: ${clip(oneLine(value.reason), 300)}` : "";
-        await promptRole(ctx, root, work.toRole, `[Work #${work.ref}] cancelled${reason}`, {
-          work: work.id,
-          ref: work.ref,
-          cancelled: true,
-        });
+        // Cancelling must not inject a message into the worker's next turn:
+        // that text can be mistaken for the next Work's instruction. Stop the
+        // running turn instead when the host supports it.
+        const interrupt = (
+          ctx.session as unknown as {
+            interrupt?: (input: { sessionID: string }) => Promise<unknown>;
+          }
+        ).interrupt;
+        if (work.sessionID && work.status === "running" && typeof interrupt === "function") {
+          await interrupt({ sessionID: work.sessionID }).catch((error) => {
+            log(root, "WARN", "work cancel interrupt failed", { ref: work.ref }, error);
+          });
+        }
         return {
           content: `cancelled #${work.ref}`,
           metadata: { work: work.id, ref: work.ref, status: "cancelled" },
