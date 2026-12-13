@@ -11,6 +11,7 @@ import {
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
+import { failActiveWork, finishActiveWork, registerWorkTools } from "./works-tools.js";
 import {
   CHIEF_COLOR,
   CHIEF_DESCRIPTION,
@@ -55,14 +56,11 @@ import { registerSecretPolicy, registerSecretTools } from "./secret-policy.js";
 import { recoverMissingWorktrees } from "./worktree-recovery.js";
 import { syncRuntimePrompts } from "./prompt-sync.js";
 import { publishPolicyInstructions, removePolicyInstruction } from "./policy-instruction.js";
-import { WakeNotifier, wakeOnDoneEnabled } from "./wake.js";
 import { clearLiveTools, liveTool, trackToolEvent } from "./live-tools.js";
 import {
   cancelCompletion,
   clearCompletionTimers,
-  lastAssistantFinal,
   scheduleCompletion,
-  type CompletionMessage,
 } from "./completion.js";
 
 function projectRoot(ctx: Ctx): string {
@@ -293,6 +291,7 @@ async function installRuntime(
     await recoverMissingWorktrees(ctx, root);
   });
   await run("tool registration", () => registerTools(ctx, agentID));
+  await run("work tool registration", () => registerWorkTools(ctx, agentID));
   await run("secret policy registration", () => registerSecretPolicy(ctx));
   await run("secret tool registration", () => registerSecretTools(ctx));
   await run("memory tool registration", () => registerMemoryTools(ctx, agentID));
@@ -461,17 +460,6 @@ async function refreshPromptAfterCompaction(
 }
 
 /**
- * A worker that was marked review/blocked can start another turn without an
- * execution.started event (steer continuation). Activity after the last wake
- * is the signal that a later idle/succeeded is a new completion, not a repeat.
- */
-function activityAfterNotify(session: TeamSession): boolean {
-  if (!session.lastActivityAt) return false;
-  if (!session.notifiedAt) return true;
-  return Date.parse(session.lastActivityAt) > Date.parse(session.notifiedAt);
-}
-
-/**
  * Host compaction is the one safe point to replace append-only context:
  * refresh the system prompt, rebuild memory/skills/state snapshots, and drop
  * recall so the next turn recomputes it.
@@ -524,56 +512,29 @@ async function refreshContextAfterCompaction(
 }
 
 /**
- * Fallback for hosts that finish a worker's final message without emitting
- * session.idle/execution.succeeded. The normal event path still wins; this only
- * fills the gap after a short debounce and only while the worker is running.
+ * Fallback for hosts that finish a worker without session.idle /
+ * execution.succeeded: close the active Work only when the session is really
+ * idle. Work status is the only dedupe key; there is no session-status replay.
  */
-async function checkCompletion(
-  ctx: Ctx,
-  root: string,
-  sessionID: string,
-  wake?: WakeNotifier,
-): Promise<void> {
-  const state = await readTeamState(root).catch(() => undefined);
-  const session = state?.sessions.find((item) => item.sessionID === sessionID);
-  if (!state || !session || session.status === "done") return;
-  if (session.role === "chief" || sessionID === state.managerSessionID) return;
-  // A review/blocked session may have continued without an execution.started
-  // event; activity after the last wake reopens it for completion.
-  if (session.status !== "running" && !activityAfterNotify(session)) return;
+async function checkCompletion(ctx: Ctx, root: string, sessionID: string): Promise<void> {
   if (liveTool(sessionID)) return;
   const info = await ctx.session.get({ sessionID }).catch(() => undefined);
   if (!info) return;
-  // A stale outcome from the previous run must not complete a session that is
-  // busy again; the host's busy/idle pair is the only reliable current signal.
   const idle = info.time?.idle;
   const busy = info.time?.busy;
   if (busy !== undefined && (idle === undefined || idle < busy)) return;
-  if (info.outcome === "succeeded") {
-    return handleEvent(ctx, root, { type: "session.execution.succeeded", data: { sessionID } }, wake);
-  }
   if (info.outcome === "failed") {
-    return handleEvent(ctx, root, { type: "session.execution.failed", data: { sessionID } }, wake);
+    await failActiveWork(ctx, root, sessionID, "execution failed");
+    return;
   }
   if (info.outcome === "interrupted") {
-    return handleEvent(ctx, root, { type: "session.execution.interrupted", data: { sessionID } }, wake);
+    await failActiveWork(ctx, root, sessionID, "execution interrupted");
+    return;
   }
-  const promptedAt = session.promptedAt ? Date.parse(session.promptedAt) : 0;
-  if (info.time.idle !== undefined && (promptedAt === 0 || info.time.idle >= promptedAt)) {
-    return handleEvent(ctx, root, { type: "session.idle", data: { sessionID } }, wake);
-  }
-  const messages = await ctx.session.context({ sessionID }).catch(() => undefined);
-  if (messages && lastAssistantFinal(messages as CompletionMessage[])) {
-    return handleEvent(ctx, root, { type: "session.idle", data: { sessionID } }, wake);
-  }
+  await finishActiveWork(ctx, root, sessionID);
 }
 
-async function handleEvent(
-  ctx: Ctx,
-  root: string,
-  event: EventLike,
-  wake?: WakeNotifier,
-): Promise<void> {
+async function handleEvent(ctx: Ctx, root: string, event: EventLike): Promise<void> {
   const sessionID = event.data?.sessionID;
   if (!sessionID) return;
   trackToolEvent(event);
@@ -581,6 +542,9 @@ async function handleEvent(
     cancelCompletion(sessionID);
     forgetAssistantSnapshot(sessionID);
     invalidateRoleSessionCache(root);
+    await failActiveWork(ctx, root, sessionID, "session deleted").catch((error) => {
+      log(root, "WARN", "work cleanup failed", { sessionID }, error);
+    });
     await deleteSnapshot(root, sessionID).catch((error) => {
       log(root, "ERROR", "snapshot cleanup failed", { sessionID }, error);
     });
@@ -610,158 +574,35 @@ async function handleEvent(
     event.type === "session.tool.failed"
   ) {
     scheduleCompletion(sessionID, () => {
-      void checkCompletion(ctx, root, sessionID, wake);
+      void checkCompletion(ctx, root, sessionID);
     });
   }
-  let notify = false;
-  const saved = await updateTeamState(root, (state) => {
-    const session = state.sessions.find((item) => item.sessionID === sessionID);
-    if (!session) return false;
-    if (!session.promptedAt) return false;
-    if (session.status === "done") return false;
-
-    const previous = session.status;
-    const reopened = activityAfterNotify(session);
-    switch (event.type) {
-      case "session.execution.started":
-        session.status = "running";
-        session.blocker = "";
-        // A new run is a new wake episode.
-        delete session.notifiedAt;
-        delete session.notifiedStatus;
-        session.lastActivityAt = nowIso();
-        break;
-      case "session.step.started":
-      case "session.text.started":
-      case "session.tool.input.started":
-      case "session.tool.called":
-        if (session.role === "chief" || session.sessionID === state.managerSessionID) {
-          return false;
-        }
-        // A steer continuation may skip execution.started. Any started step or
-        // tool is a new turn, so reopen the wake episode without touching the
-        // state instruction while running.
-        if (session.status !== "review" && session.status !== "blocked") return false;
-        session.status = "running";
-        session.blocker = "";
-        delete session.notifiedAt;
-        delete session.notifiedStatus;
-        session.lastActivityAt = nowIso();
-        break;
-      case "session.execution.succeeded":
-        session.status = "review";
-        session.blocker = "";
-        notify = previous === "running" || session.notifiedStatus !== "review" || reopened;
-        break;
-      case "session.execution.failed":
-        session.status = "blocked";
-        session.blocker = "execution failed";
-        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
-        break;
-      case "session.execution.interrupted":
-        session.status = "blocked";
-        session.blocker = "execution interrupted";
-        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
-        break;
-      case "session.idle":
-        if (session.status === "running") {
-          session.status = "review";
-          notify = true;
-        } else if (session.status === "review" && reopened) {
-          notify = true;
-        }
-        break;
-      case "permission.asked":
-        session.status = "blocked";
-        session.blocker = "permission pending";
-        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
-        break;
-      case "form.created":
-        session.status = "blocked";
-        session.blocker = "form pending";
-        notify = previous === "running" || session.notifiedStatus !== "blocked" || reopened;
-        break;
-      default:
-        return false;
-    }
-    if (notify) {
-      session.notifiedStatus = session.status === "blocked" ? "blocked" : "review";
-      session.notifiedAt = nowIso();
-    }
-    session.updatedAt = nowIso();
-    return true;
-  });
-  if (!saved) return;
-  const outcome =
-    event.type === "session.execution.succeeded"
-      ? ("success" as const)
-      : event.type === "session.execution.failed" ||
-          event.type === "session.execution.interrupted"
-        ? ("failure" as const)
-        : undefined;
-  if (outcome) {
-    const session = saved.sessions.find((item) => item.sessionID === sessionID);
-    if (session) {
-      await recordSkillOutcome(root, session.role, outcome, {
-        sessionID,
-        onlyRead: true,
-      }).catch((error) => {
-        log(root, "WARN", "skill outcome record failed", { sessionID, outcome }, error);
-      });
-    }
+  if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
+    await finishActiveWork(ctx, root, sessionID).catch((error) => {
+      log(root, "WARN", "work finish failed", { sessionID }, error);
+    });
+    return;
   }
-  await publishSessionState(root, saved);
-  const updated = saved.sessions.find((item) => item.sessionID === sessionID);
-  if (!updated) return;
-  // Worker timers flip running→review/blocked, and each write busts the
-  // prompt prefix cache. `execution.started` only updates state and the
-  // published file; review/blocked/done still refresh the instruction.
-  // A chief-role session (legacy state) keeps every status write.
-  if (updated.role === "chief" || updated.status !== "running") {
-    await appendStateInstruction(
-      ctx,
-      root,
-      sessionID,
-      renderSessionStateForInstruction(saved, sessionID),
-      renderSessionStateDeltaForInstruction(saved, sessionID, [sessionID]),
-    );
+  if (
+    event.type === "session.execution.failed" ||
+    event.type === "session.execution.interrupted"
+  ) {
+    const reason =
+      event.type === "session.execution.failed"
+        ? "execution failed"
+        : "execution interrupted";
+    await failActiveWork(ctx, root, sessionID, reason).catch((error) => {
+      log(root, "WARN", "work failure failed", { sessionID }, error);
+    });
   }
-  if (!notify || !wake) return;
-  try {
-    wake.record([updated], saved.managerSessionID);
-  } catch (error) {
-    log(root, "ERROR", "wake notification enqueue failed", { sessionID }, error);
-  }
-}
-
-export function createWakeNotifier(
-  ctx: Ctx,
-  root: string,
-  windowMs?: number,
-): WakeNotifier | undefined {
-  if (!wakeOnDoneEnabled(ctx.options as Record<string, unknown>)) return undefined;
-  return new WakeNotifier({
-    root,
-    ...(windowMs !== undefined ? { windowMs } : {}),
-    send: async ({ managerSessionID, text }) => {
-      await ctx.session.prompt({
-        sessionID: managerSessionID,
-        text,
-        delivery: "steer",
-        metadata: { "oh-my-team": { wake: true } },
-      });
-    },
-  });
 }
 
 export async function watchEvents(
   ctx: Ctx,
   root: string,
   controller: AbortController,
-  wake?: WakeNotifier,
 ): Promise<void> {
   let queue: Promise<void> = Promise.resolve();
-  const notifier = wake ?? createWakeNotifier(ctx, root);
   const events = ctx.event.subscribe({
     types: [
       "session.execution.started",
@@ -789,7 +630,7 @@ export async function watchEvents(
       const typed = event as EventLike;
       queue = queue
         .then(async () => {
-          await handleEvent(ctx, root, typed, notifier);
+          await handleEvent(ctx, root, typed);
         })
         .catch((error) => {
           log(root, "ERROR", "event sync failed", undefined, error);
@@ -797,7 +638,7 @@ export async function watchEvents(
         });
     }
   } finally {
-    notifier?.dispose();
+    // Work notifications are direct steer prompts; no notifier state to flush.
   }
 }
 

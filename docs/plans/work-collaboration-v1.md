@@ -33,7 +33,6 @@ interface WorkAttachment {
 interface Work {
   id: string;
   ref: string;                 // W1, W2...
-  parentId?: string;
   fromRole: string;
   toRole: string;
   goal: string;
@@ -46,8 +45,6 @@ interface Work {
   question?: string;
   answer?: string;
   requestId?: string;
-  followUpTo?: string;
-  deliverTo: "caller" | "user";
   when: "now" | "queue";
   sessionID?: string;
   createdAt: string;
@@ -74,8 +71,7 @@ interface Work {
 
 ```text
 work_delegate({ to, goal, background, acceptance, boundaries?,
-                attachments?, attachmentNames?, followUpTo?,
-                requestId?, deliverTo?, when? })
+                attachments?, attachmentNames?, requestId?, when? })
 work_ask({ question, workId? })
 work_answer({ answer, workId? })
 work_cancel({ workId, reason? })
@@ -89,10 +85,11 @@ work_status({ workId? })
 - `attachments`：显式 `{name, purpose?, path?}`；`attachmentNames`：从**当前 user 消息**解析。
 - 没有附件就是没有；不自动回看历史。
 - `requestId`：幂等键；重复返回已有 Work。
-- `deliverTo=user`：worker 直接回复用户（可选）。
-- `when=queue`：worker 忙时排队。
+- `work_delegate` 仅 Chief 可调用；worker 只能 `work_ask / work_note / work_status`（只看自己的 Work）。
+- `when=queue`：worker 忙时排队；busy = running 或 waiting_input，review 不阻塞新 Work。
 - `work_ask` 只允许当前 active Work 的 assignee；`work_answer` 只允许 caller。
 - `work_accept` 只允许 caller/Chief，把 review 的 Work 置为 done；`work_cancel` 只允许 caller 或 Chief。
+- v1 不做 parent/child、followUpTo、deliverTo=user；这些留到后续版本。
 - `work_note` 单向记录，不唤醒。
 
 ### 3.2 保留/改造
@@ -174,7 +171,7 @@ queued -> running -> waiting_input -> running -> review -> done
 
 - Session 仍是执行器；`state.json` 保留 role、agent、worktree、sessionID、status。
 - `current` 从 active Work.goal 派生；status 跟随 Work（queued/running/waiting_input/review/done）。
-- `SESSION_STATE.md` 改为 Work board（人类可读），由 work store 生成；不再作为 instruction 注入。
+- `SESSION_STATE.md` 保留 session 状态；`work_status` 提供 Work board。work store 不覆盖该文件。
 - `team_status` 返回 session + work board 摘要；`work_status` 返回单个 Work 详情/结果。
 
 ## 9. 事件映射
@@ -208,7 +205,7 @@ packages/opencode/src/prompts.ts           # WORKER_RULES
 3. worker 忙时 `when=queue` → 排队；完成后自动执行。
 4. `work_ask` → caller 唤醒 → `work_answer` → worker 继续。
 5. 重复 `requestId` → 只产生一个 Work。
-6. 父/子 Work → 子结果返回 caller；禁止派回等待中的祖先。
+6. work_ask/answer 的权限与恢复（v1 不做 parent/child）。
 7. 重启恢复 queued/running Work；不重复执行 done。
 8. 删除旧工具后 typecheck/lint/test/prompts/skills/audit 全绿。
 9. Prompt cache：TEAM/role rules 稳定；信封只追加；compaction 后完整重建。

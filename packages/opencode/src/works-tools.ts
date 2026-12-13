@@ -226,14 +226,23 @@ function workDetail(work: Work): string {
   ].join("\n");
 }
 
-async function latestAssistantText(ctx: Ctx, sessionID: string): Promise<string | undefined> {
+interface LatestAssistant {
+  text: string;
+  at?: string;
+}
+
+async function latestAssistant(
+  ctx: Ctx,
+  sessionID: string,
+): Promise<LatestAssistant | undefined> {
   try {
     const messages = await ctx.session.context({ sessionID });
     for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index] as {
+      const message = messages[index] as unknown as {
         type?: string;
         text?: string;
         content?: Array<{ type?: string; text?: string }>;
+        time?: { completed?: number | string; created?: number | string };
       };
       if (message?.type !== "assistant") continue;
       const text = (
@@ -243,12 +252,27 @@ async function latestAssistantText(ctx: Ctx, sessionID: string): Promise<string 
           .map((part) => part.text ?? "")
           .join("\n")
       ).trim();
-      if (text) return text;
+      const rawAt = message.time?.completed ?? message.time?.created;
+      const at =
+        typeof rawAt === "number"
+          ? new Date(rawAt).toISOString()
+          : typeof rawAt === "string"
+            ? rawAt
+            : undefined;
+      if (text || at) {
+        return { text, ...(at ? { at } : {}) };
+      }
     }
   } catch {
     // The caller may not expose context; leaving result empty is safe.
   }
   return undefined;
+}
+
+/** A late event from the previous run must not close a newly started Work. */
+function staleCompletion(work: Work, latest: LatestAssistant | undefined): boolean {
+  if (!work.startedAt || !latest?.at) return false;
+  return Date.parse(latest.at) < Date.parse(work.startedAt);
 }
 
 /**
@@ -264,7 +288,9 @@ export async function finishActiveWork(
 ): Promise<Work | undefined> {
   const work = await activeWorkForSession(root, sessionID);
   if (!work || work.status !== "running") return undefined;
-  const text = result ?? (await latestAssistantText(ctx, sessionID));
+  const latest = await latestAssistant(ctx, sessionID);
+  if (staleCompletion(work, latest)) return undefined;
+  const text = result ?? latest?.text;
   const next = await transitionWork(
     root,
     work.id,
@@ -297,6 +323,8 @@ export async function failActiveWork(
   if (!work || (work.status !== "running" && work.status !== "waiting_input")) {
     return undefined;
   }
+  const latest = await latestAssistant(ctx, sessionID);
+  if (staleCompletion(work, latest)) return undefined;
   const text = reason || "execution failed";
   const next = await transitionWork(
     root,

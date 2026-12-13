@@ -39,6 +39,8 @@ import {
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
 import { attachmentsByName, attachmentNames, callerAttachments, forwardPrompt } from "./attachments.js";
+import { readWorks } from "./works-store.js";
+import { renderWorkBoard } from "./work-board.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
   commitsAhead,
@@ -966,10 +968,12 @@ export async function registerTools(
           }
         }
         const summary = `state: ${selected.length} session(s), active=${selected.filter((session) => session.status !== "done").length}`;
+        const works = await readWorks(root).catch(() => undefined);
+        const board = works ? renderWorkBoard(works.works, state.sessions) : "";
         if (detail === "compact") {
           return {
             content: clipText(
-              `${lines.join("\n")}\n${summary}`,
+              `${lines.join("\n")}\n${summary}${board ? `\n\n${board}` : ""}`,
               maxChars,
               "status truncated",
             ),
@@ -985,7 +989,7 @@ export async function registerTools(
         );
         return {
           content: clipText(
-            `${lines.join("\n")}\n\n${markdown}`,
+            `${lines.join("\n")}\n\n${board ? `${board}\n\n` : ""}${markdown}`,
             maxChars,
             "status truncated",
           ),

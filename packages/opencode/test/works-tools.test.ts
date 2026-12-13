@@ -240,6 +240,28 @@ describe("work tools", () => {
     expect(run.prompts.some((prompt) => prompt.sessionID === "ses_chief")).toBe(true);
   });
 
+  it("ignores a late completion from the previous run", async () => {
+    const project = await root();
+    await seed(project);
+    const oldAt = Date.now() - 60_000;
+    const run = harness(project, [
+      { type: "assistant", text: "old result", time: { completed: oldAt } },
+    ]);
+    await createWork(project, {
+      fromRole: "chief",
+      toRole: "backend",
+      goal: "new task",
+      background: "new work started after the old turn",
+      acceptance: "done",
+      status: "running",
+      sessionID: "ses_backend",
+    });
+    const finished = await finishActiveWork(run.ctx, project, "ses_backend");
+    expect(finished).toBeUndefined();
+    const work = (await readWorks(project)).works[0]!;
+    expect(work.status).toBe("running");
+  });
+
   it("resolves attachmentNames from the latest user message only", async () => {
     const project = await root();
     await seed(project, [
