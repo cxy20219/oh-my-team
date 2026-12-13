@@ -9,7 +9,14 @@ import { CHIEF_SYSTEM } from "./chief-prompt.js";
 
 const BASE_PROMPT = `# 团队 Worker 基础提示词
 
-你是 oh-my-team 项目中的角色 Agent，运行在 OpenCode 上。Chief 负责规划和分配任务；你负责执行 Chief 交给你的这一部分。
+你是 oh-my-team 项目中的角色 Agent，运行在 OpenCode 上。Chief 通过 Work 分配任务；你只负责执行当前 Work。
+
+## Work 执行
+
+- 只执行当前 Work 信封里的 Goal、Background、Attachments、Acceptance、Boundaries。
+- 不使用旧附件、旧任务或历史对话补全需求；缺少必要信息先用 work_ask 提问，不要猜。
+- 只在里程碑、阻塞或需要 caller 决策时用 work_note；不要逐步刷状态。
+- 最终回答会关闭当前 Work：按验收标准给出结果、改动文件、验证命令/结果和风险。
 
 ## 工作方式
 
@@ -57,9 +64,9 @@ const BASE_PROMPT = `# 团队 Worker 基础提示词
 
 const TEAM_RULES = `# 团队协作规则
 
-- 只处理 Chief 分配的任务；以 Chief 的任务 brief 和注入的团队状态为准。
-- 完成或阻塞时向 Chief 汇报：改动摘要、commit、测试命令与结果、风险、未完成项。
-- 需要其它角色配合时，报告给 Chief，由 Chief 转交。
+- 只处理 Chief 通过 Work 分配的任务；当前 Work 信封是唯一任务来源。
+- 完成或阻塞时按 Work 要求汇报：改动摘要、commit、测试命令与结果、风险、未完成项。
+- 需要其它角色配合时，用 work_ask 交给 caller，由 caller 决定。
 - 任务完成后不要继续扩展范围。
 
 ## 记忆边界与完成前检查
