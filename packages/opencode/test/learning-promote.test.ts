@@ -28,6 +28,8 @@ import {
 } from "../src/memory-store.js";
 import { appendUsage, readUsage } from "../src/learning-usage.js";
 import { registerTools } from "../src/tools.js";
+import { createWork } from "../src/works-store.js";
+import { failActiveWork, registerWorkTools } from "../src/works-tools.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -62,6 +64,7 @@ function fakeCtx(projectRoot: string, tools: Map<string, any>): Ctx {
         time: {},
       }),
       context: async () => [],
+      prompt: async () => undefined,
       instructions: { entry: { put: async () => undefined } },
     },
   } as unknown as Ctx;
@@ -216,7 +219,7 @@ describe("learning promote/reject (P1)", () => {
     expect(await readFile(skillPath, "utf8")).toBe(before);
   });
 
-  it("records helpful automatically when the Chief marks a role done", async () => {
+  it("records helpful automatically when the Chief accepts a work", async () => {
     const { project, tools } = await setup();
     const draft = candidate("cand-cccccccccccc", "auto-helpful");
     await writeCandidate(project, "backend", draft);
@@ -230,9 +233,18 @@ describe("learning promote/reject (P1)", () => {
       event: "read",
       sessionID: "ses_backend",
     });
-    await registerTools(fakeCtx(project, tools), "team-fake-chief");
-    await tools.get("mark").execute(
-      { role: "backend", status: "done" },
+    await createWork(project, {
+      fromRole: "chief",
+      toRole: "backend",
+      goal: "accepted work",
+      background: "outcome",
+      acceptance: "done",
+      status: "review",
+      sessionID: "ses_backend",
+    });
+    await registerWorkTools(fakeCtx(project, tools), "team-fake-chief");
+    await tools.get("work_accept").execute(
+      { workId: "#W1" },
       { sessionID: "ses_chief", agent: "team-fake-chief" },
     );
     const usage = await readUsage(project, "backend");
@@ -241,7 +253,7 @@ describe("learning promote/reject (P1)", () => {
     ).toBe(true);
   });
 
-  it("records harmful automatically when the Chief blocks a role", async () => {
+  it("records harmful automatically when a running work fails", async () => {
     const { project, tools } = await setup();
     const draft = candidate("cand-dddddddddddd", "auto-harmful");
     await writeCandidate(project, "backend", draft);
@@ -255,11 +267,16 @@ describe("learning promote/reject (P1)", () => {
       event: "read",
       sessionID: "ses_backend",
     });
-    await registerTools(fakeCtx(project, tools), "team-fake-chief");
-    await tools.get("mark").execute(
-      { role: "backend", status: "blocked" },
-      { sessionID: "ses_chief", agent: "team-fake-chief" },
-    );
+    await createWork(project, {
+      fromRole: "chief",
+      toRole: "backend",
+      goal: "failing work",
+      background: "outcome",
+      acceptance: "done",
+      status: "running",
+      sessionID: "ses_backend",
+    });
+    await failActiveWork(fakeCtx(project, tools), project, "ses_backend", "blocked");
     const usage = await readUsage(project, "backend");
     expect(
       usage.some((event) => event.id === "auto-harmful" && event.event === "harmful"),

@@ -2,7 +2,7 @@
 
 OpenCode 团队编排插件：项目级 Chief 负责规划、派生、验收、合并顶层角色会话。
 
-状态：**0.1.12**。兼容 OpenCode Desktop / `@opencode/plugin` **2.5.1**。
+状态：**1.0.0**。兼容 OpenCode Desktop / `@opencode/plugin` **2.5.1**。
 
 [English](README.md) | 中文
 
@@ -10,21 +10,22 @@ OpenCode 团队编排插件：项目级 Chief 负责规划、派生、验收、�
 
 - **项目级 Chief** — `/team-init` 创建 `.oh-my-team/`、注册 Chief，并绑定角色会话；未初始化的项目不会出现 Chief。
 - **角色 agent** — `arch`、`backend`、`frontend`、`test`、`docs`、`review` 及自定义角色；运行时生成 `team-<hash>-<role>`，不写 `.opencode/agents` 文件。
-- **团队工具** — plan、spawn、send、status、collect、report、verify、mark、publish、merge、cleanup、doctor，以及 permission/form 处理。
+- **Work 驱动协作** — 一个具体任务一个 Work，绑定 goal、background、acceptance、boundaries 和附件；worker 忙时排队。
+- **团队工具** — plan、spawn、work 派发/ask/answer/accept/cancel、status、verify、merge、cleanup、doctor，以及 permission/form 处理。
 - **项目内 worktree** — `.oh-my-team/worktrees/<role>`；cleanup 后会话保留。
 - **事件驱动状态** — 普通回合追加 state delta；会话压缩时重建一份完整 baseline。
-- **完成唤醒** — worker 完成或阻塞时唤醒 Chief；review 后继续跑会重开本轮，最终完成再次通知；同一完成的重复 idle/succeeded 会合并。
+- **自动返回** — Work 完成后结果自动返回 caller；阻塞时 ask back；重复 host 事件不会关闭新启动的 Work。
 - **记忆与技能** — team/agent 记忆 snapshot + delta 注入，主题 recall，角色隔离的技能包，学习候选支持审计/撤销。
 - **密钥安全** — 原生 OpenCode Secrets，值只写不读，删除仅用户手动；旧 vault 需显式启用。
 - **缓存友好** — 普通回合只追加变化；完整 prompt 与快照在压缩时重建。
-- **附件转发** — 转发文件时只附带简短附件头；自动转发只取当前用户消息，一条消息多任务时用 `attachmentNames` 逐任务绑定附件；背景、结论和任务由 Chief 在任务文本里写清。
+- **附件绑定** — Work 拥有自己的附件；只考虑当前用户消息，用 `attachments` / `attachmentNames` 逐任务绑定，worker 不会看到上一轮文件。
 
 ## 安装
 
 从 release checkout：
 
 ```sh
-git clone --branch v0.1.12 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v1.0.0 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build
@@ -49,38 +50,46 @@ npm 尚未纳入默认发布流程；请使用上面的 GitHub release checkout�
 
 1. 在项目根目录执行 `/team-init`，创建 `.oh-my-team/` 并把当前会话切到 Chief；不消耗模型回合。
 2. 告诉 Chief 目标、验收标准、非目标；Chief 用 `team_plan` 校验并保存计划。
-3. Chief 用 `team_spawn` 创建角色 agent、worktree、顶层会话，worker 并行实现。
-4. `team_send` 追加任务，`team_status` / `team_collect` 看进度，`team_verify` 跑验收命令。
-5. `team_merge` 按顺序合并角色分支，`team_publish` 写入 `SESSION_STATE.md`，`team_cleanup` 把会话移回根目录并清理 worktree。
+3. Chief 用 `team_spawn` 创建角色 agent、worktree、顶层会话；它不发送任务。
+4. 每个具体任务用 `work_delegate`，写清 `goal`、`background`、`acceptance`、可选 `boundaries`，以及本任务自己的 `attachments` / `attachmentNames`；worker 忙时用 `when: "queue"`。
+5. 用 `team_status` / `work_status` 跟踪；阻塞的 Work 用 `work_answer`，review 的 Work 用 `work_accept`；再按需 `team_verify`、`team_merge`、`team_cleanup`。
 
 只管理当前项目；worker 都是顶层会话，不要创建嵌套团队会话。推送到远端永远不会隐式发生。
 
 ## 工具
 
+### Work
+
+| 工具 | 用途 |
+|---|---|
+| `work_delegate` | 为某个角色创建一个 Work，绑定 goal、background、acceptance、boundaries 和本任务附件 |
+| `work_ask` | worker 向 caller 提出阻塞问题；Work 等待 |
+| `work_answer` | caller 回答 waiting 的 Work 并恢复执行 |
+| `work_accept` | caller/Chief 接受 review 的 Work 并关闭 |
+| `work_cancel` | caller/Chief 取消 Work |
+| `work_note` | Work 上的单向记录，不唤醒 |
+| `work_status` | Work board，或单个 Work 的完整状态/结果 |
+
+### Team
+
 | 工具 | 用途 |
 |---|---|
 | `team_plan` | 校验并保存目标、验收、工作流、agent 映射、边界 |
-| `team_spawn` | 创建/复用 worktree、agent、会话；发送任务 |
-| `team_send` | 给某个角色追加任务 |
-| `team_status` | 默认返回紧凑状态/live 行；`detail: "full"` 返回全表 |
-| `team_collect` | 读取各角色最新 assistant 文本与工具结束状态 |
-| `team_report` | 生成最终 markdown 报告（commit、diffstat、blocker） |
-| `team_verify` | 在角色 worktree 跑验收命令；标记 review/blocked |
-| `team_mark` | 更新 status、current、blocker |
-| `team_publish` | 写入 `.oh-my-team/SESSION_STATE.md` |
+| `team_spawn` | 创建/复用 worktree、agent、会话；不发送任务文本 |
+| `team_status` | session/live 行 + Work board |
+| `team_verify` | 在角色 worktree 跑验收命令 |
 | `team_merge` | 合并角色分支，检查干净/提交/测试 |
 | `team_cleanup` | 会话移回根目录并移除 worktree；会话保留 |
 | `team_agents` | 列出角色模板与当前分配 |
-| `team_migrate` | 导入旧 `.opencode-team.json` 状态 |
 | `team_doctor` | 检查 scope、状态、worktree、agent、会话 |
 | `team_permission` / `team_form` | 处理 worker 的权限请求与表单 |
 
-## 长任务与唤醒
+## 长任务与返回
 
 - 预计超过约 2 分钟的命令放后台运行、写日志、用短调用轮询。
-- 跑昂贵验证前先查 `team_status` / `team_collect` 的已有结果；全套测试保持一个 owner。
-- 前台 `sleep` 超过 10 秒会被拒绝；结束回合，让 wake 唤醒你。
-- worker 先以 `review` 暂停后继续运行时，下一次活动事件会重开本轮，最终完成会再次通知 Chief。
+- 跑昂贵验证前先查 `team_status` / `work_status` 的已有结果；全套测试保持一个 owner。
+- 前台 `sleep` 超过 10 秒会被拒绝；结束回合，让 Work 结果返回。
+- Work 完成后结果自动返回 caller；阻塞的 worker 用 `work_ask`，等待 `work_answer`。
 
 ## 记忆与技能
 

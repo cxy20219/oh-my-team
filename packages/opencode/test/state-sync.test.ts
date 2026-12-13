@@ -229,8 +229,8 @@ describe("state sync", () => {
     expect(first.get("ses_chief")).toContain("| role | title | sessionID |");
     expect(first.get("ses_backend")).not.toContain("sessionID");
 
-    // updatedAt/notifiedAt alone must not invalidate any instruction, including
-    // the caller: the stable value is unchanged, so skip the duplicate put.
+    // updatedAt alone must not invalidate any instruction, including the
+    // caller: the stable value is unchanged, so skip the duplicate put.
     values.length = 0;
     await saveAndPublish(
       ctx,
@@ -238,7 +238,6 @@ describe("state sync", () => {
       (latest) => {
         for (const entry of latest.sessions) {
           entry.updatedAt = new Date().toISOString();
-          entry.notifiedAt = new Date().toISOString();
         }
         return true;
       },
@@ -358,7 +357,7 @@ describe("state sync", () => {
     expect(backendDeltas).toHaveLength(2);
     expect(backendDeltas[1]).toBe("oh-my-team.zzz.state.0000000002.delta");
 
-    // team_publish calls saveAndPublish(false) repeatedly; an identical delta
+    // team_status calls saveAndPublish(false) repeatedly; an identical delta
     // must not be appended twice.
     await saveAndPublish(reloaded.ctx, project, false, ["ses_chief"]);
     const chiefDeltas = reloaded

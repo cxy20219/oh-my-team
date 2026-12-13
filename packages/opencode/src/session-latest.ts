@@ -34,7 +34,7 @@ function touch(sessionID: string, snapshot: AssistantSnapshot): void {
 
 /**
  * Keep only the latest assistant text/tool summary, bounded per session.
- * This lets team_collect read results without requesting the full history when
+ * This lets work_status read results without requesting the full history when
  * the context hook has already seen the session's messages.
  */
 export function recordAssistantSnapshot(

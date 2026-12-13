@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0
+
+Breaking: work-driven collaboration replaces the session-dispatch API.
+
+- Add project-local Works (`works.json` + `works/<id>/attachments/`) with goal,
+  background, acceptance, boundaries, bound attachments, status, result, queue,
+  and request-id deduplication.
+- Add `work_delegate`, `work_ask`, `work_answer`, `work_accept`,
+  `work_cancel`, `work_note`, `work_status`; `work_delegate` is Chief-only.
+- Remove `team_send`, `team_collect`, `team_mark`, `team_publish`,
+  `team_report`, and `team_migrate`.
+- `team_spawn` now only creates role agents, worktrees and sessions; it no
+  longer sends a task. `team_status` includes a Work board.
+- Work results return to the caller automatically; blocked workers `work_ask`;
+  duplicate host events cannot close a newly started Work.
+- Attachments are explicit per Work: only the current user message is
+  considered, materialized with sha256 into the Work directory, with size and
+  path checks.
+- Remove the old wake notifier, `notifiedAt` / `notifiedStatus` /
+  `lastActivityAt`, and the session-status wake heuristics.
+- Work accept records helpful skill outcomes; failed Work records harmful.
+
 ## 0.1.17
 
 - Attachment dispatch is task-bound: auto-forward uses only the latest user

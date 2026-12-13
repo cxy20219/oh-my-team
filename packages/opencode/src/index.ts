@@ -2,12 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
-  nowIso,
   publishSessionState,
   readTeamState,
-  renderSessionStateDeltaForInstruction,
-  renderSessionStateForInstruction,
-  type TeamSession,
 } from "@oh-my-team/core";
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
@@ -29,8 +25,7 @@ import {
   isProjectInitialized,
   type ProjectInfo,
 } from "./project-store.js";
-import { appendStateInstruction, rebuildStateInstructionAfterCompaction, type Ctx } from "./state-sync.js";
-import { updateTeamState } from "./state-queue.js";
+import { rebuildStateInstructionAfterCompaction, type Ctx } from "./state-sync.js";
 import { log } from "./logger.js";
 import { readRolePrompt } from "./prompts.js";
 import {
@@ -46,7 +41,6 @@ import {
   invalidateRoleSessionCache,
   type EnsureRoleSessionsResult,
 } from "./cross-device.js";
-import { recordSkillOutcome } from "./learning-usage.js";
 import { forgetAssistantSnapshot } from "./session-latest.js";
 import { maybeCompactMemory, registerMemoryHooks, removeRecallInstruction, type TeamRole } from "./memory-hooks.js";
 import { registerMemoryTools } from "./memory-tools.js";

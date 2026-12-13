@@ -47,11 +47,6 @@ export interface TeamSession {
   updatedAt: string;
   prompted?: boolean;
   attachmentCount?: number;
-  /** Last wake notification decided for this session (dedupe across events). */
-  notifiedAt?: string;
-  notifiedStatus?: "review" | "blocked";
-  /** Last worker activity observed; reopens completion after a review/blocked wake. */
-  lastActivityAt?: string;
 }
 
 export interface TeamState {

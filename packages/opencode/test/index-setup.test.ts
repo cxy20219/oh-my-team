@@ -11,6 +11,7 @@ import {
 } from "@oh-my-team/core";
 import plugin, { watcherRefCount } from "../src/index.js";
 import { readUsage } from "../src/learning-usage.js";
+import { createWork, readWorks } from "../src/works-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -211,13 +212,22 @@ describe("plugin init lifecycle", () => {
     expect(projectInfo.chiefAgent).toBe(chiefAgentID);
     expect(run.switched).toContain(chiefAgentID);
 
+    await createWork(project, {
+      fromRole: "chief",
+      toRole: "backend",
+      goal: "verify watcher",
+      background: "event bridge",
+      acceptance: "review",
+      status: "running",
+      sessionID: "ses_worker",
+    });
     run.bus.push({
       type: "session.execution.succeeded",
       data: { sessionID: "ses_worker" },
     });
     await waitFor(async () => {
-      const saved = await readTeamState(project);
-      return saved.sessions.find((entry) => entry.role === "backend")?.status === "review";
+      const works = await readWorks(project);
+      return works.works[0]?.status === "review";
     });
     const success = (await readUsage(project, "backend")).filter(
       (event) => event.event === "success",
@@ -288,13 +298,22 @@ describe("plugin init lifecycle", () => {
     // Cleaning one location must not stop the shared subscription.
     cleanupFirst();
     expect(watcherRefCount(project)).toBe(1);
+    await createWork(project, {
+      fromRole: "chief",
+      toRole: "backend",
+      goal: "shared watcher",
+      background: "refcount",
+      acceptance: "review",
+      status: "running",
+      sessionID: "ses_worker",
+    });
     first.bus.push({
       type: "session.execution.succeeded",
       data: { sessionID: "ses_worker" },
     });
     await waitFor(async () => {
-      const saved = await readTeamState(project);
-      return saved.sessions.find((entry) => entry.role === "backend")?.status === "review";
+      const works = await readWorks(project);
+      return works.works[0]?.status === "review";
     });
 
     // The last release stops the watcher; later events must not change state.
@@ -305,8 +324,8 @@ describe("plugin init lifecycle", () => {
       data: { sessionID: "ses_worker" },
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const saved = await readTeamState(project);
-    expect(saved.sessions.find((entry) => entry.role === "backend")?.status).toBe("review");
+    const works = await readWorks(project);
+    expect(works.works[0]?.status).toBe("review");
   });
 
   it("retries a partially completed initialization instead of returning early (P1-1)", async () => {
@@ -328,6 +347,11 @@ describe("plugin init lifecycle", () => {
     expect(run.tools.has("spawn")).toBe(true);
     expect(run.tools.has("remember")).toBe(true);
     expect(run.tools.has("review")).toBe(true);
+    expect(run.tools.has("work_delegate")).toBe(true);
+    expect(run.tools.has("work_status")).toBe(true);
+    for (const removed of ["send", "collect", "mark", "publish", "report", "migrate"]) {
+      expect(run.tools.has(removed)).toBe(false);
+    }
     // Project-local vault tools are legacy and opt-in only.
     expect(run.tools.has("vault_request")).toBe(false);
     expect(run.tools.has("vault_unlock")).toBe(false);

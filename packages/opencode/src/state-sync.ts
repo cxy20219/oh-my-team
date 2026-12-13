@@ -193,7 +193,7 @@ export async function appendStateInstruction(
       return;
     }
     if (!delta) return;
-    // Tools such as team_publish re-publish without a coordination change;
+    // Callers such as team_status re-publish without a coordination change;
     // do not append an identical delta on every call.
     const lastDelta = entries
       .filter((entry) => STATE_DELTA_RE.test(entry.key))
@@ -272,10 +272,9 @@ export async function loadOrCreateState(
 }
 
 /**
- * Sessions whose coordination fields changed. `updatedAt`/`notifiedAt`/
- * `lastActivityAt` are deliberately ignored: rewriting an instruction for
- * those would only break the prompt cache without changing what the model
- * needs to know.
+ * Sessions whose coordination fields changed. `updatedAt` is deliberately
+ * ignored: rewriting an instruction for it would only break the prompt cache
+ * without changing what the model needs to know.
  */
 function changedSessionIDs(before: TeamState | undefined, after: TeamState): string[] {
   const previous = new Map<string, TeamSession>();

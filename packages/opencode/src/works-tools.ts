@@ -298,14 +298,6 @@ export async function finishActiveWork(
     { expectedStatus: "running" },
   );
   if (!next) return undefined;
-  if (status === "failed" || status === "done") {
-    await recordSkillOutcome(root, work.toRole, status === "done" ? "success" : "failure", {
-      ...(work.sessionID ? { sessionID: work.sessionID } : {}),
-      onlyRead: true,
-    }).catch((error) => {
-      log(root, "WARN", "work skill outcome failed", { ref: work.ref }, error);
-    });
-  }
   await applyWorkToSession(root, next);
   await notifyCaller(ctx, root, next, finishNotice(next, text));
   await pumpQueuedWork(ctx, root, work.toRole);
@@ -333,7 +325,7 @@ export async function failActiveWork(
     { expectedStatus: work.status },
   );
   if (!next) return undefined;
-  await recordSkillOutcome(root, work.toRole, "failure", {
+  await recordSkillOutcome(root, work.toRole, "harmful", {
     ...(work.sessionID ? { sessionID: work.sessionID } : {}),
     onlyRead: true,
   }).catch((error) => {
@@ -754,7 +746,7 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
           { expectedStatus: "review" },
         );
         if (!next) throw new Error(`work #${work.ref} changed; retry`);
-        await recordSkillOutcome(root, work.toRole, "success", {
+        await recordSkillOutcome(root, work.toRole, "helpful", {
           ...(work.sessionID ? { sessionID: work.sessionID } : {}),
           onlyRead: true,
         }).catch((error) => {

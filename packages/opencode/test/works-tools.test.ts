@@ -262,6 +262,25 @@ describe("work tools", () => {
     expect(work.status).toBe("running");
   });
 
+  it("keeps delegation Chief-only and work status scoped", async () => {
+    const project = await root();
+    await seed(project, [
+      ["backend", "ses_backend"],
+      ["test", "ses_test"],
+    ]);
+    const run = harness(project);
+    await registerWorkTools(run.ctx, "chief");
+    await expect(
+      run.tools.get("work_delegate").execute(delegateInput(), backend),
+    ).rejects.toThrow(/only the Chief/);
+
+    await run.tools.get("work_delegate").execute(delegateInput(), chief);
+    const other = { sessionID: "ses_test", agent: "team-test-test" };
+    await expect(
+      run.tools.get("work_status").execute({ workId: "W1" }, other),
+    ).rejects.toThrow(/own work/);
+  });
+
   it("resolves attachmentNames from the latest user message only", async () => {
     const project = await root();
     await seed(project, [

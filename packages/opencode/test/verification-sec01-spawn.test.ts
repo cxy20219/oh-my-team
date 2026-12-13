@@ -38,13 +38,11 @@ describe("SEC-01 verification: team_spawn role traversal", () => {
         spawn.execute(
           {
             base: "master",
-            forwardAttachments: false,
             sessions: [
               {
                 role,
                 title: "traversal attempt",
                 branch: "team/traversal",
-                prompt: "must not run",
               },
             ],
           },
@@ -64,30 +62,28 @@ describe("SEC-01 verification: team_spawn role traversal", () => {
     const result = await spawn.execute(
       {
         base: "master",
-        forwardAttachments: false,
         sessions: [
           {
             role: "backend",
             title: "Backend",
             branch: "team/backend",
-            prompt: "implement the feature",
           },
         ],
       },
       { sessionID: "ses_chief", agent: "chief" },
     );
     expect(result.content).toContain("backend ->");
-    expect(result.metadata.errors).toEqual([]);
+    expect(result.metadata.errors ?? []).toEqual([]);
 
     const worktree = join(project, ".oh-my-team", "worktrees", "backend");
     expect(existsSync(join(worktree, ".git"))).toBe(true);
     expect(harness.calls.create).toHaveLength(1);
-    expect(harness.calls.prompt).toHaveLength(1);
+    expect(harness.calls.prompt).toHaveLength(0);
 
     const saved = await readTeamState(project);
     const entry = saved.sessions.find((session) => session.role === "backend");
     expect(entry?.directory).toBe(worktree);
-    expect(entry?.status).toBe("running");
+    expect(entry?.status).toBe("planned");
     expect(await readFile(marker, "utf8")).toBe("keep this marker");
   });
 });
