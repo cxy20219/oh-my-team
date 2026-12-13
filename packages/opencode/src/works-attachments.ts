@@ -5,9 +5,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertProjectLocal, ensurePrivateDir } from "@oh-my-team/core";
 import { assertNoSymlinkPath } from "./skill-files.js";
 import { worksDir, WORK_LIMITS, type WorkAttachment } from "./works-store.js";
+import { log } from "./logger.js";
 
 export const WORK_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 export const WORK_ATTACHMENTS_TOTAL_MAX_BYTES = 50 * 1024 * 1024;
+export const WORK_IMAGE_MAX_EDGE_DEFAULT = 1_568;
+const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+let warnedImageDownscale = false;
 
 export interface WorkAttachmentSource {
   name?: string;
@@ -35,6 +39,78 @@ const MIME_EXT: Record<string, string> = {
   "text/markdown": ".md",
   "application/json": ".json",
 };
+
+function imageMaxEdge(): number {
+  const raw = process.env.OH_MY_TEAM_IMAGE_MAX_EDGE;
+  if (raw === undefined || raw.trim() === "") return WORK_IMAGE_MAX_EDGE_DEFAULT;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return WORK_IMAGE_MAX_EDGE_DEFAULT;
+  const edge = Math.floor(value);
+  return edge <= 0 ? 0 : edge;
+}
+
+function imageMimeForName(name: string): string | undefined {
+  const ext = extname(name).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  return undefined;
+}
+
+/**
+ * Best-effort image downscale. Sharp is optional and loaded dynamically; a
+ * missing module, disabled env, unsupported mime or any error returns the
+ * original bytes. Only a smaller result within maxFile is adopted.
+ */
+export async function maybeDownscaleImage(
+  bytes: Buffer,
+  mime: string | undefined,
+  maxFile = WORK_ATTACHMENT_MAX_BYTES,
+  root = process.cwd(),
+): Promise<Buffer> {
+  const edge = imageMaxEdge();
+  if (edge === 0 || !mime || !IMAGE_MIME.has(mime)) return bytes;
+  let loaded: unknown;
+  try {
+    const moduleName = "sharp";
+    loaded = await import(moduleName);
+  } catch {
+    return bytes;
+  }
+  const factory =
+    loaded && typeof loaded === "object" && "default" in loaded
+      ? (loaded as { default: unknown }).default
+      : loaded;
+  if (typeof factory !== "function") return bytes;
+  try {
+    let pipeline = (factory as (input: Buffer) => {
+      resize: (options: Record<string, unknown>) => any;
+    })(bytes).resize({
+      width: edge,
+      height: edge,
+      fit: "inside",
+      withoutEnlargement: true,
+    });
+    if (mime === "image/jpeg") pipeline = pipeline.jpeg({ quality: 80 });
+    else if (mime === "image/png") pipeline = pipeline.png({ compressionLevel: 9 });
+    else pipeline = pipeline.webp({ quality: 80 });
+    const output = (await pipeline.toBuffer()) as unknown;
+    if (
+      Buffer.isBuffer(output) &&
+      output.length < bytes.length &&
+      output.length <= maxFile
+    ) {
+      return output;
+    }
+    return bytes;
+  } catch (error) {
+    if (!warnedImageDownscale) {
+      warnedImageDownscale = true;
+      log(root, "WARN", "image downscale failed", { mime }, error);
+    }
+    return bytes;
+  }
+}
 
 function safeName(raw: string | undefined, index: number, mime?: string): string {
   const fallbackExt = mime ? (MIME_EXT[mime] ?? "") : "";
@@ -68,7 +144,12 @@ function uniqueName(name: string, used: Set<string>): string {
 }
 
 function secretFile(name: string): boolean {
-  return /^\.env(\..*)?$/i.test(basename(name.replace(/\\/g, "/")));
+  const value = basename(name.replace(/\\/g, "/")).toLowerCase();
+  if (/^\.env\.(example|sample|template)$/.test(value)) return false;
+  if (/^\.env(\..*)?$/.test(value)) return true;
+  if (/\.(pem|key)$/.test(value)) return true;
+  if (/^(secrets\.(json|ya?ml)|\.secrets.*)$/.test(value)) return true;
+  return value === "id_rsa" || value === "id_ed25519";
 }
 
 function sourceLabel(source: WorkAttachmentSource): string {
@@ -114,8 +195,14 @@ async function readSource(
   }
   if (raw.startsWith("data:")) {
     const decoded = dataUri(raw, maxFile, sourceLabel(source));
+    const bytes = await maybeDownscaleImage(
+      decoded.bytes,
+      decoded.mime,
+      maxFile,
+      root,
+    );
     return {
-      bytes: decoded.bytes,
+      bytes,
       ...(source.name ? { defaultName: source.name } : {}),
       ...(decoded.mime ? { mime: decoded.mime } : {}),
     };
@@ -133,13 +220,19 @@ async function readSource(
       `attachment ${sourceLabel(source)} exceeds ${maxFile} bytes (actual ${info.size})`,
     );
   }
-  const bytes = await readFile(path);
-  if (bytes.length > maxFile) {
+  const original = await readFile(path);
+  if (original.length > maxFile) {
     throw new Error(
-      `attachment ${sourceLabel(source)} exceeds ${maxFile} bytes (actual ${bytes.length})`,
+      `attachment ${sourceLabel(source)} exceeds ${maxFile} bytes (actual ${original.length})`,
     );
   }
-  return { bytes, defaultName: basename(path) };
+  const mime = imageMimeForName(path);
+  const bytes = await maybeDownscaleImage(original, mime, maxFile, root);
+  return {
+    bytes,
+    defaultName: basename(path),
+    ...(mime ? { mime } : {}),
+  };
 }
 
 /**
@@ -197,7 +290,12 @@ export async function materializeWorkAttachments(
       });
     }
   } catch (error) {
-    await rm(dirname(dir), { recursive: true, force: true }).catch(() => undefined);
+    await rm(dirname(dir), {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 50,
+    }).catch(() => undefined);
     throw error;
   }
   return result;
