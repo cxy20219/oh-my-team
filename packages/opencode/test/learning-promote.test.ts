@@ -362,8 +362,11 @@ describe("learning promote/reject (P1)", () => {
     const { project } = await setup();
     const first = candidate("cand-111111111111", "concurrent-one");
     const second = candidate("cand-222222222222", "concurrent-two", {
-      title: "Skill concurrent-two",
-      body: `Do the other concurrent test.${SECTIONS}`,
+      title: "Batch request workflow",
+      description: "Group large list requests with batch pagination and retry budgets.",
+      trigger: ["batch", "request"],
+      keywords: ["batch", "retry"],
+      body: `Run batch requests with bounded retries.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", first);
     await writeCandidate(project, "backend", second);

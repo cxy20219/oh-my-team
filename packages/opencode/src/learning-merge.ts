@@ -16,7 +16,7 @@ import { assertNoSymlinkPath } from "./skill-files.js";
 import { log } from "./logger.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const SIMILARITY_THRESHOLD = 0.6;
+export const SIMILARITY_THRESHOLD = 0.55;
 const STOPWORDS = new Set([
   "a",
   "an",
@@ -70,15 +70,10 @@ function normalizedTitle(value: string | undefined): string {
     .trim();
 }
 
-export function skillTokens(skill: SimilarSkill): Set<string> {
-  const parts = [
-    skill.title ?? "",
-    skill.description ?? "",
-    ...(skill.keywords ?? []),
-  ];
+function textTokens(parts: Array<string | undefined>): Set<string> {
   const tokens = new Set<string>();
   for (const part of parts) {
-    const normalized = part.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const normalized = (part ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!normalized) continue;
     for (const token of normalized.split(/\s+/)) {
       if (!token || STOPWORDS.has(token)) continue;
@@ -97,6 +92,23 @@ export function skillTokens(skill: SimilarSkill): Set<string> {
   return tokens;
 }
 
+function jaccard(left: Set<string>, right: Set<string>): number {
+  if (left.size === 0 || right.size === 0) return 0;
+  let intersection = 0;
+  for (const token of left) if (right.has(token)) intersection += 1;
+  const union = left.size + right.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+/** Combined title + description + keywords tokens (compatibility helper). */
+export function skillTokens(skill: SimilarSkill): Set<string> {
+  return textTokens([
+    skill.title,
+    skill.description,
+    ...(skill.keywords ?? []),
+  ]);
+}
+
 export function skillSimilarity(
   left: SimilarSkill,
   right: SimilarSkill,
@@ -104,13 +116,24 @@ export function skillSimilarity(
   const leftTitle = normalizedTitle(left.title);
   const rightTitle = normalizedTitle(right.title);
   if (leftTitle && leftTitle === rightTitle) return { similar: true, score: 1 };
-  const a = skillTokens(left);
-  const b = skillTokens(right);
-  if (a.size === 0 || b.size === 0) return { similar: false, score: 0 };
-  let intersection = 0;
-  for (const token of a) if (b.has(token)) intersection += 1;
-  const union = a.size + b.size - intersection;
-  const score = union === 0 ? 0 : intersection / union;
+
+  const titleScore = jaccard(
+    textTokens([left.title]),
+    textTokens([right.title]),
+  );
+  const descriptionScore = jaccard(
+    textTokens([left.description]),
+    textTokens([right.description]),
+  );
+  const combinedScore = jaccard(
+    textTokens([left.title, left.description]),
+    textTokens([right.title, right.description]),
+  );
+  const keywordScore =
+    left.keywords?.length && right.keywords?.length
+      ? jaccard(textTokens(left.keywords), textTokens(right.keywords))
+      : 0;
+  const score = Math.max(titleScore, descriptionScore, combinedScore, keywordScore);
   return { similar: score >= SIMILARITY_THRESHOLD, score };
 }
 
