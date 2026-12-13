@@ -154,6 +154,7 @@ pnpm skills:validate --strict
 - [在 OpenCode 中安装](docs/install.md)
 - [跨设备使用](docs/cross-device.md)
 - [最终方案](docs/plans/final-plan-v2.md)
+- [Work 协作 v1](docs/plans/work-collaboration-v1.md)
 - [清理清单](docs/audits/p0-inventory.md)
 - [完整索引](docs/INDEX.md)
 

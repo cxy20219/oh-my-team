@@ -154,6 +154,7 @@ Packages: `@oh-my-team/core` (plan/state/role/worktree primitives) and `@oh-my-t
 - [Install in OpenCode](docs/install.md)
 - [Cross-device use](docs/cross-device.md)
 - [Final plan](docs/plans/final-plan-v2.md)
+- [Work collaboration v1](docs/plans/work-collaboration-v1.md)
 - [Cleanup inventory](docs/audits/p0-inventory.md)
 - [Full index](docs/INDEX.md)
 
