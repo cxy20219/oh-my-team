@@ -38,7 +38,7 @@ import {
   recordAssistantSnapshot,
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
-import { callerForward, forwardPrompt } from "./attachments.js";
+import { callerAttachments, forwardPrompt } from "./attachments.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
   commitsAhead,
@@ -157,7 +157,11 @@ const spawnSchema = {
           },
           branch: { type: "string" },
           task: { type: "string" },
-          prompt: { type: "string" },
+          prompt: {
+            type: "string",
+            description:
+              "Task for the worker. When files are forwarded, include a short background, confirmed conclusion, and the task.",
+          },
           files: { type: "array", items: fileSchema },
         },
         required: ["role", "title", "branch", "prompt"],
@@ -174,7 +178,11 @@ const sendSchema = {
   type: "object",
   properties: {
     role: { type: "string" },
-    text: { type: "string" },
+    text: {
+      type: "string",
+      description:
+        "Task for the worker. When files are forwarded, include a short background, confirmed conclusion, and the task.",
+    },
     task: { type: "string" },
     forwardAttachments: { type: "boolean" },
     files: { type: "array", items: fileSchema },
@@ -574,7 +582,7 @@ export async function registerTools(
     editor.add({
       name: "spawn",
       description:
-        "Create or reuse project-local worktrees and top-level sessions, send prompts, and publish SESSION_STATE.md.",
+        "Create or reuse project-local worktrees and top-level sessions, send prompts, and publish SESSION_STATE.md. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in each prompt; the plugin forwards only the files.",
       input: spawnSchema,
       options: { codemode: true },
       execute: async (input, context) => {
@@ -635,15 +643,10 @@ export async function registerTools(
         const plannedRoles = new Set(
           plan?.plan.workstreams.map((workstream) => workstream.role) ?? [],
         );
-        const needsForward = value.sessions.some(
-          (spec) => files((spec as { files?: unknown }).files).length > 0,
-        );
-        const forward =
-          value.forwardAttachments === false && !needsForward
-            ? { attachments: [] }
-            : await callerForward(ctx, context.sessionID, root);
         const forwarded =
-          value.forwardAttachments === false ? [] : forward.attachments;
+          value.forwardAttachments === false
+            ? []
+            : await callerAttachments(ctx, context.sessionID, root);
 
         for (const spec of value.sessions) {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
@@ -744,7 +747,7 @@ export async function registerTools(
             role: spec.role,
             sessionID,
             agentID: ensured.agentID,
-            prompt: forwardPrompt(spec.prompt, forward, promptFiles),
+            prompt: forwardPrompt(spec.prompt, promptFiles),
             files: promptFiles,
             task: entry.current,
           });
@@ -1552,7 +1555,8 @@ export async function registerTools(
 
     editor.add({
       name: "send",
-      description: "Send a follow-up task to one existing role and mark it running.",
+      description:
+        "Send a follow-up task to one existing role and mark it running. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in text; the plugin forwards only the files.",
       input: sendSchema,
       options: { codemode: true },
       execute: async (input, context) => {
@@ -1570,16 +1574,12 @@ export async function registerTools(
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
         await ensureProjectSession(ctx, session.sessionID, root);
         const explicit = files(value.files);
-        const forward =
-          explicit.length > 0 || value.forwardAttachments !== false
-            ? await callerForward(ctx, context.sessionID, root)
-            : { attachments: [] };
         const forwarded =
           explicit.length === 0 && value.forwardAttachments !== false
-            ? forward.attachments
+            ? await callerAttachments(ctx, context.sessionID, root)
             : [];
         const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
-        const promptText = forwardPrompt(value.text, forward, promptFiles);
+        const promptText = forwardPrompt(value.text, promptFiles);
         const promptedAt = nowIso();
         // Mark running before sending so an immediate completion event is not
         // overwritten by a later write based on this call's earlier snapshot.

@@ -12,6 +12,7 @@ export const CHIEF_SYSTEM = `你是 Chief，团队总管。用户只和你交流
 - 调度重活前先看 team_status / team_collect，避免与运行中的 worker 重复或争抢资源。
 - 收到 worker update 立即 collect + mark review，不要等所有 worker。
 - 项目特定的测试/构建命令放项目技能或文档，不写进通用提示词。
+- 转发附件给 worker 时，在任务文本里用 2–3 句说明背景、已确认结论和要做的事；插件只转发文件，不转发用户原消息。
 
 ## 等待与委派
 

@@ -159,7 +159,7 @@ describe("tool results stay compact", () => {
     expect(cleaned.content).toContain("state: 1 session(s)");
   });
 
-  it("adds the original request and Chief analysis when forwarding attachments", async () => {
+  it("adds a compact attachment header without the user request", async () => {
     const project = await root();
     const state = createTeamState(project, "master");
     state.sessions.push(session("backend", "ses_backend", project));
@@ -191,9 +191,10 @@ describe("tool results stay compact", () => {
     );
     expect(run.prompts).toHaveLength(1);
     const text = String(run.prompts[0]?.text ?? "");
-    expect(text).toContain("用户原始请求：授权为什么弹两次");
-    expect(text).toContain("Chief 的分析/结论：两个弹窗职责不同");
-    expect(text).toContain("image.png");
+    expect(text).toContain("附件转发（来自 Chief）");
+    expect(text).toContain("附件：image.png");
+    expect(text).not.toContain("用户原始请求");
+    expect(text).not.toContain("Chief 的分析");
     expect(text).toContain("请评估并给方案");
     expect(run.prompts[0]?.files).toHaveLength(1);
   });

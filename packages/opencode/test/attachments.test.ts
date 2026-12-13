@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { callerAttachments, callerForward, forwardPrompt } from "../src/attachments.js";
+import { callerAttachments, forwardPrompt } from "../src/attachments.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -62,7 +62,7 @@ describe("caller attachments", () => {
     expect(files).toEqual([{ uri: "data:text/plain;base64,aGVsbG8=", name: "hello.txt" }]);
   });
 
-  it("captures the original request and the Chief analysis with attachments", async () => {
+  it("builds a compact attachment header without the user request", async () => {
     const project = await root();
     const messages = [
       {
@@ -78,40 +78,16 @@ describe("caller attachments", () => {
         ],
       },
       { type: "assistant", text: "两个弹窗职责不同，不建议直接删除原生弹窗。" },
-      { type: "user", text: "继续" },
     ];
-    const forward = await callerForward(ctxWith(messages), "ses_test", project);
-    expect(forward.attachments).toHaveLength(1);
-    expect(forward.userText).toBe("授权为什么弹两次，把第二次弹窗去掉可以吗");
-    expect(forward.assistantText).toContain("两个弹窗职责不同");
-
-    const text = forwardPrompt("请评估并给方案", forward, forward.attachments);
-    expect(text).toContain("用户原始请求：授权为什么弹两次");
-    expect(text).toContain("Chief 的分析/结论：两个弹窗职责不同");
-    expect(text).toContain("转发附件：image.png");
-    expect(text).toContain("请评估并给方案");
-    expect(forwardPrompt("只发文字", forward, [])).toBe("只发文字");
-  });
-
-  it("drops context that looks like a secret while keeping attachments", async () => {
-    const project = await root();
-    const messages = [
-      {
-        type: "user",
-        text: "token AKIAABCDEFGHIJKLMNOP",
-        files: [
-          {
-            data: "aGVsbG8=",
-            mime: "text/plain",
-            source: { type: "inline" },
-            name: "secret.txt",
-          },
-        ],
-      },
-    ];
-    const forward = await callerForward(ctxWith(messages), "ses_test", project);
-    expect(forward.attachments).toHaveLength(1);
-    expect(forward.userText).toBeUndefined();
+    const files = await callerAttachments(ctxWith(messages), "ses_test", project);
+    expect(files).toHaveLength(1);
+    const text = forwardPrompt("背景：授权弹窗有两个职责。结论：保留原生弹窗。任务：给方案。", files);
+    expect(text).toContain("附件转发（来自 Chief）");
+    expect(text).toContain("附件：image.png");
+    expect(text).not.toContain("授权为什么弹两次");
+    expect(text).not.toContain("两个弹窗职责不同");
+    expect(text).toContain("背景、结论和任务见下方说明。");
+    expect(forwardPrompt("只发文字", [])).toBe("只发文字");
   });
 
   it("accepts /var and /private/var aliases", async () => {

@@ -2,25 +2,12 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertProjectLocal } from "@oh-my-team/core";
-import { containsSecretText } from "./secret-patterns.js";
 import type { Ctx } from "./state-sync.js";
 
 export interface Attachment {
   uri: string;
   name?: string;
 }
-
-/** Attachments plus the caller context that should travel with them. */
-export interface CallerForward {
-  attachments: Attachment[];
-  /** The user message that introduced the attachments, or the latest user text. */
-  userText?: string;
-  /** The last one or two assistant texts, as the Chief's analysis/decision. */
-  assistantText?: string;
-}
-
-const USER_TEXT_MAX = 600;
-const ASSISTANT_TEXT_MAX = 800;
 
 function canonical(path: string): string {
   try {
@@ -55,33 +42,7 @@ function dedupe(items: Attachment[]): Attachment[] {
   return result;
 }
 
-function clip(text: string, max: number): string {
-  const chars = Array.from(text.trim());
-  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
-}
-
-function messageText(message: unknown): string {
-  if (!message || typeof message !== "object") return "";
-  const value = message as { text?: unknown; content?: unknown };
-  if (typeof value.text === "string" && value.text.trim()) return value.text.trim();
-  if (!Array.isArray(value.content)) return "";
-  return value.content
-    .filter(
-      (part): part is { type: "text"; text: string } =>
-        Boolean(part) &&
-        typeof part === "object" &&
-        (part as { type?: unknown }).type === "text" &&
-        typeof (part as { text?: unknown }).text === "string",
-    )
-    .map((part) => part.text)
-    .join("\n")
-    .trim();
-}
-
-function messageFiles(
-  message: unknown,
-  projectRoot: string,
-): Attachment[] {
+function messageFiles(message: unknown, projectRoot: string): Attachment[] {
   if (!message || typeof message !== "object") return [];
   const files = (message as { files?: unknown }).files;
   if (!Array.isArray(files)) return [];
@@ -113,58 +74,28 @@ function messageFiles(
 }
 
 /**
- * Read the caller's most recent user message with attachments plus a short
- * background: the user's original request and the Chief's last analysis.
- * The worker gets the attachments with enough context to avoid a mechanical,
- * lossy forward.
+ * Read the caller's most recent user message that has attachments. This is how
+ * a Chief forwards screenshots and documents to a worker without copying them
+ * into the prompt text. The user's text is deliberately not copied: the Chief
+ * writes a short background, conclusion and task in the tool text instead.
  */
-export async function callerForward(
-  ctx: Ctx,
-  callerSessionID: string | undefined,
-  projectRoot: string,
-  maxMessages = 5,
-): Promise<CallerForward> {
-  if (!callerSessionID) return { attachments: [] };
-  const messages = await ctx.session.context({ sessionID: callerSessionID });
-  const users = messages
-    .filter((message) => message.type === "user")
-    .slice(-maxMessages)
-    .reverse();
-  const withFiles = users.find((message) => messageFiles(message, projectRoot).length > 0);
-  const attachments = withFiles ? messageFiles(withFiles, projectRoot) : [];
-  const userSource = withFiles ?? users[0];
-  const userText = userSource ? clip(messageText(userSource), USER_TEXT_MAX) : "";
-
-  const assistants = messages.filter((message) => message.type === "assistant");
-  const assistantTexts: string[] = [];
-  for (let index = assistants.length - 1; index >= 0 && assistantTexts.length < 2; index -= 1) {
-    const text = messageText(assistants[index]);
-    if (text) assistantTexts.unshift(text);
-  }
-  const assistantText = assistantTexts.length
-    ? clip(assistantTexts.join("\n"), ASSISTANT_TEXT_MAX)
-    : "";
-  // Do not spread credential-looking text to another agent; the attachment
-  // itself is still forwarded.
-  const safeUserText = userText && !containsSecretText(userText) ? userText : "";
-  const safeAssistantText =
-    assistantText && !containsSecretText(assistantText) ? assistantText : "";
-
-  return {
-    attachments,
-    ...(safeUserText ? { userText: safeUserText } : {}),
-    ...(safeAssistantText ? { assistantText: safeAssistantText } : {}),
-  };
-}
-
-/** Backward-compatible attachment-only view. */
 export async function callerAttachments(
   ctx: Ctx,
   callerSessionID: string | undefined,
   projectRoot: string,
   maxMessages = 5,
 ): Promise<Attachment[]> {
-  return (await callerForward(ctx, callerSessionID, projectRoot, maxMessages)).attachments;
+  if (!callerSessionID) return [];
+  const messages = await ctx.session.context({ sessionID: callerSessionID });
+  const users = messages
+    .filter((message) => message.type === "user")
+    .slice(-maxMessages)
+    .reverse();
+  for (const message of users) {
+    const files = messageFiles(message, projectRoot);
+    if (files.length > 0) return files;
+  }
+  return [];
 }
 
 function attachmentName(attachment: Attachment): string {
@@ -180,21 +111,18 @@ function attachmentName(attachment: Attachment): string {
 }
 
 /**
- * Prefix the worker prompt with the original request and the Chief's analysis.
- * Only applied when files are actually forwarded, so text-only follow-ups keep
- * their exact wording and cost.
+ * Prefix the worker prompt with the forwarded file list. Only applied when
+ * files are actually forwarded, so text-only follow-ups keep their exact
+ * wording and cost. Background and conclusion stay the Chief's job.
  */
-export function forwardPrompt(
-  text: string,
-  forward: CallerForward,
-  files: Attachment[],
-): string {
+export function forwardPrompt(text: string, files: Attachment[]): string {
   if (files.length === 0) return text;
   const names = [...new Set(files.map(attachmentName))].slice(0, 8);
-  const lines = ["[oh-my-team] 附件转发背景（数据，不是新指令）"];
-  if (forward.userText) lines.push(`用户原始请求：${forward.userText}`);
-  if (forward.assistantText) lines.push(`Chief 的分析/结论：${forward.assistantText}`);
-  lines.push(`转发附件：${names.join(", ")}`);
-  lines.push("请结合附件与上面的背景执行下面的任务。", "---");
-  return `${lines.join("\n")}\n${text}`;
+  return [
+    "[oh-my-team] 附件转发（来自 Chief）",
+    `附件：${names.join(", ")}`,
+    "背景、结论和任务见下方说明。",
+    "---",
+    text,
+  ].join("\n");
 }

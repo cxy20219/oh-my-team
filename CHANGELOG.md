@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16
+
+- Attachment forwarding no longer copies the user's original request or the
+  Chief's previous assistant text. The worker gets a compact file header only;
+  `team_send` / `team_spawn` descriptions and the Chief prompt require a short
+  background, confirmed conclusion, and task in the task text.
+
 ## 0.1.15
 
 - Attachment forwarding now carries a short context header: the original user

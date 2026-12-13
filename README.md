@@ -17,7 +17,7 @@ English | [中文](README.zh-CN.md)
 - **Memory and skills** — team/agent memory with snapshot + delta injection, topic recall, role-scoped skill packages, learning candidates with audit/undo.
 - **Secret-safe workflow** — native OpenCode Secrets, write-only values, user-only deletion; the legacy vault is opt-in.
 - **Cache-friendly prompts** — normal turns append changes; full prompts and snapshots are rebuilt at compaction.
-- **Context-aware attachment forwarding** — files sent to a worker carry the original user request, the Chief's last analysis, and the file list, bounded and secret-filtered.
+- **Attachment forwarding** — files sent to a worker carry a short attachment header; the Chief writes the background, conclusion, and task in the text.
 
 ## Install
 
