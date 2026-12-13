@@ -2,7 +2,7 @@
 
 OpenCode team orchestration plugin: a project-scoped Chief plans, spawns, verifies, and merges top-level role sessions.
 
-Status: **1.0.0**. OpenCode Desktop / `@opencode/plugin` **2.5.1**.
+Status: **1.0.1**. OpenCode Desktop / `@opencode/plugin` **2.5.1**.
 
 English | [中文](README.zh-CN.md)
 
@@ -25,7 +25,7 @@ English | [中文](README.zh-CN.md)
 From a release checkout:
 
 ```sh
-git clone --branch v1.0.0 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v1.0.1 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build

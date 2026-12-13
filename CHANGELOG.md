@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- Fix: cancelling a Work no longer injects a "cancelled" message into the
+  worker's next turn; the next Work cannot be mistaken for the cancelled one.
+- Fix: queued Work starts only when the worker session is actually idle; the
+  next `session.idle` retries the pump instead of steering into a busy turn.
+- Work transitions still use the cross-instance file lock added in 1.0.0.
+
 ## 1.0.0
 
 Breaking: work-driven collaboration replaces the session-dispatch API.

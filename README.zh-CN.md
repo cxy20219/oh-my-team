@@ -2,7 +2,7 @@
 
 OpenCode 团队编排插件：项目级 Chief 负责规划、派生、验收、合并顶层角色会话。
 
-状态：**1.0.0**。兼容 OpenCode Desktop / `@opencode/plugin` **2.5.1**。
+状态：**1.0.1**。兼容 OpenCode Desktop / `@opencode/plugin` **2.5.1**。
 
 [English](README.md) | 中文
 
@@ -25,7 +25,7 @@ OpenCode 团队编排插件：项目级 Chief 负责规划、派生、验收、�
 从 release checkout：
 
 ```sh
-git clone --branch v1.0.0 https://github.com/cxy20219/oh-my-team.git
+git clone --branch v1.0.1 https://github.com/cxy20219/oh-my-team.git
 cd oh-my-team
 pnpm install
 pnpm build
