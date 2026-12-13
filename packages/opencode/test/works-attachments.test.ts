@@ -9,6 +9,7 @@ import {
   WORK_ATTACHMENT_MAX_BYTES,
   WORK_ATTACHMENTS_TOTAL_MAX_BYTES,
   materializeWorkAttachments,
+  maybeDownscaleImage,
 } from "../src/works-attachments.js";
 import { worksDir } from "../src/works-store.js";
 
@@ -165,10 +166,14 @@ describe("work attachments", () => {
     expect(existsSync(worksDir(project, "w-11"))).toBe(false);
   });
 
-  it("refuses .env files by path and file:// URI", async () => {
+  it("allows .env.example and refuses .env, key and credential files", async () => {
     const project = await root();
     await writeFile(join(project, ".env"), "TOKEN=secret\n", "utf8");
     await writeFile(join(project, ".env.local"), "TOKEN=secret\n", "utf8");
+    await writeFile(join(project, ".env.example"), "TOKEN=\n", "utf8");
+    await writeFile(join(project, "key.pem"), "pem\n", "utf8");
+    await writeFile(join(project, "id_rsa"), "key\n", "utf8");
+    await writeFile(join(project, "secrets.json"), "{}\n", "utf8");
     await expect(
       materializeWorkAttachments(project, "w-12", [{ path: ".env" }]),
     ).rejects.toThrow("refusing to attach secret file");
@@ -180,5 +185,19 @@ describe("work attachments", () => {
     await expect(
       materializeWorkAttachments(project, "w-14", [{ path: ".env.local" }]),
     ).rejects.toThrow("refusing to attach secret file");
+    for (const [index, name] of ["key.pem", "id_rsa", "secrets.json"].entries()) {
+      await expect(
+        materializeWorkAttachments(project, `w-secret-${index}`, [{ path: name }]),
+      ).rejects.toThrow("refusing to attach secret file");
+    }
+    const [example] = await materializeWorkAttachments(project, "w-example", [
+      { path: ".env.example" },
+    ]);
+    expect(await readFile(join(project, example!.path), "utf8")).toBe("TOKEN=\n");
+  });
+
+  it("keeps original bytes when optional sharp is unavailable", async () => {
+    const bytes = Buffer.from("not-an-image");
+    expect(await maybeDownscaleImage(bytes, "image/png")).toEqual(bytes);
   });
 });
