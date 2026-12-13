@@ -52,15 +52,80 @@ describe("memory entries", () => {
     expect(removed.entries).toHaveLength(0);
   });
 
-  it("archives oldest unpinned entries but keeps pinned", () => {
+  it("migrates the oldest unpinned entries to earlier before archiving", () => {
+    const entries = [
+      { ...entry, id: "old", text: "x".repeat(60), added: "2026-01-01T00:00:00.000Z" },
+      { ...entry, id: "mid", text: "m".repeat(60), added: "2026-01-02T00:00:00.000Z" },
+      { ...entry, id: "new", text: "n".repeat(60), added: "2026-01-03T00:00:00.000Z" },
+    ];
+    const result = planOverflow(entries, 100);
+    expect(result.moved.map((item) => item.id)).toEqual(["old", "mid"]);
+    expect(result.removed).toEqual([]);
+    expect(result.kept.map((item) => item.id)).toEqual(["old", "mid", "new"]);
+    expect(entries.find((item) => item.id === "old")?.topic).toBe("earlier");
+    expect(entries.find((item) => item.id === "mid")?.topic).toBe("earlier");
+    expect(result.moved.map((item) => item.id)).not.toContain("new");
+    expect(memoryUsage(entries, 100).used).toBe(60);
+    expect(formatEntry(entries[0]!)).toContain("topic: earlier");
+  });
+
+  it("keeps pinned and newest entries when they alone exceed the limit", () => {
     const entries = [
       { ...entry, id: "old", text: "x".repeat(60), added: "2026-01-01T00:00:00.000Z" },
       { ...entry, id: "pin", text: "p".repeat(60), pinned: true, added: "2026-01-02T00:00:00.000Z" },
       { ...entry, id: "new", text: "n".repeat(60), added: "2026-01-03T00:00:00.000Z" },
     ];
     const result = planOverflow(entries, 100);
-    expect(result.removed.map((item) => item.id)).toEqual(["old", "new"]);
-    expect(result.kept.map((item) => item.id)).toEqual(["pin"]);
+    expect(result.moved.map((item) => item.id)).toEqual(["old"]);
+    expect(result.removed).toEqual([]);
+    expect(result.usage.used).toBe(120);
+    expect(entries.find((item) => item.id === "pin")?.topic).toBeUndefined();
+    expect(entries.find((item) => item.id === "new")?.topic).toBeUndefined();
+
+    const pinnedOnly = [
+      { ...entry, id: "pin-a", text: "a".repeat(60), pinned: true },
+      { ...entry, id: "pin-b", text: "b".repeat(60), pinned: true },
+    ];
+    const blocked = planOverflow(pinnedOnly, 100);
+    expect(blocked.moved).toEqual([]);
+    expect(blocked.removed).toEqual([]);
+    expect(blocked.usage.used).toBe(120);
+  });
+
+  it("dedupes exact resident duplicates keeping pinned then the earliest", () => {
+    const entries = [
+      { ...entry, id: "older", text: "same   fact", added: "2026-01-01T00:00:00.000Z" },
+      { ...entry, id: "pin", text: "Same Fact", pinned: true, added: "2026-01-02T00:00:00.000Z" },
+      { ...entry, id: "newer", text: "SAME FACT", added: "2026-01-03T00:00:00.000Z" },
+      { ...entry, id: "first", text: "other fact", added: "2026-01-02T00:00:00.000Z" },
+      { ...entry, id: "second", text: "Other  Fact", added: "2026-01-01T00:00:00.000Z" },
+      { ...entry, id: "topic", text: "same fact", topic: "travel" },
+    ];
+    const result = planOverflow(entries, 1_000);
+    expect(result.deduped).toBe(3);
+    expect(result.removed).toEqual([]);
+    expect(result.moved).toEqual([]);
+    expect(result.kept.map((item) => item.id)).toEqual(["pin", "second", "topic"]);
+  });
+
+  it("archives only when earlier topics cannot take another entry", () => {
+    const topics = Array.from({ length: 24 }, (_, index) => ({
+      ...entry,
+      id: `topic-${index}`,
+      text: "t".repeat(2_000),
+      topic: `bulk-${index}`,
+    }));
+    const entries = [
+      ...topics,
+      { ...entry, id: "old", text: "x".repeat(60), added: "2026-01-01T00:00:00.000Z" },
+      { ...entry, id: "new", text: "n".repeat(60), added: "2026-01-02T00:00:00.000Z" },
+    ];
+    expect(topicUsage(entries).used).toBe(TOPIC_LIMITS.charsTotal);
+    const result = planOverflow(entries, 100);
+    expect(result.moved).toEqual([]);
+    expect(result.removed.map((item) => item.id)).toEqual(["old"]);
+    expect(result.kept.some((item) => item.id === "new")).toBe(true);
+    expect(result.usage.used).toBe(60);
   });
 
   it("renders only changed entries in a delta", () => {
@@ -136,8 +201,10 @@ describe("memory entries", () => {
       remaining: 20,
     });
     const overflow = planOverflow([resident, topic], 50);
-    expect(overflow.removed.map((item) => item.id)).toEqual([resident.id]);
-    expect(overflow.kept.map((item) => item.id)).toEqual(["topic"]);
+    expect(overflow.removed).toEqual([]);
+    expect(overflow.moved).toEqual([]);
+    expect(overflow.kept.map((item) => item.id)).toEqual([resident.id, "topic"]);
+    expect(overflow.usage.used).toBe(80);
     expect(topicUsage([resident, topic])).toMatchObject({
       topics: 1,
       used: 120,

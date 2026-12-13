@@ -10,7 +10,7 @@ import {
   sha256,
   undoBatch,
 } from "../src/learning-audit.js";
-import { mutateMemory, memoryFile, memoryPaths, withMemoryProjectLock } from "../src/memory-store.js";
+import { mutateMemory, memoryFile, memoryPaths, readEntries, withMemoryProjectLock } from "../src/memory-store.js";
 import {
   candidateFilePath,
   ensureLearningWorkspace,
@@ -489,6 +489,51 @@ describe("learning audit", () => {
 
     await undoBatch(project, "backend", committed.audit.batch, "dev-test");
     expect(await readFile(memoryPath, "utf8")).toBe(before);
+  });
+
+  it("applies memory over the limit when resident entries can move to topics", async () => {
+    const project = await root();
+    await ensureLearningWorkspace(project, "backend");
+    await mutateMemory(
+      project,
+      { kind: "agent", role: "backend" },
+      () => ({
+        ops: [{ op: "add", text: `old:${"x".repeat(896)}` }],
+        reason: "seed",
+      }),
+      "backend",
+    );
+    const migratable: LearningCandidate = {
+      ...candidate("cand-000000000017"),
+      ops: [
+        {
+          op: "add",
+          text: `new:${"y".repeat(396)}`,
+          source: "learning",
+          evidence: ["msg:ses_a#msg_1"],
+          confidence: 0.7,
+        },
+      ],
+    };
+
+    const committed = await commitReview(project, "backend", {
+      batch: batch(),
+      agent: "backend",
+      scope: "agent:backend",
+      deviceID: "dev-test",
+      trigger: "manual",
+      candidates: [migratable],
+      rejected: [],
+      stats: {},
+      reviewAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    expect(committed.audit.status).toBe("committed");
+    expect(committed.audit.stats?.memorySkipped).not.toBe(true);
+    const entries = await readEntries(project, { kind: "agent", role: "backend" });
+    expect(entries.some((entry) => entry.topic === "earlier")).toBe(true);
+    expect(entries.filter((entry) => !entry.topic).every((entry) => entry.text.startsWith("new:"))).toBe(true);
+    expect((await readFile(memoryFile(project, { kind: "agent", role: "backend" }), "utf8")).includes("topic: earlier")).toBe(true);
   });
 
   it("records memorySkipped when memory exceeds the limit without blocking skill candidates", async () => {

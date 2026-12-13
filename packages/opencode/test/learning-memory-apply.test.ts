@@ -207,7 +207,7 @@ describe("learning.memory apply", () => {
     expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("draft");
   });
 
-  it("rolls back overflow and keeps the candidate draft", async () => {
+  it("keeps the candidate draft when a single new entry cannot fit", async () => {
     const projectRoot = await project();
     const run = harness(projectRoot);
     await registerLearningTools(run.ctx, chief);
@@ -227,7 +227,7 @@ describe("learning.memory apply", () => {
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_chief", agent: chief },
       ),
-    ).rejects.toThrow(/overflow/);
+    ).rejects.toThrow(/memory exceeds 1000 characters/);
     expect(await readEntries(projectRoot, { kind: "agent", role: "backend" })).toEqual(before);
     expect((await readCandidate(projectRoot, "backend", candidate.id))?.status).toBe("draft");
   });

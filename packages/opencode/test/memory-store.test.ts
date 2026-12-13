@@ -101,11 +101,11 @@ describe("memory store", () => {
     expect(await readEntries(project, scope)).toHaveLength(0);
   });
 
-  it("archives oldest unpinned entries on overflow and queues maintenance", async () => {
+  it("moves the oldest entries to earlier topics on overflow instead of archiving", async () => {
     const project = await root();
     await ensureProjectWorkspace(project, "main");
     const scope = { kind: "agent" as const, role: "backend" };
-    await mutateMemory(
+    const result = await mutateMemory(
       project,
       scope,
       () => ({
@@ -117,13 +117,85 @@ describe("memory store", () => {
       }),
       "backend",
     );
+    expect(result.removed).toEqual([]);
+    expect(result.moved.length).toBeGreaterThan(0);
+    expect(result.deduped).toBe(0);
     const entries = await readEntries(project, scope);
-    const used = entries.reduce((sum, entry) => sum + Array.from(entry.text).length, 0);
-    expect(used).toBeLessThanOrEqual(1000);
-    const archive = await recallMemory(project, scope);
-    expect(archive.archive.length).toBeGreaterThan(0);
-    const queue = await readQueue(project);
-    expect(queue.some((item) => item.reason === "overflow")).toBe(true);
+    const resident = entries.filter((entry) => !entry.topic);
+    expect(resident.reduce((sum, entry) => sum + Array.from(entry.text).length, 0)).toBeLessThanOrEqual(1000);
+    expect(entries.filter((entry) => entry.topic === "earlier").length).toBeGreaterThan(0);
+    expect((await recallMemory(project, scope)).archive).toEqual([]);
+    expect((await readQueue(project)).some((item) => item.reason === "overflow")).toBe(false);
+  });
+
+  it("archives only when earlier topics are full", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: [{ op: "add", text: `old:${"x".repeat(596)}` }],
+        reason: "seed",
+      }),
+      "backend",
+    );
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: Array.from({ length: 24 }, (_, i) => ({
+          op: "add" as const,
+          text: "t".repeat(2_000),
+          topic: `bulk-${i}`,
+        })),
+        reason: "seed-topics",
+      }),
+      "backend",
+    );
+    const result = await mutateMemory(
+      project,
+      scope,
+      () => ({ ops: [{ op: "add", text: `new:${"n".repeat(596)}` }], reason: "apply" }),
+      "backend",
+    );
+    expect(result.moved).toEqual([]);
+    expect(result.removed).toHaveLength(1);
+    const entries = await readEntries(project, scope);
+    const resident = entries.filter((entry) => !entry.topic);
+    expect(resident).toHaveLength(1);
+    expect(resident[0]?.text.startsWith("new:")).toBe(true);
+    expect((await recallMemory(project, scope)).archive.some((item) => item.text.startsWith("old:"))).toBe(true);
+    expect((await readQueue(project)).some((item) => item.reason === "overflow")).toBe(true);
+  });
+
+  it("rejects pinned-only overflow and queues maintenance first", async () => {
+    const project = await root();
+    await ensureProjectWorkspace(project, "main");
+    const scope = { kind: "agent" as const, role: "backend" };
+    await mutateMemory(
+      project,
+      scope,
+      () => ({
+        ops: [{ op: "add", text: "p".repeat(900), pinned: true }],
+        reason: "seed",
+      }),
+      "backend",
+    );
+    await expect(
+      mutateMemory(
+        project,
+        scope,
+        () => ({
+          ops: [{ op: "add", text: "q".repeat(900), pinned: true }],
+          reason: "apply",
+        }),
+        "backend",
+      ),
+    ).rejects.toThrow(/memory exceeds 1000 characters.*memory_tidy/);
+    expect((await readQueue(project)).some((item) => item.reason === "overflow")).toBe(true);
+    expect(await readEntries(project, scope)).toHaveLength(1);
   });
 
   it("soft-archives forgotten entries with a reason and timestamp", async () => {

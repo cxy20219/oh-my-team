@@ -788,6 +788,8 @@ export async function mutateMemory(
   revision: number;
   usage: ReturnType<typeof memoryUsage>;
   removed: MemoryEntry[];
+  moved: MemoryEntry[];
+  deduped: number;
   retired: MemoryEntry[];
 }> {
   const projectRoot = resolve(root);
@@ -808,13 +810,15 @@ export async function mutateMemory(
     assertTopicLimits(applied.entries);
     const limit = memoryLimit(scope);
     const overflow = planOverflow(applied.entries, limit);
-    const usage = memoryUsage(overflow.kept, limit);
-    const beforeUsage = memoryUsage(before, limit);
-    // Reject growth past the hard limit, but still allow reducing an already
-    // over-limit file so users can recover it with forget/apply.
-    if (usage.used > limit && usage.used >= beforeUsage.used) {
+    // Moves and dedupe can bring resident usage back under the limit. If it is
+    // still over with nothing left to archive, pinned entries are blocking the
+    // file: queue a maintenance pass before reporting the hard limit.
+    if (overflow.usage.used > limit && overflow.removed.length === 0) {
+      await enqueue(root, scope, "overflow", undefined, {
+        ...(options.projectLockHeld ? { projectLockHeld: true } : {}),
+      });
       throw new Error(
-        `memory exceeds ${limit} characters (used ${usage.used}); remove or unpin entries`,
+        `memory exceeds ${limit} characters (used ${overflow.usage.used}); run memory_tidy or merge/unpin pinned entries`,
       );
     }
     const written = await writeMemoryUnlocked(projectRoot, scope, overflow.kept, {
@@ -829,6 +833,8 @@ export async function mutateMemory(
       revision: written.revision,
       usage: written.usage,
       removed: overflow.removed,
+      moved: overflow.moved,
+      deduped: overflow.deduped,
       retired: written.retired,
     };
   });
