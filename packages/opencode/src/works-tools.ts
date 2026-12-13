@@ -80,6 +80,12 @@ function sessionForRole(state: TeamState, role: string): TeamSession | undefined
   return state.sessions.find((session) => session.role === role);
 }
 
+/** The Chief is the manager session, not necessarily a row in state.sessions. */
+function sessionIDForRole(state: TeamState, role: string): string | undefined {
+  if (role === "chief") return state.managerSessionID;
+  return sessionForRole(state, role)?.sessionID;
+}
+
 function filesFor(work: Work): Array<{ uri: string; name: string }> {
   return work.attachments.map((attachment) => ({
     uri: attachment.uri,
@@ -95,11 +101,14 @@ async function promptRole(
   metadata: Record<string, string | boolean>,
 ): Promise<boolean> {
   const state = await teamState(root).catch(() => undefined);
-  const session = state ? sessionForRole(state, role) : undefined;
-  if (!session?.sessionID) return false;
+  const sessionID = state ? sessionIDForRole(state, role) : undefined;
+  if (!sessionID) {
+    log(root, "WARN", "work notify skipped", { role });
+    return false;
+  }
   try {
     await ctx.session.prompt({
-      sessionID: session.sessionID,
+      sessionID,
       text,
       delivery: "steer",
       metadata: { "oh-my-team": metadata },

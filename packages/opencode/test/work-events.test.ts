@@ -63,19 +63,8 @@ function eventBus() {
 async function seed(project: string): Promise<void> {
   const state = createTeamState(project, "main");
   state.managerSessionID = "ses_chief";
+  // The real state has the Chief only as managerSessionID, not as a row.
   state.sessions.push(
-    {
-      role: "chief",
-      title: "Chief",
-      agent: "chief",
-      branch: "main",
-      directory: project,
-      sessionID: "ses_chief",
-      status: "running",
-      current: "",
-      blocker: "",
-      updatedAt: new Date().toISOString(),
-    },
     {
       role: "backend",
       title: "Backend",
