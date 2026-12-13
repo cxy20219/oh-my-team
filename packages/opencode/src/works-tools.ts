@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import {
+  assertProjectLocal,
   MARK_LIMITS,
   nowIso,
   readTeamState,
@@ -12,7 +13,8 @@ import { log } from "./logger.js";
 import { recordSkillOutcome } from "./learning-usage.js";
 import { updateTeamState } from "./state-queue.js";
 import { renderWorkEnvelope } from "./work-envelope.js";
-import { renderWorkBoard } from "./work-board.js";
+import { renderWorkBoard, renderWorkData, renderWorkDetail } from "./work-board.js";
+import { assertNoSymlinkPath } from "./skill-files.js";
 import { resolveTeamRole, type TeamRole } from "./team-role.js";
 import type { Ctx } from "./state-sync.js";
 import {
@@ -51,6 +53,21 @@ function clip(value: string, limit: number): string {
 
 function roleLabel(role: string): string {
   return role === "chief" ? "Chief" : role;
+}
+
+/** Remove an abandoned Work attachment directory without masking the cause. */
+async function removeWorkDir(root: string, workId: string): Promise<void> {
+  const dir = worksDir(root, workId);
+  try {
+    assertProjectLocal(root, dir);
+    await assertNoSymlinkPath(root, dir);
+  } catch (error) {
+    log(root, "WARN", "work dir cleanup refused", { workId, dir }, error);
+    return;
+  }
+  await rm(dir, { recursive: true, force: true }).catch((error) => {
+    log(root, "WARN", "work dir cleanup failed", { workId, dir }, error);
+  });
 }
 
 async function teamState(root: string): Promise<TeamState> {
@@ -205,34 +222,9 @@ async function notifyCaller(
 
 function finishNotice(work: Work, result: string | undefined): string {
   const summary = clip(oneLine(result ?? ""), 240);
-  return `[Work #${work.ref}] ${roleLabel(work.toRole)} ${work.status}: ${summary || "(no result text)"}`;
-}
-
-function workDetail(work: Work): string {
-  return [
-    `#${work.ref} [${work.status}] ${work.fromRole} -> ${work.toRole}`,
-    `id: ${work.id}`,
-    `Goal: ${work.goal}`,
-    `Background: ${work.background}`,
-    `Acceptance: ${work.acceptance}`,
-    ...(work.boundaries ? [`Boundaries: ${work.boundaries}`] : []),
-    ...(work.attachments.length > 0
-      ? [
-          "Attachments:",
-          ...work.attachments.map(
-            (attachment) =>
-              `- ${attachment.name} → ${attachment.path} (sha256: ${attachment.sha256.slice(0, 12)}…)${attachment.purpose ? ` [${attachment.purpose}]` : ""}`,
-          ),
-        ]
-      : []),
-    ...(work.question ? [`Question: ${work.question}`] : []),
-    ...(work.answer ? [`Answer: ${work.answer}`] : []),
-    ...(work.result ? [`Result: ${work.result}`] : []),
-    ...(work.notes?.length
-      ? ["Notes:", ...work.notes.map((note) => `- [${note.at}] ${note.fromRole}: ${note.text}`)]
-      : []),
-    `updatedAt: ${work.updatedAt}`,
-  ].join("\n");
+  return `[Work #${work.ref}] ${roleLabel(work.toRole)} ${work.status}: ${
+    summary ? renderWorkData(summary) : "(no result text)"
+  }`;
 }
 
 interface LatestAssistant {
@@ -549,16 +541,12 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
             sessionID: target.sessionID,
           });
         } catch (error) {
-          await rm(worksDir(root, workId), { recursive: true, force: true }).catch(
-            () => undefined,
-          );
+          await removeWorkDir(root, workId);
           throw error;
         }
         if (work.id !== workId) {
           // A concurrent idempotent call won; drop the unused attachment dir.
-          await rm(worksDir(root, workId), { recursive: true, force: true }).catch(
-            () => undefined,
-          );
+          await removeWorkDir(root, workId);
           return {
             content: `work #${work.ref} already exists (${work.status})`,
             metadata: {
@@ -651,25 +639,37 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
           throw new Error(`work #${work.ref} is ${work.status}`);
         }
         if (work.status === "running") {
-          await transitionWork(
+          const next = await transitionWork(
             root,
             work.id,
             { status: "waiting_input", question: value.question },
             { expectedStatus: "running" },
           );
-          await applyWorkToSession(root, { ...work, status: "waiting_input" });
+          if (!next) throw new Error(`work #${work.ref} changed; retry`);
+          await applyWorkToSession(root, next);
           await notifyCaller(
             ctx,
             root,
-            work,
-            `[Work #${work.ref}] ${roleLabel(caller.role)} asks: ${clip(oneLine(value.question), 500)}`,
+            next,
+            `[Work #${next.ref}] ${roleLabel(caller.role)} asks: ${renderWorkData(
+              clip(oneLine(value.question), 500),
+            )}`,
           );
-        } else {
-          await transitionWork(root, work.id, { question: value.question });
+          return {
+            content: `#${next.ref} ${next.status}`,
+            metadata: { work: next.id, ref: next.ref, status: next.status },
+          };
         }
+        const next = await transitionWork(
+          root,
+          work.id,
+          { question: value.question },
+          { expectedStatus: "waiting_input" },
+        );
+        if (!next) throw new Error(`work #${work.ref} changed; retry`);
         return {
-          content: `#${work.ref} ${work.status === "running" ? "waiting_input" : work.status}`,
-          metadata: { work: work.id, ref: work.ref, status: "waiting_input" },
+          content: `#${next.ref} ${next.status}`,
+          metadata: { work: next.id, ref: next.ref, status: next.status },
         };
       },
     });
@@ -712,7 +712,9 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
         );
         if (!next) throw new Error(`work #${work.ref} changed; retry`);
         await applyWorkToSession(root, next);
-        await promptRole(ctx, root, work.toRole, `[Work #${work.ref}] answer: ${clip(oneLine(value.answer), 800)}`, {
+        await promptRole(ctx, root, work.toRole, `[Work #${work.ref}] answer: ${renderWorkData(
+          clip(oneLine(value.answer), 800),
+        )}`, {
           work: work.id,
           ref: work.ref,
           answer: true,
@@ -780,6 +782,7 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
             current: `accepted #${work.ref}`,
           });
         }
+        await pumpQueuedWork(ctx, root, work.toRole);
         return {
           content: `accepted #${work.ref} for ${work.toRole}`,
           metadata: { work: work.id, ref: work.ref, status: "done" },
@@ -842,6 +845,7 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
             log(root, "WARN", "work cancel interrupt failed", { ref: work.ref }, error);
           });
         }
+        await pumpQueuedWork(ctx, root, work.toRole);
         return {
           content: `cancelled #${work.ref}`,
           metadata: { work: work.id, ref: work.ref, status: "cancelled" },
@@ -908,7 +912,10 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
           ) {
             throw new Error("workers can only read their own work");
           }
-          return { content: workDetail(work), metadata: { ref: work.ref, status: work.status } };
+          return {
+            content: renderWorkDetail(work),
+            metadata: { ref: work.ref, status: work.status },
+          };
         }
         const state = await teamState(root).catch(() => undefined);
         const works = (await readWorks(root)).works

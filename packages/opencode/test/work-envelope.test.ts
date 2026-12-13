@@ -64,4 +64,21 @@ describe("work envelope", () => {
     expect(envelope).toContain("[Work #work_1 from chief · 本次任务]");
     expect(envelope).toContain("Attachments:\n- (none)");
   });
+
+  it("clips the tail goal anchor and caps the total envelope length", () => {
+    const longGoal = "G".repeat(600);
+    const clipped = renderWorkEnvelope(work({ goal: longGoal }), "Chief");
+    const tail = clipped.slice(clipped.lastIndexOf("---") + 3).trim();
+    expect(Array.from(tail).length).toBe(501);
+    expect(tail.endsWith("…")).toBe(true);
+    // The top Goal stays complete.
+    expect(clipped).toContain(`Goal: ${longGoal}`);
+
+    const huge = renderWorkEnvelope(
+      work({ background: "B".repeat(30_000) }),
+      "Chief",
+    );
+    expect(Array.from(huge).length).toBeLessThanOrEqual(24_000);
+    expect(huge.endsWith("…(truncated; read work_status)")).toBe(true);
+  });
 });

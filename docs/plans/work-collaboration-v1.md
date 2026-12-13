@@ -97,7 +97,7 @@ work_status({ workId? })
 ```text
 team_spawn   只创建/复用角色 agent、worktree、session；不再发送任务（不再有 prompt/files 参数）
 team_status  session 概览 + work board
-team_verify  绑定 work acceptance；结果写回 work
+team_verify  可用 workId 绑定单个 Work 的 acceptance；结果写 note，不改 Work 状态
 team_merge / team_cleanup / team_doctor / team_agents / team_permission / team_form
 ```
 

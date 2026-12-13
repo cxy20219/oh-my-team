@@ -1,3 +1,4 @@
+import { escapeBoundaryText } from "@oh-my-team/core";
 import type { WorkAttachmentLike } from "./work-envelope.js";
 
 export type WorkStatus =
@@ -8,6 +9,12 @@ export type WorkStatus =
   | "done"
   | "failed"
   | "cancelled";
+
+export interface WorkNoteLike {
+  fromRole: string;
+  text: string;
+  at?: string;
+}
 
 export interface WorkBoardItem {
   id: string;
@@ -26,15 +33,27 @@ export interface WorkDetailLike extends WorkBoardItem {
   background: string;
   acceptance: string;
   boundaries?: string;
+  parentId?: string;
   result?: string;
   question?: string;
   answer?: string;
+  notes?: WorkNoteLike[];
 }
 
 export interface WorkBoardSession {
   role: string;
   title?: string;
   status?: string;
+}
+
+/** Work fields are untrusted model data; wrap them before injection. */
+export function renderWorkData(text: string): string {
+  return `<oh-my-team-work trust="data">\n${escapeBoundaryText(text)}\n</oh-my-team-work>`;
+}
+
+function clip(value: string, limit: number): string {
+  const chars = Array.from(value);
+  return chars.length <= limit ? value : `${chars.slice(0, limit).join("")}…`;
 }
 
 function firstLine(value: string, limit = 80): string {
@@ -58,10 +77,18 @@ function timestamp(work: WorkBoardItem): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const ACTIVE_STATUSES = new Set<WorkStatus>([
+  "queued",
+  "running",
+  "waiting_input",
+  "review",
+]);
+const TERMINAL_STATUSES = new Set<WorkStatus>(["done", "failed", "cancelled"]);
+
 /**
  * Compact work board for team_status/work_status. Active works are kept in
- * session order (or ref order without sessions); only the latest three done
- * works are retained so the board stays bounded.
+ * session order (or ref order without sessions); terminal rows are capped so
+ * cancelled/failed history cannot grow the board forever.
  */
 export function renderWorkBoard(
   works: ReadonlyArray<WorkBoardItem>,
@@ -69,19 +96,21 @@ export function renderWorkBoard(
 ): string {
   const order = new Map(sessions.map((session, index) => [session.role, index]));
   const active = works
-    .filter((work) => work.status !== "done")
+    .filter((work) => ACTIVE_STATUSES.has(work.status))
     .sort((a, b) => {
       const left = order.get(a.toRole) ?? Number.MAX_SAFE_INTEGER;
       const right = order.get(b.toRole) ?? Number.MAX_SAFE_INTEGER;
       return left - right || refNumber(a) - refNumber(b);
     });
-  const recentDone = works
-    .filter((work) => work.status === "done")
+  const recentTerminal = works
+    .filter((work) => TERMINAL_STATUSES.has(work.status))
     .sort((a, b) => timestamp(b) - timestamp(a))
     .slice(0, 3);
 
-  const selected = [...active, ...recentDone];
-  if (selected.length === 0) return "# Work Board\n\n(no active works)\n";
+  const selected = [...active, ...recentTerminal];
+  if (selected.length === 0) {
+    return renderWorkData("# Work Board\n\n(no active works)");
+  }
   const lines = [
     "# Work Board",
     "",
@@ -95,8 +124,7 @@ export function renderWorkBoard(
       )} | ${work.attachments?.length ?? 0} |`,
     );
   }
-  lines.push("");
-  return lines.join("\n");
+  return renderWorkData(lines.join("\n"));
 }
 
 /** Full single-work view used by work_status for one Work. */
@@ -109,6 +137,7 @@ export function renderWorkDetail(work: WorkDetailLike): string {
     `- from: ${work.fromRole?.trim() || "-"}`,
     `- status: ${work.status}`,
   ];
+  if (work.parentId) lines.push(`- parent: ${work.parentId}`);
   if (work.createdAt) lines.push(`- created: ${work.createdAt}`);
   if (work.updatedAt) lines.push(`- updated: ${work.updatedAt}`);
   if (work.endedAt) lines.push(`- ended: ${work.endedAt}`);
@@ -135,10 +164,19 @@ export function renderWorkDetail(work: WorkDetailLike): string {
     `Acceptance: ${work.acceptance.trim() || "(none)"}`,
     `Boundaries: ${work.boundaries?.trim() || "(none)"}`,
     "",
-    `Result: ${work.result?.trim() || "(none)"}`,
-    `Question: ${work.question?.trim() || "(none)"}`,
-    `Answer: ${work.answer?.trim() || "(none)"}`,
-    "",
+    `Result: ${clip(work.result?.trim() || "(none)", 8_000)}`,
+    `Question: ${clip(work.question?.trim() || "(none)", 4_000)}`,
+    `Answer: ${clip(work.answer?.trim() || "(none)", 4_000)}`,
   );
-  return lines.join("\n");
+  const notes = (work.notes ?? []).slice(-20);
+  if (notes.length > 0) {
+    lines.push("", "Notes:");
+    for (const note of notes) {
+      lines.push(
+        `- [${note.at ?? "-"}] ${note.fromRole}: ${clip(note.text, 500)}`,
+      );
+    }
+  }
+  lines.push("");
+  return renderWorkData(lines.join("\n"));
 }
