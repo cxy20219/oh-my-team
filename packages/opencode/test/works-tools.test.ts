@@ -12,8 +12,8 @@ import {
   registerWorkTools,
   failActiveWork,
   finishActiveWork,
-  resetWorkNoticeBuffers,
 } from "../src/works-tools.js";
+import { resetWorkNoticeBuffers } from "../src/notice-queue.js";
 import { createWork, readWorks } from "../src/works-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
