@@ -1,20 +1,15 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertProjectLocal,
   createProjectWorktree,
   DEFAULT_ROLE_TEMPLATES,
   findSession,
-  MARK_LIMITS,
-  markSession,
-  migrateLegacyState,
-  readPlan,
   nowIso,
   readTeamState,
   renderSessionState,
   renderSessionStateForInstruction,
   renderStateSummary,
-  sessionStateFile,
   worktreePath,
   worktreesDir,
   writePlan,
@@ -29,16 +24,13 @@ import { recordSkillOutcome } from "./learning-usage.js";
 import { log } from "./logger.js";
 import {
   clipText,
-  gitEvidence,
   TOOL_OUTPUT_MAX_CHARS,
 } from "./bounded-output.js";
 import { formatAge, liveTool } from "./live-tools.js";
 import {
   readAssistantSnapshot,
-  recordAssistantSnapshot,
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
-import { attachmentsByName, attachmentNames, callerAttachments, forwardPrompt } from "./attachments.js";
 import { readWorks } from "./works-store.js";
 import { renderWorkBoard } from "./work-board.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
@@ -58,16 +50,6 @@ import {
   type Ctx,
 } from "./state-sync.js";
 
-const fileSchema = {
-  type: "object",
-  properties: {
-    uri: { type: "string" },
-    name: { type: "string" },
-    description: { type: "string" },
-  },
-  required: ["uri"],
-  additionalProperties: false,
-} as const;
 
 const planSchema = {
   type: "object",
@@ -158,67 +140,17 @@ const spawnSchema = {
             },
           },
           branch: { type: "string" },
-          task: { type: "string" },
-          prompt: {
-            type: "string",
-            description:
-              "Task for the worker. When files are forwarded, include a short background, confirmed conclusion, and the task.",
-          },
-          files: { type: "array", items: fileSchema },
-          attachmentNames: {
-            type: "array",
-            items: { type: "string" },
-            description:
-              "Named attachments from recent user messages; use when one message has several tasks or attachments.",
-          },
         },
-        required: ["role", "title", "branch", "prompt"],
+        required: ["role", "title", "branch"],
         additionalProperties: false,
       },
     },
-    forwardAttachments: { type: "boolean" },
   },
   required: ["base", "sessions"],
   additionalProperties: false,
 } as const;
 
-const sendSchema = {
-  type: "object",
-  properties: {
-    role: { type: "string" },
-    text: {
-      type: "string",
-      description:
-        "Task for the worker. When files are forwarded, include a short background, confirmed conclusion, and the task.",
-    },
-    task: { type: "string" },
-    forwardAttachments: { type: "boolean" },
-    files: { type: "array", items: fileSchema },
-    attachmentNames: {
-      type: "array",
-      items: { type: "string" },
-      description:
-        "Named attachments from recent user messages; use when one message has several tasks or attachments.",
-    },
-  },
-  required: ["role", "text"],
-  additionalProperties: false,
-} as const;
 
-const markSchema = {
-  type: "object",
-  properties: {
-    role: { type: "string" },
-    status: {
-      type: "string",
-      enum: ["planned", "running", "blocked", "review", "done"],
-    },
-    current: { type: "string", maxLength: MARK_LIMITS.current },
-    blocker: { type: "string", maxLength: MARK_LIMITS.blocker },
-  },
-  required: ["role", "status"],
-  additionalProperties: false,
-} as const;
 
 const statusSchema = {
   type: "object",
@@ -236,23 +168,7 @@ const emptySchema = {
   additionalProperties: false,
 } as const;
 
-const reportSchema = {
-  type: "object",
-  properties: {
-    roles: { type: "array", items: { type: "string" } },
-    maxChars: { type: "number" },
-  },
-  additionalProperties: false,
-} as const;
 
-const collectSchema = {
-  type: "object",
-  properties: {
-    roles: { type: "array", items: { type: "string" } },
-    maxChars: { type: "number" },
-  },
-  additionalProperties: false,
-} as const;
 
 const verifySchema = {
   type: "object",
@@ -276,8 +192,6 @@ const mergeSchema = {
   additionalProperties: false,
 } as const;
 
-const COLLECT_DEFAULT_MAX_CHARS = 6_000;
-const REPORT_DEFAULT_MAX_CHARS = 12_000;
 const VERIFY_DEFAULT_MAX_CHARS = 8_000;
 const STATUS_FULL_DEFAULT_MAX_CHARS = 12_000;
 
@@ -297,14 +211,6 @@ const cleanupSchema = {
   additionalProperties: false,
 } as const;
 
-const migrateSchema = {
-  type: "object",
-  properties: {
-    source: { type: "string" },
-    force: { type: "boolean" },
-  },
-  additionalProperties: false,
-} as const;
 
 const permissionSchema = {
   type: "object",
@@ -335,15 +241,11 @@ const formSchema = {
 const MANAGEMENT_TOOLS = [
   "plan",
   "spawn",
-  "send",
-  "mark",
   "merge",
   "cleanup",
   "verify",
   "permission",
   "form",
-  "publish",
-  "migrate",
 ] as const;
 
 function requireChief(
@@ -375,24 +277,6 @@ function projectID(ctx: Ctx): string {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
-}
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    .map((item) => item.trim());
-}
-
-function files(value: unknown): Array<{ uri: string; name?: string }> {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-    .map((item) => ({
-      uri: text(item.uri),
-      ...(typeof item.name === "string" ? { name: item.name } : {}),
-    }))
-    .filter((item) => item.uri.length > 0);
 }
 
 const LIVE_STALE_MS = 5 * 60 * 1000;
@@ -459,17 +343,6 @@ async function liveStatus(ctx: Ctx, session: TeamSession): Promise<LiveStatus> {
     ...(busy !== undefined ? { busy } : {}),
     ...(updatedAt ? { updatedAt } : {}),
   };
-}
-
-function dedupeFiles(items: Array<{ uri: string; name?: string }>): Array<{ uri: string; name?: string }> {
-  const seen = new Set<string>();
-  const result: Array<{ uri: string; name?: string }> = [];
-  for (const item of items) {
-    if (!item.uri || seen.has(item.uri)) continue;
-    seen.add(item.uri);
-    result.push(item);
-  }
-  return result;
 }
 
 /**
@@ -603,7 +476,7 @@ export async function registerTools(
     editor.add({
       name: "spawn",
       description:
-        "Create or reuse project-local worktrees and top-level sessions, send prompts, and publish SESSION_STATE.md. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in each prompt; the plugin forwards only the files. Auto-forward uses only the latest user message; use per-session attachmentNames when tasks differ.",
+        "Create or reuse project-local role agents, worktrees and top-level sessions. Does not send tasks; Work and the work board set current/status.",
       input: spawnSchema,
       options: { codemode: true },
       execute: async (input, context) => {
@@ -611,7 +484,6 @@ export async function registerTools(
         const root = projectRoot(ctx);
         const value = input as {
           base: string;
-          forwardAttachments?: boolean;
           sessions: Array<{
             role: string;
             title: string;
@@ -626,10 +498,6 @@ export async function registerTools(
             };
             permissions?: RolePermission[];
             branch: string;
-            task?: string;
-            prompt: string;
-            files?: unknown;
-            attachmentNames?: unknown;
           }>;
         };
         if (!value.base || !Array.isArray(value.sessions) || value.sessions.length === 0) {
@@ -643,48 +511,15 @@ export async function registerTools(
           throw new Error(`state base ${state.base} != ${value.base}`);
         }
 
-        type Prepared = {
-          role: string;
-          sessionID: string;
-          agentID: string;
-          prompt: string;
-          files: Array<{ uri: string; name?: string }>;
-          task: string;
-        };
-
         const lines: string[] = [];
-        const prepared: Prepared[] = [];
         const plannedEntries = new Map<string, TeamSession>();
         const warnings: string[] = [];
         const caller = await ctx.session.get({ sessionID: context.sessionID });
         const inheritedModel = caller.model;
-        const plan = await readPlan(root);
-        if (plan?.base && plan.base !== value.base) {
-          warnings.push(`plan base ${plan.base} != spawn base ${value.base}`);
-        }
-        const plannedRoles = new Set(
-          plan?.plan.workstreams.map((workstream) => workstream.role) ?? [],
-        );
-        const forwarded =
-          value.forwardAttachments === false
-            ? []
-            : await callerAttachments(ctx, context.sessionID, root, 5, {
-                latestOnly: true,
-              });
-        const unbound = value.sessions.filter(
-          (spec) =>
-            stringList(spec.attachmentNames).length === 0 &&
-            files(spec.files).length === 0,
-        ).length;
-        if (value.sessions.length > 1 && forwarded.length > 0 && unbound > 0) {
-          warnings.push(
-            `forwarded the latest attachments to ${unbound} unbound session(s); use attachmentNames per session when tasks differ`,
-          );
-        }
 
         for (const spec of value.sessions) {
-          if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
-            throw new Error("each session needs role, title, branch and prompt");
+          if (!spec.role || !spec.title || !spec.branch) {
+            throw new Error("each session needs role, title and branch");
           }
           // Validate the role before ensureRoleAgent writes prompt/memory files.
           const directory = worktreePath(root, spec.role);
@@ -699,9 +534,6 @@ export async function registerTools(
             ...(spec.permissions ? { permissions: spec.permissions } : {}),
           });
           if (ensured.warning) warnings.push(ensured.warning);
-          if (plan && !plannedRoles.has(spec.role)) {
-            warnings.push(`role ${spec.role} is not in the saved plan`);
-          }
 
           const existing = findSession(state, spec.role);
           if (!existsSync(directory) || !existsSync(join(directory, ".git"))) {
@@ -766,49 +598,15 @@ export async function registerTools(
             directory,
             sessionID,
             status: "planned",
-            current: (spec.task ?? spec.prompt.split("\n")[0] ?? "").slice(
-              0,
-              MARK_LIMITS.current,
-            ),
+            current: "",
             blocker: "",
             updatedAt: nowIso(),
           };
           plannedEntries.set(spec.role, entry);
-          const explicit = files(spec.files);
-          const named = stringList(spec.attachmentNames);
-          if (explicit.length > 0 && named.length > 0) {
-            throw new Error(`${spec.role}: use files or attachmentNames, not both`);
-          }
-          const selected =
-            explicit.length > 0
-              ? explicit
-              : named.length > 0
-                ? await attachmentsByName(ctx, context.sessionID, root, named)
-                : forwarded;
-          const promptFiles = dedupeFiles(selected);
-          if (promptFiles.length > 0 && spec.prompt.trim().length < 30) {
-            warnings.push(
-              `${spec.role}: short prompt with attachments; add a background and conclusion`,
-            );
-          }
-          const fileSuffix =
-            promptFiles.length > 0
-              ? `, attachments: ${attachmentNames(promptFiles).join(", ")}`
-              : "";
-          lines.push(
-            `${spec.role} -> ${sessionID} (agent=${ensured.agentID}${fileSuffix})`,
-          );
-          prepared.push({
-            role: spec.role,
-            sessionID,
-            agentID: ensured.agentID,
-            prompt: forwardPrompt(spec.prompt, promptFiles),
-            files: promptFiles,
-            task: entry.current,
-          });
+          lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
         }
 
-        // Publish before prompting so every worker sees the state on its first call.
+        // Publish the bindings so Work can start assigning tasks.
         await sync(
           ctx,
           root,
@@ -816,7 +614,6 @@ export async function registerTools(
             if (latest.base !== value.base) {
               throw new Error(`state base ${latest.base} != ${value.base}`);
             }
-            // Wake the session that spawned the workers when they finish.
             latest.managerSessionID = context.sessionID;
             for (const entry of plannedEntries.values()) {
               const index = latest.sessions.findIndex((item) => item.role === entry.role);
@@ -828,94 +625,11 @@ export async function registerTools(
           context.sessionID,
         );
 
-        const errors: string[] = [];
-        const failedRoles = new Map<string, string>();
-        const ready: Array<{ item: Prepared; busy: boolean }> = [];
-        for (const item of prepared) {
-          try {
-            const info = await ctx.session.get({ sessionID: item.sessionID });
-            const busy =
-              info.time.busy !== undefined &&
-              (info.time.idle === undefined || info.time.idle < info.time.busy);
-            ready.push({ item, busy });
-          } catch (error) {
-            failedRoles.set(item.role, String(error));
-            errors.push(`${item.role}: ${String(error)}`);
-          }
-        }
-
-        // Mark running before prompting so a fast worker completion cannot be
-        // overwritten by a stale spawn snapshot.
-        if (ready.length > 0) {
-          const promptedAt = nowIso();
-          await sync(
-            ctx,
-            root,
-            (latest) => {
-              let changed = false;
-              for (const { item } of ready) {
-                const entry = findSession(latest, item.role);
-                if (!entry) continue;
-                entry.promptedAt = promptedAt;
-                entry.status = "running";
-                entry.current = item.task;
-                entry.blocker = "";
-                entry.updatedAt = promptedAt;
-                changed = true;
-              }
-              return changed;
-            },
-            context.sessionID,
-          );
-        }
-
-        for (const { item } of ready) {
-          try {
-            await ctx.session.prompt({
-              sessionID: item.sessionID,
-              text: item.prompt,
-              delivery: "steer",
-              ...(item.files.length > 0 ? { files: item.files } : {}),
-              metadata: {
-                "oh-my-team": {
-                  role: item.role,
-                  agent: item.agentID,
-                  projectRoot: root,
-                },
-              },
-            });
-          } catch (error) {
-            failedRoles.set(item.role, String(error));
-            errors.push(`${item.role}: ${String(error)}`);
-          }
-        }
-
-        if (failedRoles.size > 0) {
-          await sync(
-            ctx,
-            root,
-            (latest) => {
-              let changed = false;
-              for (const [role, blocker] of failedRoles) {
-                const entry = findSession(latest, role);
-                if (!entry) continue;
-                entry.status = "blocked";
-                entry.blocker = blocker.slice(0, MARK_LIMITS.blocker);
-                entry.updatedAt = nowIso();
-                changed = true;
-              }
-              return changed;
-            },
-            context.sessionID,
-          );
-        }
-
         const summary = await sync(ctx, root, false, context.sessionID);
         const warningText = warnings.length > 0 ? `\nwarnings:\n${warnings.join("\n")}` : "";
-        const errorText = errors.length > 0 ? `\nerrors:\n${errors.join("\n")}` : "";
         return {
-          content: `spawned:\n${lines.join("\n")}${warningText}${errorText}\n${summary}`,
-          metadata: { sessions: lines, errors, warnings },
+          content: `spawned:\n${lines.join("\n")}${warningText}\n${summary}`,
+          metadata: { sessions: lines, warnings },
         };
       },
     });
@@ -998,153 +712,7 @@ export async function registerTools(
       },
     });
 
-    editor.add({
-      name: "report",
-      description:
-        "Build a final markdown report from state, live status, branch commits, diffstat, and blockers.",
-      input: reportSchema,
-      options: { codemode: true },
-      execute: async (input) => {
-        const root = projectRoot(ctx);
-        const state = await readTeamState(root);
-        const value = input as { roles?: string[]; maxChars?: unknown };
-        const maxChars = charLimit(value.maxChars, REPORT_DEFAULT_MAX_CHARS);
-        const selected =
-          value.roles && value.roles.length > 0
-            ? state.sessions.filter((session) => value.roles!.includes(session.role))
-            : state.sessions;
-        const plan = await readPlan(root);
-        const lines = [
-          "# Team Report",
-          "",
-          `Project: \`${state.projectRoot}\``,
-          `Base: ${state.base}`,
-          `Updated: ${state.updatedAt}`,
-        ];
-        if (plan) {
-          lines.push("", `Goal: ${plan.plan.goal}`, "", "Acceptance:");
-          for (const item of plan.plan.acceptance) lines.push(`- ${item}`);
-        }
-        lines.push(
-          "",
-          "| role | status | agent | live | commits | blocker |",
-          "|---|---|---|---|---|---|",
-        );
-        const details: string[] = [];
-        const results = await Promise.all(
-          selected.map(async (session) => {
-            let live = "-";
-            try {
-              if (session.sessionID) {
-                await ensureProjectSession(ctx, session.sessionID, root);
-              }
-              const status = await liveStatus(ctx, session);
-              live = status.blocked
-                ? "blocked"
-                : status.final
-                  ? `final:${status.outcome ?? "-"}`
-                  : status.running
-                    ? "running"
-                    : "waiting";
-            } catch (error) {
-              live = `error:${String(error).slice(0, 80)}`;
-            }
-            let commits = "-";
-            let stat = "";
-            try {
-              const range = `${state.base}..${session.branch}`;
-              const evidence = await gitEvidence(root, range, { includeLog: false });
-              commits = String(evidence.commits);
-              stat = evidence.stat;
-            } catch {
-              commits = "?";
-            }
-            return {
-              line: `| ${session.role} | ${session.status} | ${session.agent ?? "-"} | ${live} | ${commits} | ${session.blocker.replaceAll("|", "\\|") || "-"} |`,
-              detail: `## ${session.role}\nstatus=${session.status} live=${live} branch=${session.branch}\n\n${
-                stat ? `\`\`\`\n${stat}\n\`\`\`` : "(no diffstat)"
-              }`,
-            };
-          }),
-        );
-        for (const result of results) {
-          lines.push(result.line);
-          details.push(result.detail);
-        }
-        return {
-          content: clipText(
-            `${lines.join("\n")}\n\n${details.join("\n\n")}`,
-            maxChars,
-            "report truncated",
-          ),
-        };
-      },
-    });
 
-    editor.add({
-      name: "collect",
-      description:
-        "Read each role's latest assistant text and tool finishes without asking the model to summarize.",
-      input: collectSchema,
-      options: { codemode: true },
-      execute: async (input) => {
-        const root = projectRoot(ctx);
-        const state = await readTeamState(root);
-        const value = input as { roles?: string[]; maxChars?: number };
-        const selected =
-          value.roles && value.roles.length > 0
-            ? state.sessions.filter((session) => value.roles!.includes(session.role))
-            : state.sessions;
-        if (selected.length === 0) throw new Error("no team sessions to collect");
-        const maxChars = Math.min(Math.max(value.maxChars ?? COLLECT_DEFAULT_MAX_CHARS, 200), 20_000);
-        const sections = await Promise.all(
-          selected.map(async (session) => {
-            if (!session.sessionID) {
-              return `## ${session.role}\nno sessionID`;
-            }
-            const info = await ensureProjectSession(ctx, session.sessionID, root);
-            const directory = info.location.directory;
-            // The context hook records the latest assistant message for each
-            // team session, so the normal collect path avoids re-requesting the
-            // full history. Fall back to context only on a cold cache.
-            let assistant = readAssistantSnapshot(session.sessionID);
-            if (!assistant) {
-              const messages = await ctx.session.context({ sessionID: session.sessionID });
-              recordAssistantSnapshot(session.sessionID, messages);
-              assistant = readAssistantSnapshot(session.sessionID);
-            }
-            if (!assistant) {
-              return `## ${session.role}\nno assistant message`;
-            }
-            const text = assistant.text;
-            const tools = assistant.tools;
-            const live = liveTool(session.sessionID);
-            const liveText = live
-              ? ` liveTool=${live.name} age=${formatAge(Date.now() - live.startedAt)}`
-              : "";
-            const clipped = clipText(text, maxChars, "assistant truncated");
-            let evidence = "";
-            if (existsSync(directory)) {
-              try {
-                const range = `${state.base}..HEAD`;
-                const value = await gitEvidence(directory, range, { includeLog: true });
-                evidence = `\ncommits: ${value.commits} total\nrecent:\n${value.log || "(none)"}\ndiffstat:\n${value.stat || "(none)"}`;
-              } catch {
-                evidence = "\ncommits: (unavailable)";
-              }
-            }
-            return `## ${session.role}\nfinish=${assistant.finish ?? "-"} tools=${tools.length > 0 ? tools.join(", ") : "-"}${liveText}${evidence}\n${clipped || "(no text)"}`;
-          }),
-        );
-        return {
-          content: clipText(
-            sections.join("\n\n"),
-            maxChars,
-            "collect truncated",
-          ),
-        };
-      },
-    });
 
     editor.add({
       name: "verify",
@@ -1610,163 +1178,8 @@ export async function registerTools(
       },
     });
 
-    editor.add({
-      name: "send",
-      description:
-        "Send a follow-up task to one existing role and mark it running. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in text; the plugin forwards only the files. Auto-forward uses only the latest user message; use attachmentNames to pick specific files when a message has several tasks or attachments.",
-      input: sendSchema,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        requireChief(context, chiefAgentID, "send");
-        const root = projectRoot(ctx);
-        const value = input as {
-          role: string;
-          text: string;
-          task?: string;
-          forwardAttachments?: boolean;
-          files?: unknown;
-          attachmentNames?: unknown;
-        };
-        const state = await readTeamState(root);
-        const session = findSession(state, value.role);
-        if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
-        await ensureProjectSession(ctx, session.sessionID, root);
-        const explicit = files(value.files);
-        const named = stringList(value.attachmentNames);
-        if (explicit.length > 0 && named.length > 0) {
-          throw new Error("use files or attachmentNames, not both");
-        }
-        const forwarded =
-          explicit.length === 0 && named.length === 0 && value.forwardAttachments !== false
-            ? await callerAttachments(ctx, context.sessionID, root, 5, {
-                latestOnly: true,
-              })
-            : [];
-        const selected =
-          explicit.length > 0
-            ? explicit
-            : named.length > 0
-              ? await attachmentsByName(ctx, context.sessionID, root, named)
-              : forwarded;
-        const promptFiles = dedupeFiles(selected);
-        const shortBrief = promptFiles.length > 0 && value.text.trim().length < 30;
-        const promptText = forwardPrompt(value.text, promptFiles);
-        const promptedAt = nowIso();
-        // Mark running before sending so an immediate completion event is not
-        // overwritten by a later write based on this call's earlier snapshot.
-        await markSession(root, state, value.role, {
-          status: "running",
-          current: value.task ?? value.text.split("\n")[0]?.slice(0, 120) ?? "",
-          blocker: "",
-          promptedAt,
-        });
-        try {
-          await ctx.session.prompt({
-            sessionID: session.sessionID,
-            text: promptText,
-            delivery: "steer",
-            ...(promptFiles.length > 0 ? { files: promptFiles } : {}),
-            metadata: {
-              "oh-my-team": {
-                role: value.role,
-                agent: session.agent ?? null,
-                projectRoot: root,
-              },
-            },
-          });
-        } catch (error) {
-          await markSession(root, state, value.role, {
-            status: "blocked",
-            blocker: String(error),
-            promptedAt,
-          }).catch(() => undefined);
-          throw error;
-        }
-        const summary = await sync(ctx, root, false, context.sessionID, [
-          session.sessionID,
-        ]);
-        const filesLine =
-          promptFiles.length > 0
-            ? `\nattachments: ${attachmentNames(promptFiles).join(", ")}`
-            : "";
-        const warning = shortBrief
-          ? "\nwarning: attachment task text is short; add a background and conclusion"
-          : "";
-        return { content: `sent: ${value.role}${filesLine}${warning}\n${summary}` };
-      },
-    });
 
-    editor.add({
-      name: "mark",
-      description: "Update one role's status, current task, and blocker.",
-      input: markSchema,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        requireChief(context, chiefAgentID, "mark");
-        const root = projectRoot(ctx);
-        const value = input as {
-          role: string;
-          status: TeamStatus;
-          current?: string;
-          blocker?: string;
-        };
-        if (value.current !== undefined && value.current.length > MARK_LIMITS.current) {
-          throw new Error(`current exceeds ${MARK_LIMITS.current} characters`);
-        }
-        if (value.blocker !== undefined && value.blocker.length > MARK_LIMITS.blocker) {
-          throw new Error(`blocker exceeds ${MARK_LIMITS.blocker} characters`);
-        }
-        const state = await readTeamState(root);
-        const target = findSession(state, value.role);
-        await markSession(root, state, value.role, {
-          status: value.status,
-          ...(value.current !== undefined ? { current: value.current } : {}),
-          ...(value.blocker !== undefined
-            ? { blocker: value.blocker }
-            : value.status === "blocked"
-              ? {}
-              : { blocker: "" }),
-        });
-        const summary = await sync(ctx, root, false, context.sessionID, [
-          target?.sessionID,
-        ]);
-        const automatic =
-          value.status === "done"
-            ? ("helpful" as const)
-            : value.status === "blocked"
-              ? ("harmful" as const)
-              : undefined;
-        if (automatic) {
-          const latest = await readTeamState(root).catch(() => undefined);
-          const session = latest?.sessions.find((item) => item.role === value.role);
-          if (session?.sessionID) {
-            await recordSkillOutcome(root, value.role, automatic, {
-              sessionID: session.sessionID,
-              onlyRead: true,
-            }).catch((error) => {
-              log(root, "WARN", "automatic feedback failed", {
-                role: value.role,
-                feedback: automatic,
-              }, error);
-            });
-          }
-        }
-        return { content: `marked: ${value.role} -> ${value.status}\n${summary}` };
-      },
-    });
 
-    editor.add({
-      name: "publish",
-      description: "Write .oh-my-team/SESSION_STATE.md and inject it into this session.",
-      input: emptySchema,
-      options: { codemode: true },
-      execute: async (_input, context) => {
-        requireChief(context, chiefAgentID, "publish");
-        const root = projectRoot(ctx);
-        const summary = await sync(ctx, root, false, context.sessionID);
-        return { content: `published: ${sessionStateFile(root)}\n${summary}` };
-      },
-    });
 
     editor.add({
       name: "agents",
@@ -1795,58 +1208,6 @@ export async function registerTools(
       },
     });
 
-    editor.add({
-      name: "migrate",
-      description:
-        "Import a legacy .opencode-team.json state into .oh-my-team/state.json without deleting the old file.",
-      input: migrateSchema,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        requireChief(context, chiefAgentID, "migrate");
-        const root = projectRoot(ctx);
-        const value = input as { source?: string; force?: boolean };
-        const candidates = [
-          join(root, ".opencode-team.json"),
-          join(root, ".opencode-team", "state.json"),
-        ];
-        const source = value.source
-          ? resolve(root, value.source)
-          : candidates.find((path) => existsSync(path));
-        if (!source) throw new Error("legacy state not found");
-        assertProjectLocal(root, source);
-        const target = join(root, ".oh-my-team", "state.json");
-        if (existsSync(target) && !value.force) {
-          throw new Error(`${target} already exists; use force to replace it`);
-        }
-        const raw = JSON.parse(readFileSync(source, "utf8")) as unknown;
-        const state = migrateLegacyState(root, raw);
-        for (const session of state.sessions) {
-          const ensured = await ensureRoleAgent(ctx, root, {
-            role: session.role,
-            title: session.title,
-            ...(session.agent ? { agent: session.agent } : {}),
-          });
-          session.agent = ensured.agentID;
-          session.agentManaged = ensured.managed;
-        }
-        const summary = await sync(
-          ctx,
-          root,
-          (latest) => {
-            latest.base = state.base;
-            latest.projectRoot = state.projectRoot;
-            latest.sessions = state.sessions;
-            if (state.decisions) latest.decisions = state.decisions;
-            return true;
-          },
-          context.sessionID,
-        );
-        return {
-          content: `migrate: ok\nsource=${source}\nsessions=${state.sessions.length}\nold state retained\n${summary}`,
-          metadata: { source, sessions: state.sessions.length },
-        };
-      },
-    });
 
     editor.add({
       name: "doctor",
