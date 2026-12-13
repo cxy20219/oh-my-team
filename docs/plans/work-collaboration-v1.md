@@ -218,3 +218,13 @@ packages/opencode/src/prompts.ts           # WORKER_RULES
 4. tools.ts 删除旧 dispatch；spawn 改造；状态/board。
 5. 测试重写/删除旧 API 测试；README/CHANGELOG。
 6. 全量验证、live smoke、v1.0.0 发布。
+
+## 13. v1.0.3 tools 收尾语义
+
+- 完成/失败通知按 caller 缓冲 2.5s（`OH_MY_TEAM_WORK_NOTICE_MS`，0–30000；0=立即）；ask/answer 立即发送。
+- `finishActiveWork` / `failActiveWork` 用进程内 in-flight Map 合并并发调用；结果优先读 assistant snapshot，缺失才读 session context。
+- 目标 session 必须属于当前 project、目录在项目内、且不是 subagent；校验失败时 delegate 拒绝，通知/queue pump 只 WARN 跳过。
+- 非 Chief context hook 删除管理工具（`work_delegate` / `work_accept` / `work_cancel` / `work_answer`，`team_plan` / `team_spawn` / `team_verify` / `team_merge` / `team_cleanup` 及点/下划线变体）。
+- 终态 Work 归档到 `works-archive.jsonl`；`work_status` 未命中 active 时回退归档并标 `archived (read-only)`。
+- `team_verify` 的 `workId` 只接受 running/waiting_input/review；写 note，不改 Work 状态。
+- 可选 `sharp` 安装时对图片附件降采样。

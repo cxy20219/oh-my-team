@@ -740,6 +740,14 @@ export async function registerTools(
         }
         const bound = value.workId ? await findWork(root, value.workId) : undefined;
         if (value.workId && !bound) throw new Error(`work not found: ${value.workId}`);
+        if (
+          bound &&
+          !["running", "waiting_input", "review"].includes(bound.status)
+        ) {
+          throw new Error(
+            `work #${bound.ref} is ${bound.status}; verify requires running/waiting_input/review`,
+          );
+        }
         if (bound && value.roles?.length && !value.roles.includes(bound.toRole)) {
           throw new Error(
             `roles must include ${bound.toRole} for work #${bound.ref}`,

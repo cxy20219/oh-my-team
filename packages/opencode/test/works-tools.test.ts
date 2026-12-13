@@ -2,27 +2,38 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createTeamState,
   writeTeamState,
   type TeamSession,
 } from "@oh-my-team/core";
-import { registerWorkTools, failActiveWork, finishActiveWork } from "../src/works-tools.js";
+import {
+  registerWorkTools,
+  failActiveWork,
+  finishActiveWork,
+  resetWorkNoticeBuffers,
+} from "../src/works-tools.js";
 import { createWork, readWorks } from "../src/works-store.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
+
+beforeEach(() => {
+  process.env.OH_MY_TEAM_WORK_NOTICE_MS = "0";
+});
+
+afterEach(async () => {
+  delete process.env.OH_MY_TEAM_WORK_NOTICE_MS;
+  resetWorkNoticeBuffers();
+  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
+});
 
 async function root(): Promise<string> {
   const value = await mkdtemp(join(tmpdir(), "oh-my-team-work-tools-"));
   roots.push(value);
   return value;
 }
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((value) => rm(value, { recursive: true, force: true })));
-});
 
 interface PromptInput {
   sessionID: string;

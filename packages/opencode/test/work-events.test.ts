@@ -1,13 +1,18 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { watchEvents } from "../src/index.js";
 import { createWork, readWorks } from "../src/works-store.js";
+import { resetWorkNoticeBuffers } from "../src/works-tools.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
+
+beforeEach(() => {
+  process.env.OH_MY_TEAM_WORK_NOTICE_MS = "0";
+});
 
 async function root(): Promise<string> {
   const value = await mkdtemp(join(tmpdir(), "oh-my-team-work-events-"));
@@ -16,6 +21,8 @@ async function root(): Promise<string> {
 }
 
 afterEach(async () => {
+  delete process.env.OH_MY_TEAM_WORK_NOTICE_MS;
+  resetWorkNoticeBuffers();
   await Promise.all(
     roots.splice(0).map((value) =>
       rm(value, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }),
