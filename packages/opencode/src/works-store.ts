@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { open, readFile, rename, rm, stat } from "node:fs/promises";
+import { appendFile, chmod, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   assertProjectLocal,
@@ -8,6 +8,7 @@ import {
   writePrivateFile,
 } from "@oh-my-team/core";
 import { assertNoSymlinkPath } from "./skill-files.js";
+import { log } from "./logger.js";
 
 export type WorkStatus =
   | "queued"
@@ -116,6 +117,20 @@ export const WORK_LIMITS = {
   notes: 50,
   requestId: 200,
 } as const;
+
+export const WORK_ARCHIVE_KEEP_TERMINAL = 200;
+
+const WORK_STATUSES: readonly WorkStatus[] = [
+  "queued",
+  "running",
+  "waiting_input",
+  "review",
+  "done",
+  "failed",
+  "cancelled",
+];
+const WORK_STATUS_SET = new Set<WorkStatus>(WORK_STATUSES);
+const TERMINAL_STATUSES = new Set<WorkStatus>(["done", "failed", "cancelled"]);
 
 const WORK_ID = /^[a-z0-9][a-z0-9._-]{0,95}$/i;
 const ACTIVE_PRIORITY: Record<"running" | "waiting_input" | "queued", number> = {
@@ -228,21 +243,75 @@ function defaultState(): WorksState {
   return { version: 1, nextRef: 1, works: [], updatedAt: nowIso() };
 }
 
-function normalizeState(value: unknown): WorksState {
-  if (!value || typeof value !== "object") return defaultState();
+function normalizeWork(value: unknown): Work | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const work = value as Record<string, unknown>;
+  if (
+    typeof work.id !== "string" ||
+    !WORK_ID.test(work.id) ||
+    work.id === "." ||
+    work.id === ".."
+  ) {
+    return undefined;
+  }
+  if (typeof work.status !== "string" || !WORK_STATUS_SET.has(work.status as WorkStatus)) {
+    return undefined;
+  }
+  for (const field of ["fromRole", "toRole", "goal", "background", "acceptance"]) {
+    if (typeof work[field] !== "string") return undefined;
+  }
+  const now = nowIso();
+  return {
+    ...(work as unknown as Work),
+    ref: typeof work.ref === "string" && work.ref.trim() ? work.ref : work.id,
+    attachments: Array.isArray(work.attachments)
+      ? (work.attachments as WorkAttachment[])
+      : [],
+    createdAt: typeof work.createdAt === "string" ? work.createdAt : now,
+    updatedAt: typeof work.updatedAt === "string" ? work.updatedAt : now,
+  };
+}
+
+function normalizeState(value: unknown, root: string): WorksState {
+  if (!value || typeof value !== "object") throw new Error("invalid works state");
   const state = value as Partial<WorksState>;
   if (state.version !== 1 || !Array.isArray(state.works)) {
     throw new Error("invalid works state");
   }
+  const works: Work[] = [];
+  let dropped = 0;
+  for (const item of state.works) {
+    const work = normalizeWork(item);
+    if (work) works.push(work);
+    else dropped += 1;
+  }
+  if (dropped > 0) log(root, "WARN", "works entries dropped", { dropped });
   return {
     version: 1,
     nextRef:
       typeof state.nextRef === "number" && Number.isInteger(state.nextRef) && state.nextRef > 0
         ? state.nextRef
         : 1,
-    works: state.works.filter((work): work is Work => Boolean(work && typeof work === "object")),
+    works,
     updatedAt: typeof state.updatedAt === "string" ? state.updatedAt : nowIso(),
   };
+}
+
+function corruptBackupPath(root: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(resolve(root), ".oh-my-team", `works.json.corrupt-${stamp}`);
+}
+
+async function quarantineCorruptWorks(root: string, path: string, error: unknown): Promise<void> {
+  const backup = corruptBackupPath(root);
+  try {
+    assertProjectLocal(root, backup);
+    await rename(path, backup);
+    await chmod(backup, 0o600).catch(() => undefined);
+    log(root, "WARN", "works.json corrupted; quarantined", { backup }, error);
+  } catch (backupError) {
+    log(root, "ERROR", "works.json corrupt backup failed", { path }, backupError);
+  }
 }
 
 async function readWorksUnlocked(root: string): Promise<WorksState> {
@@ -250,11 +319,18 @@ async function readWorksUnlocked(root: string): Promise<WorksState> {
   const path = worksFile(projectRoot);
   assertProjectLocal(projectRoot, path);
   await assertNoSymlinkPath(projectRoot, path);
+  let raw: string;
   try {
-    return normalizeState(JSON.parse(await readFile(path, "utf8")));
+    raw = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return defaultState();
     throw error;
+  }
+  try {
+    return normalizeState(JSON.parse(raw), projectRoot);
+  } catch (error) {
+    await quarantineCorruptWorks(projectRoot, path, error);
+    return defaultState();
   }
 }
 
@@ -268,6 +344,87 @@ async function writeWorksUnlocked(root: string, state: WorksState): Promise<void
   assertProjectLocal(projectRoot, tmp);
   await writePrivateFile(tmp, `${JSON.stringify(state, null, 2)}\n`);
   await rename(tmp, path);
+}
+
+export function worksArchiveFile(root: string): string {
+  return join(resolve(root), ".oh-my-team", "works-archive.jsonl");
+}
+
+function archiveKeep(): number {
+  const raw = process.env.OH_MY_TEAM_ARCHIVE_KEEP;
+  if (raw === undefined || raw.trim() === "") return WORK_ARCHIVE_KEEP_TERMINAL;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : WORK_ARCHIVE_KEEP_TERMINAL;
+}
+
+function terminalTime(work: Work): number {
+  const value = work.endedAt ?? work.updatedAt ?? work.createdAt;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function terminalOrder(left: Work, right: Work): number {
+  return (
+    terminalTime(left) - terminalTime(right) ||
+    String(left.createdAt ?? "").localeCompare(String(right.createdAt ?? "")) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
+async function appendArchive(root: string, works: Work[]): Promise<void> {
+  const projectRoot = resolve(root);
+  const path = worksArchiveFile(projectRoot);
+  assertProjectLocal(projectRoot, path);
+  await assertNoSymlinkPath(projectRoot, path);
+  await ensurePrivateDir(dirname(path));
+  const body = `${works.map((work) => JSON.stringify(work)).join("\n")}\n`;
+  await appendFile(path, body, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600).catch(() => undefined);
+}
+
+async function removeWorkAttachments(root: string, workId: string): Promise<void> {
+  const projectRoot = resolve(root);
+  try {
+    const dir = worksDir(projectRoot, workId);
+    assertProjectLocal(projectRoot, dir);
+    await assertNoSymlinkPath(projectRoot, dir);
+    await rm(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 50,
+    });
+  } catch (error) {
+    log(root, "WARN", "archived work attachment cleanup failed", { workId }, error);
+  }
+}
+
+/**
+ * Keep only the newest terminal Works in works.json. The archive is written
+ * before the trimmed state: if the append fails, the entries stay in state and
+ * a later update retries them; active works are never considered.
+ */
+async function archiveTerminalWorks(root: string, state: WorksState): Promise<void> {
+  const keep = archiveKeep();
+  const terminals = state.works.filter((work) => TERMINAL_STATUSES.has(work.status));
+  if (terminals.length <= keep) return;
+  const extras = [...terminals].sort(terminalOrder).slice(0, terminals.length - keep);
+  if (extras.length === 0) return;
+  try {
+    await appendArchive(root, extras);
+  } catch (error) {
+    log(root, "WARN", "works archive append failed; keeping entries", {
+      count: extras.length,
+    }, error);
+    return;
+  }
+  const archived = new Set(extras.map((work) => work.id));
+  state.works = state.works.filter((work) => !archived.has(work.id));
+  state.updatedAt = nowIso();
+  await writeWorksUnlocked(root, state);
+  for (const work of extras) await removeWorkAttachments(root, work.id);
 }
 
 export async function readWorks(root: string): Promise<WorksState> {
@@ -291,6 +448,7 @@ export async function updateWorks(
     if (changed === false) return state;
     state.updatedAt = nowIso();
     await writeWorksUnlocked(projectRoot, state);
+    await archiveTerminalWorks(projectRoot, state);
     return state;
   });
 }
@@ -312,6 +470,42 @@ export function findWorkIn(state: WorksState, idOrRef: string): Work | undefined
 
 export async function findWork(root: string, idOrRef: string): Promise<Work | undefined> {
   return findWorkIn(await readWorks(root), idOrRef);
+}
+
+export async function findArchivedWork(
+  root: string,
+  idOrRef: string,
+): Promise<Work | undefined> {
+  const projectRoot = resolve(root);
+  const path = worksArchiveFile(projectRoot);
+  assertProjectLocal(projectRoot, path);
+  await assertNoSymlinkPath(projectRoot, path);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+  const key = workKey(idOrRef).toLowerCase();
+  if (!key) return undefined;
+  const lines = text.split("\n");
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]?.trim();
+    if (!line) continue;
+    try {
+      const work = JSON.parse(line) as Work;
+      if (
+        work.id?.toLowerCase() === key ||
+        work.ref?.toLowerCase() === key
+      ) {
+        return work;
+      }
+    } catch {
+      // Ignore a torn line; a later intact line may still match.
+    }
+  }
+  return undefined;
 }
 
 export async function findWorkByRequestId(

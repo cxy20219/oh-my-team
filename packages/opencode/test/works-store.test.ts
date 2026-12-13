@@ -1,17 +1,20 @@
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  WORK_ARCHIVE_KEEP_TERMINAL,
   WORK_LIMITS,
   activeWorkForSession,
   appendWorkNote,
   createWork,
+  findArchivedWork,
   findWork,
   listQueuedWorks,
   readWorks,
   transitionWork,
   withWorksLock,
+  worksArchiveFile,
   worksFile,
 } from "../src/works-store.js";
 
@@ -40,6 +43,10 @@ function input(overrides: Record<string, unknown> = {}) {
 
 function lockPath(project: string): string {
   return join(project, ".oh-my-team", "works.lock");
+}
+
+function now(): string {
+  return new Date().toISOString();
 }
 
 describe("works store", () => {
@@ -178,6 +185,144 @@ describe("works store", () => {
     await expect(
       createWork(project, input({ requestId: "r".repeat(WORK_LIMITS.requestId + 1) })),
     ).rejects.toThrow(new RegExp(`requestId exceeds ${WORK_LIMITS.requestId}`));
+  });
+
+  it("quarantines corrupt works.json and keeps reading and writing", async () => {
+    const project = await root();
+    await mkdir(join(project, ".oh-my-team"), { recursive: true });
+    await writeFile(worksFile(project), "{broken json", "utf8");
+    const recovered = await readWorks(project);
+    expect(recovered.works).toEqual([]);
+    const files = await readdir(join(project, ".oh-my-team"));
+    const backup = files.find((file) => file.startsWith("works.json.corrupt-"));
+    expect(backup).toBeTruthy();
+    expect(((await stat(join(project, ".oh-my-team", backup!))).mode & 0o777).toString(8)).toBe(
+      "600",
+    );
+    const created = await createWork(project, input({ status: "running" }));
+    expect((await readWorks(project)).works.map((work) => work.id)).toEqual([created.id]);
+  });
+
+  it("drops invalid work entries without discarding the valid snapshot", async () => {
+    const project = await root();
+    const valid = await createWork(project, input({ status: "running" }));
+    const state = await readWorks(project);
+    const bad = [
+      { ...state.works[0], id: "bad id", ref: "W90", status: "running" },
+      { ...state.works[0], id: "w-bad-status", ref: "W91", status: "unknown" },
+      { ...state.works[0], id: "w-bad-role", ref: "W92", fromRole: 42 },
+      { ...state.works[0], id: "w-bad-goal", ref: "W93", goal: null },
+    ];
+    await writeFile(
+      worksFile(project),
+      JSON.stringify({ ...state, works: [...state.works, ...bad] }),
+      "utf8",
+    );
+    const loaded = await readWorks(project);
+    expect(loaded.works.map((work) => work.id)).toEqual([valid.id]);
+  });
+
+  it("archives the oldest terminal works and deletes their attachment dirs", async () => {
+    const project = await root();
+    await mkdir(join(project, ".oh-my-team"), { recursive: true });
+    const statuses = ["done", "failed", "cancelled"] as const;
+    const works = Array.from({ length: 205 }, (_, index) => {
+      const status = statuses[index % statuses.length];
+      const time = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+      return {
+        id: `w-${index}`,
+        ref: `W${index + 1}`,
+        fromRole: "chief",
+        toRole: "backend",
+        goal: `task ${index}`,
+        background: "b",
+        acceptance: "a",
+        attachments: [],
+        status,
+        endedAt: time,
+        createdAt: time,
+        updatedAt: time,
+      };
+    });
+    const active = {
+      id: "w-active",
+      ref: "W900",
+      fromRole: "chief",
+      toRole: "frontend",
+      goal: "active",
+      background: "b",
+      acceptance: "a",
+      attachments: [],
+      status: "running",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-01T00:00:00.000Z",
+    };
+    await writeFile(
+      worksFile(project),
+      JSON.stringify({ version: 1, nextRef: 901, works: [active, ...works], updatedAt: now() }),
+      "utf8",
+    );
+    for (const index of [0, 1, 2, 3, 4, 5]) {
+      const dir = join(project, ".oh-my-team", "works", `w-${index}`, "attachments");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "note.txt"), `file ${index}`, "utf8");
+    }
+
+    await createWork(project, input({ toRole: "frontend", status: "queued", goal: "next" }));
+    const state = await readWorks(project);
+    const terminal = state.works.filter((work) => work.status !== "running" && work.status !== "queued");
+    expect(WORK_ARCHIVE_KEEP_TERMINAL).toBe(200);
+    expect(terminal).toHaveLength(200);
+    expect(state.works.some((work) => work.id === "w-active")).toBe(true);
+    expect(state.works.some((work) => work.id === "w-0")).toBe(false);
+
+    const archive = (await readFile(worksArchiveFile(project), "utf8")).trim().split("\n");
+    expect(archive).toHaveLength(5);
+    expect(JSON.parse(archive[0]!).id).toBe("w-0");
+    expect(await findArchivedWork(project, "#W1")).toMatchObject({ id: "w-0" });
+    expect(await findArchivedWork(project, "w-4")).toMatchObject({ ref: "W5" });
+    expect(await findArchivedWork(project, "W999")).toBeUndefined();
+    await expect(stat(join(project, ".oh-my-team", "works", "w-0"))).rejects.toThrow();
+    await expect(
+      stat(join(project, ".oh-my-team", "works", "w-5", "attachments", "note.txt")),
+    ).resolves.toBeTruthy();
+  });
+
+  it("honors OH_MY_TEAM_ARCHIVE_KEEP", async () => {
+    const project = await root();
+    await mkdir(join(project, ".oh-my-team"), { recursive: true });
+    const works = Array.from({ length: 5 }, (_, index) => ({
+      id: `w-${index}`,
+      ref: `W${index + 1}`,
+      fromRole: "chief",
+      toRole: "backend",
+      goal: `task ${index}`,
+      background: "b",
+      acceptance: "a",
+      attachments: [],
+      status: "done" as const,
+      endedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+    }));
+    await writeFile(
+      worksFile(project),
+      JSON.stringify({ version: 1, nextRef: 6, works, updatedAt: now() }),
+      "utf8",
+    );
+    const previous = process.env.OH_MY_TEAM_ARCHIVE_KEEP;
+    process.env.OH_MY_TEAM_ARCHIVE_KEEP = "2";
+    try {
+      await createWork(project, input({ toRole: "frontend", status: "queued" }));
+      const state = await readWorks(project);
+      expect(state.works.filter((work) => work.status === "done")).toHaveLength(2);
+      expect((await readFile(worksArchiveFile(project), "utf8")).trim().split("\n")).toHaveLength(
+        3,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.OH_MY_TEAM_ARCHIVE_KEEP;
+      else process.env.OH_MY_TEAM_ARCHIVE_KEEP = previous;
+    }
   });
 
   it("does not delete a lock another owner replaced", async () => {
