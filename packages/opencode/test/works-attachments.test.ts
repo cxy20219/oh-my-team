@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -114,5 +115,70 @@ describe("work attachments", () => {
       ),
     ).rejects.toThrow(/exceed 5 bytes in total/);
     await expect(readFile(join(worksDir(project, "w-7"), "attachments", "a.txt"))).rejects.toThrow();
+  });
+
+  it("rejects an oversized file from stat before reading it and writes nothing", async () => {
+    const project = await root();
+    await writeFile(join(project, "big.bin"), "x".repeat(11), "utf8");
+    await expect(
+      materializeWorkAttachments(
+        project,
+        "w-8",
+        [{ name: "big.bin", path: "big.bin" }],
+        { maxFileBytes: 10 },
+      ),
+    ).rejects.toThrow(/exceeds 10 bytes \(actual 11\)/);
+    expect(existsSync(join(worksDir(project, "w-8"), "attachments"))).toBe(false);
+  });
+
+  it("estimates data URI payload size before decoding and enforces exact bytes after", async () => {
+    const project = await root();
+    await expect(
+      materializeWorkAttachments(
+        project,
+        "w-9",
+        [{ name: "big.txt", uri: "data:text/plain;base64,aGVsbG8=" }],
+        { maxFileBytes: 4 },
+      ),
+    ).rejects.toThrow(/exceeds 4 bytes \(estimated 6\)/);
+    await expect(
+      materializeWorkAttachments(
+        project,
+        "w-10",
+        [{ name: "big.txt", uri: "data:text/plain,abcdef" }],
+        { maxFileBytes: 4 },
+      ),
+    ).rejects.toThrow(/exceeds 4 bytes \(estimated 6\)/);
+    expect(existsSync(join(worksDir(project, "w-9"), "attachments"))).toBe(false);
+    expect(existsSync(join(worksDir(project, "w-10"), "attachments"))).toBe(false);
+  });
+
+  it("rejects more than eight sources before creating any directory", async () => {
+    const project = await root();
+    const sources = Array.from({ length: 9 }, (_, index) => ({
+      name: `note-${index}.txt`,
+      uri: "data:text/plain;base64,aGk=",
+    }));
+    await expect(
+      materializeWorkAttachments(project, "w-11", sources),
+    ).rejects.toThrow(/attachments exceed 8 files/);
+    expect(existsSync(worksDir(project, "w-11"))).toBe(false);
+  });
+
+  it("refuses .env files by path and file:// URI", async () => {
+    const project = await root();
+    await writeFile(join(project, ".env"), "TOKEN=secret\n", "utf8");
+    await writeFile(join(project, ".env.local"), "TOKEN=secret\n", "utf8");
+    await expect(
+      materializeWorkAttachments(project, "w-12", [{ path: ".env" }]),
+    ).rejects.toThrow("refusing to attach secret file");
+    await expect(
+      materializeWorkAttachments(project, "w-13", [
+        { uri: pathToFileURL(join(project, ".env")).href },
+      ]),
+    ).rejects.toThrow("refusing to attach secret file");
+    await expect(
+      materializeWorkAttachments(project, "w-14", [{ path: ".env.local" }]),
+    ).rejects.toThrow("refusing to attach secret file");
   });
 });

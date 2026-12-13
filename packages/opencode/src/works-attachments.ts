@@ -4,7 +4,7 @@ import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertProjectLocal, ensurePrivateDir } from "@oh-my-team/core";
 import { assertNoSymlinkPath } from "./skill-files.js";
-import { worksDir, type WorkAttachment } from "./works-store.js";
+import { worksDir, WORK_LIMITS, type WorkAttachment } from "./works-store.js";
 
 export const WORK_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 export const WORK_ATTACHMENTS_TOTAL_MAX_BYTES = 50 * 1024 * 1024;
@@ -67,26 +67,53 @@ function uniqueName(name: string, used: Set<string>): string {
   return candidate;
 }
 
-function dataUri(uri: string): { bytes: Buffer; mime?: string } {
+function secretFile(name: string): boolean {
+  return /^\.env(\..*)?$/i.test(basename(name.replace(/\\/g, "/")));
+}
+
+function sourceLabel(source: WorkAttachmentSource): string {
+  return source.name ?? source.path ?? source.uri?.slice(0, 80) ?? "attachment";
+}
+
+function dataUri(
+  uri: string,
+  maxFile: number,
+  label: string,
+): { bytes: Buffer; mime?: string } {
   const match = /^data:([^,]*?),(.*)$/s.exec(uri);
   if (!match) throw new Error("invalid data URI attachment");
   const meta = match[1] ?? "";
   const payload = match[2] ?? "";
   const mime = meta.split(";")[0] || undefined;
-  const bytes = /;base64(?:;|$)/i.test(meta)
+  const base64 = /;base64(?:;|$)/i.test(meta);
+  // Check the encoded payload before allocating the decoded buffer.
+  const estimated = base64 ? Math.floor((payload.length * 3) / 4) : payload.length;
+  if (estimated > maxFile) {
+    throw new Error(
+      `attachment ${label} exceeds ${maxFile} bytes (estimated ${estimated})`,
+    );
+  }
+  const bytes = base64
     ? Buffer.from(payload, "base64")
     : Buffer.from(decodeURIComponent(payload), "utf8");
+  if (bytes.length > maxFile) {
+    throw new Error(`attachment ${label} exceeds ${maxFile} bytes (actual ${bytes.length})`);
+  }
   return { bytes, ...(mime ? { mime } : {}) };
 }
 
 async function readSource(
   root: string,
   source: WorkAttachmentSource,
+  maxFile: number,
 ): Promise<{ bytes: Buffer; defaultName?: string; mime?: string }> {
   const raw = source.uri ?? source.path;
   if (!raw) throw new Error("attachment needs path or uri");
+  if (source.name && secretFile(source.name)) {
+    throw new Error("refusing to attach secret file");
+  }
   if (raw.startsWith("data:")) {
-    const decoded = dataUri(raw);
+    const decoded = dataUri(raw, maxFile, sourceLabel(source));
     return {
       bytes: decoded.bytes,
       ...(source.name ? { defaultName: source.name } : {}),
@@ -96,11 +123,22 @@ async function readSource(
   const path = raw.startsWith("file://")
     ? fileURLToPath(raw)
     : resolve(root, raw);
+  if (secretFile(path)) throw new Error("refusing to attach secret file");
   assertProjectLocal(root, path);
   await assertNoSymlinkPath(root, path);
   const info = await stat(path);
   if (!info.isFile()) throw new Error(`attachment is not a file: ${raw}`);
+  if (info.size > maxFile) {
+    throw new Error(
+      `attachment ${sourceLabel(source)} exceeds ${maxFile} bytes (actual ${info.size})`,
+    );
+  }
   const bytes = await readFile(path);
+  if (bytes.length > maxFile) {
+    throw new Error(
+      `attachment ${sourceLabel(source)} exceeds ${maxFile} bytes (actual ${bytes.length})`,
+    );
+  }
   return { bytes, defaultName: basename(path) };
 }
 
@@ -118,6 +156,9 @@ export async function materializeWorkAttachments(
   options: MaterializeOptions = {},
 ): Promise<WorkAttachment[]> {
   if (inputs.length === 0) return [];
+  if (inputs.length > WORK_LIMITS.attachments) {
+    throw new Error(`attachments exceed ${WORK_LIMITS.attachments} files`);
+  }
   const projectRoot = resolve(root);
   const maxFile = options.maxFileBytes ?? WORK_ATTACHMENT_MAX_BYTES;
   const maxTotal = options.maxTotalBytes ?? WORK_ATTACHMENTS_TOTAL_MAX_BYTES;
@@ -131,13 +172,8 @@ export async function materializeWorkAttachments(
   let total = 0;
   try {
     for (const [index, source] of inputs.entries()) {
-      const sourceData = await readSource(projectRoot, source);
+      const sourceData = await readSource(projectRoot, source, maxFile);
       const bytes = sourceData.bytes;
-      if (bytes.length > maxFile) {
-        throw new Error(
-          `attachment ${source.name ?? source.path ?? index + 1} exceeds ${maxFile} bytes`,
-        );
-      }
       total += bytes.length;
       if (total > maxTotal) {
         throw new Error(`attachments exceed ${maxTotal} bytes in total`);
