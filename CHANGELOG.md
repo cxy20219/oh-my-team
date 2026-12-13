@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.2
+
+Security and stability hardening from the v1.0.1 multi-angle review.
+
+- Fix: the works lock is now ownership-tokened. Release deletes only the
+  holder's lock, and stale locks are taken over atomically via rename, so two
+  plugin instances can no longer double-write `works.json`.
+- Fix: each role runs at most one running/waiting Work. Concurrent delegate or
+  queue claim can no longer start two Works on the same worker.
+- Fix: attachment guards run before reading. File size is stat-ed first, data
+  URIs are size-estimated before decode, more than 8 sources are rejected before
+  any directory is written, and `.env`/`.env.*` sources are refused.
+- Fix: `work_status` reads no longer take the exclusive works lock; atomic
+  rename keeps reads consistent.
+- Fix: Work-derived text (result, question, answer, notes, board goals) is
+  escaped and wrapped in `<oh-my-team-work trust="data">` before it reaches a
+  model context.
+- Fix: `work_ask` checks its transition result, so a stale question is neither
+  written nor announced. `work_accept`/`work_cancel` pump a queued Work once
+  the worker is idle.
+- Fix: Work directory cleanup verifies project containment and symlinks before
+  recursive removal.
+- Add: `team_verify({ workId })` verifies the Work's assignee and appends the
+  result as a note without changing Work status.
+- Fix: one Work detail renderer with bounded notes/result. The Work envelope
+  clips its trailing goal anchor and caps total size.
+- Fix: the Work board lists only queued/running/waiting/review as active and
+  keeps terminal rows bounded.
+- Remove: unused `parentId`/`followUpTo`/`deliverTo` fields and dead helpers;
+  add limits for question, answer, note, and requestId.
+
 ## 1.0.1
 
 - Fix: cancelling a Work no longer injects a "cancelled" message into the
