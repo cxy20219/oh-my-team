@@ -355,29 +355,123 @@ export function applyMemoryOps(
   return { entries: next, changed };
 }
 
+function normalizedResidentText(entry: MemoryEntry): string {
+  return cleanEntryText(entry.text).toLowerCase();
+}
+
+function earlierNumber(name: string): number {
+  if (name === "earlier") return 1;
+  return Number(name.slice("earlier-".length));
+}
+
+function earlierTopic(
+  size: number,
+  byTopic: Record<string, number>,
+  topics: number,
+  used: number,
+): string | undefined {
+  if (used + size > TOPIC_LIMITS.charsTotal) return undefined;
+  const existing = Object.keys(byTopic)
+    .filter((name) => name === "earlier" || /^earlier-\d+$/.test(name))
+    .sort((a, b) => earlierNumber(a) - earlierNumber(b));
+  for (const name of existing) {
+    if ((byTopic[name] ?? 0) + size <= TOPIC_LIMITS.charsPerTopic) return name;
+  }
+  if (topics >= TOPIC_LIMITS.topics) return undefined;
+  for (let index = 1; index <= TOPIC_LIMITS.topics + 1; index += 1) {
+    const name = index === 1 ? "earlier" : `earlier-${index}`;
+    if (byTopic[name] === undefined) return name;
+  }
+  return undefined;
+}
+
 export function planOverflow(
   entries: MemoryEntry[],
   limit: number,
-): { kept: MemoryEntry[]; removed: MemoryEntry[]; usage: MemoryUsage } {
-  const usage = memoryUsage(entries, limit);
+): {
+  kept: MemoryEntry[];
+  removed: MemoryEntry[];
+  moved: MemoryEntry[];
+  deduped: number;
+  usage: MemoryUsage;
+} {
+  // Exact duplicates are noise, not capacity pressure: resident entries are
+  // compared by normalized text, keeping pinned (then oldest) over the rest.
+  const groups = new Map<string, MemoryEntry[]>();
+  for (const entry of residentEntries(entries)) {
+    const key = normalizedResidentText(entry);
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(entry);
+    else groups.set(key, [entry]);
+  }
+  const dropped = new Set<string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const keep = [...group].sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        a.added.localeCompare(b.added) ||
+        a.id.localeCompare(b.id),
+    )[0]!;
+    for (const entry of group) {
+      if (entry.id !== keep.id) dropped.add(entry.id);
+    }
+  }
+  if (dropped.size > 0) {
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      if (dropped.has(entries[index]!.id)) entries.splice(index, 1);
+    }
+  }
+
+  let latest: MemoryEntry | undefined;
+  for (const entry of residentEntries(entries)) {
+    if (!latest || entry.added >= latest.added) latest = entry;
+  }
+
+  let usage = memoryUsage(entries, limit);
+  const moved: MemoryEntry[] = [];
   const removed: MemoryEntry[] = [];
-  if (usage.used <= limit) return { kept: entries, removed, usage };
-  const ordered = residentEntries(entries).sort((a, b) =>
-    a.added.localeCompare(b.added),
-  );
-  let used = usage.used;
-  for (const entry of ordered) {
-    if (used <= limit) break;
-    if (entry.pinned) continue;
+  if (usage.used <= limit) {
+    return { kept: entries, removed, moved, deduped: dropped.size, usage };
+  }
+
+  const topics = topicUsage(entries);
+  const byTopic = { ...topics.byTopic };
+  let topicCount = topics.topics;
+  let topicUsed = topics.used;
+  const candidates = residentEntries(entries)
+    .filter((entry) => !entry.pinned && entry.id !== latest?.id)
+    .sort(
+      (a, b) =>
+        a.added.localeCompare(b.added) || a.id.localeCompare(b.id),
+    );
+
+  for (const entry of candidates) {
+    if (usage.used <= limit) break;
     const index = entries.findIndex((item) => item.id === entry.id);
     if (index === -1) continue;
-    entries.splice(index, 1);
-    removed.push(entry);
-    used -= bodySize(entry);
+    const size = bodySize(entry);
+    const topic = earlierTopic(size, byTopic, topicCount, topicUsed);
+    if (!topic) {
+      entries.splice(index, 1);
+      removed.push(entry);
+      usage = memoryUsage(entries, limit);
+      continue;
+    }
+    const existed = byTopic[topic] !== undefined;
+    entry.topic = topic;
+    byTopic[topic] = (byTopic[topic] ?? 0) + size;
+    if (!existed) topicCount += 1;
+    topicUsed += size;
+    moved.push(entry);
+    usage = memoryUsage(entries, limit);
   }
+
   return {
     kept: entries,
     removed,
+    moved,
+    deduped: dropped.size,
     usage: memoryUsage(entries, limit),
   };
 }
