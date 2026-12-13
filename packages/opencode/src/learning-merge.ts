@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, readFile, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import {
+  appendFile,
+  chmod,
+  lstat,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, extname, join, relative } from "node:path";
 import {
   assertProjectLocal,
   ensurePrivateDir,
@@ -221,20 +231,114 @@ function stripFrontmatter(text: string): string {
   return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
 }
 
+const RESOURCE_DIRS = ["references", "scripts", "assets"] as const;
+type ResourceDir = (typeof RESOURCE_DIRS)[number];
+
+interface SourceResource {
+  dir: ResourceDir;
+  name: string;
+  source: string;
+  bytes: Buffer;
+  mode: number;
+}
+
+interface MigratedResource {
+  from: string;
+  path: string;
+  destination: string;
+  bytes: Buffer;
+  mode: number;
+}
+
 export interface MergeResult {
   role: string;
   from: string;
   into: string;
   archive: string;
   reference: string;
+  files: Array<{ from: string; path: string }>;
 }
 
-/**
- * Merge one active skill into another: copy the source body into
- * into/references/, append a reference section, move the source to archive and
- * remove it from skills.json. The index is written last; failures roll back
- * files/archive/index changes that were already made.
- */
+async function readResources(
+  root: string,
+  fromRoot: string,
+): Promise<SourceResource[]> {
+  const resources: SourceResource[] = [];
+  for (const dir of RESOURCE_DIRS) {
+    const dirPath = join(fromRoot, dir);
+    let info;
+    try {
+      info = await lstat(dirPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      throw error;
+    }
+    if (info.isSymbolicLink()) throw new Error(`resource directory is a symlink: ${dir}`);
+    if (!info.isDirectory()) throw new Error(`resource path is not a directory: ${dir}`);
+    await assertNoSymlinkPath(root, dirPath);
+    for (const entry of await readdir(dirPath, { withFileTypes: true })) {
+      const source = join(dirPath, entry.name);
+      const resourceInfo = await lstat(source);
+      if (resourceInfo.isSymbolicLink()) {
+        throw new Error(`resource is a symlink: ${dir}/${entry.name}`);
+      }
+      if (!resourceInfo.isFile()) {
+        throw new Error(`resource is not a file: ${dir}/${entry.name}`);
+      }
+      resources.push({
+        dir,
+        name: entry.name,
+        source,
+        bytes: await readFile(source),
+        mode: resourceInfo.mode & 0o777,
+      });
+    }
+  }
+  return resources;
+}
+
+async function uniqueDestination(
+  root: string,
+  intoRoot: string,
+  resource: SourceResource,
+  from: string,
+): Promise<MigratedResource> {
+  const dir = join(intoRoot, resource.dir);
+  assertProjectLocal(root, dir);
+  await assertNoSymlinkPath(root, dir);
+  const ext = extname(resource.name);
+  const stem = ext ? resource.name.slice(0, -ext.length) : resource.name;
+  const base = `merged-${from}-${stem}`;
+  for (let index = 1; index < 1_000; index += 1) {
+    const name = index === 1 ? `${base}${ext}` : `${base}-${index}${ext}`;
+    const destination = join(dir, name);
+    assertProjectLocal(root, destination);
+    try {
+      await lstat(destination);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      return {
+        from: `${resource.dir}/${resource.name}`,
+        path: `${resource.dir}/${name}`,
+        destination,
+        bytes: resource.bytes,
+        mode: resource.mode,
+      };
+    }
+  }
+  throw new Error(`could not find a free merge destination for ${resource.dir}/${resource.name}`);
+}
+
+async function writeResource(root: string, resource: MigratedResource): Promise<void> {
+  assertProjectLocal(root, resource.destination);
+  await assertNoSymlinkPath(root, resource.destination);
+  await ensurePrivateDir(dirname(resource.destination));
+  await writeFile(resource.destination, resource.bytes, {
+    mode: resource.mode || 0o600,
+  });
+  await chmod(resource.destination, resource.mode || 0o600);
+}
+
 export async function mergeSkills(
   root: string,
   role: string,
@@ -285,6 +389,12 @@ async function mergeSkillsLocked(
     throw new Error(`merge reference for ${from} already exists`);
   }
 
+  const sourceResources = await readResources(root, fromRoot);
+  const resources: MigratedResource[] = [];
+  for (const resource of sourceResources) {
+    resources.push(await uniqueDestination(root, intoRoot, resource, from));
+  }
+
   const archiveRoot = join(roleDir(root, role), "archive", "skills");
   assertProjectLocal(root, archiveRoot);
   await assertNoSymlinkPath(root, archiveRoot);
@@ -296,13 +406,40 @@ async function mergeSkillsLocked(
   }
   const body = stripFrontmatter(fromBefore);
   const referenceBody = `# ${fromEntry.title ?? from}\n\n${body}\n`;
-  const intoAfter = `${intoBefore.trimEnd()}\n\n## Merged from ${from}\n\nSee [references/${referenceName}](references/${referenceName}).\n`;
+  const description = (fromEntry.description ?? "").replace(/\s+/g, " ").trim();
+  const referencePath = `references/${referenceName}`;
+  const migratedPaths = resources.map((resource) => resource.path);
+  const section = [
+    `## Merged from ${from}`,
+    "",
+    description || "(no description)",
+    "",
+    ...[referencePath, ...migratedPaths].map((path) => `- ${path}`),
+    "",
+  ].join("\n");
+  const intoAfter = `${intoBefore.trimEnd()}\n\n${section}`;
+
+  const targetDirs = new Set<string>([
+    dirname(reference),
+    ...resources.map((resource) => dirname(resource.destination)),
+  ]);
+  const missingDirs: string[] = [];
+  for (const dir of targetDirs) {
+    assertProjectLocal(root, dir);
+    try {
+      await lstat(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      missingDirs.push(dir);
+    }
+  }
 
   let referenceWritten = false;
   let intoWritten = false;
   let archiveMoved = false;
   let indexWritten = false;
   try {
+    for (const resource of resources) await writeResource(root, resource);
     await writeAtomic(root, reference, referenceBody);
     referenceWritten = true;
     await writeAtomic(root, intoFile, intoAfter);
@@ -333,11 +470,20 @@ async function mergeSkillsLocked(
         action: "merge",
         from,
         into,
+        files: resources.map((resource) => ({
+          from: resource.from,
+          path: resource.path,
+        })),
       }) + "\n",
       { encoding: "utf8", mode: 0o600 },
     );
   } catch (error) {
     log(root, "WARN", "skill merge failed", { role, from, into }, error);
+    if (indexWritten) {
+      await writeAtomic(root, index.path, index.before).catch((rollbackError) => {
+        log(root, "WARN", "skill merge index rollback failed", { role }, rollbackError);
+      });
+    }
     if (archiveMoved) {
       await rename(archive, fromRoot).catch((rollbackError) => {
         log(root, "WARN", "skill merge archive rollback failed", { role, from }, rollbackError);
@@ -348,13 +494,14 @@ async function mergeSkillsLocked(
         log(root, "WARN", "skill merge target rollback failed", { role, into }, rollbackError);
       });
     }
+    for (const resource of resources) {
+      await rm(resource.destination, { force: true }).catch(() => undefined);
+    }
     if (referenceWritten) {
       await rm(reference, { force: true }).catch(() => undefined);
     }
-    if (indexWritten) {
-      await writeAtomic(root, index.path, index.before).catch((rollbackError) => {
-        log(root, "WARN", "skill merge index rollback failed", { role }, rollbackError);
-      });
+    for (const dir of missingDirs.reverse()) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
     throw error;
   }
@@ -364,6 +511,10 @@ async function mergeSkillsLocked(
     from,
     into,
     archive: relative(root, archive),
-    reference: `references/${referenceName}`,
+    reference: referencePath,
+    files: resources.map((resource) => ({
+      from: resource.from,
+      path: resource.path,
+    })),
   };
 }

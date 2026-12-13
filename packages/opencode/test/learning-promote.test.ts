@@ -429,7 +429,7 @@ describe("learning promote/reject (P1)", () => {
     );
   });
 
-  it("blocks a new skill that is similar to an active skill", async () => {
+  it("suggests similar skills, rejects a wrong confirm, and allows a confirmed different skill", async () => {
     const { project, tools } = await setup();
     await writeFile(
       join(project, ".oh-my-team", "agents", "backend", "skills.json"),
@@ -454,15 +454,44 @@ describe("learning promote/reject (P1)", () => {
       body: `Store local JSON state with atomic writes and recovery checks.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", draft);
+
     await expect(
       tools.get("promote").execute(
         { id: draft.id, role: "backend" },
         { sessionID: "ses_chief", agent: "team-fake-chief" },
       ),
-    ).rejects.toThrow(
-      /similar skill json-state-hardening exists; merge it with merge_skills or update that skill/,
+    ).rejects.toThrow(/similar skill suggestions:[\s\S]*json-state-hardening[\s\S]*score=/);
+    await expect(
+      tools.get("promote").execute(
+        { id: draft.id, role: "backend", confirmSimilar: "wrong-id" },
+        { sessionID: "ses_chief", agent: "team-fake-chief" },
+      ),
+    ).rejects.toThrow(/confirmSimilar:"json-state-hardening"/);
+
+    const result = await tools.get("promote").execute(
+      {
+        id: draft.id,
+        role: "backend",
+        confirmSimilar: "json-state-hardening",
+      },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
     );
-    expect(await listSkills(project, "backend")).toHaveLength(1);
+    expect(result.content).toContain("learning_promote: committed");
+    const audit = await readAudit(project, "backend", result.metadata.audit as string);
+    expect(audit?.stats).toMatchObject({ confirmedSimilar: "json-state-hardening" });
+    const saved = JSON.parse(
+      await readFile(
+        join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+        "utf8",
+      ),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(saved.skills.map((skill) => skill.id).sort()).toEqual([
+      "json-state-hardening",
+      "json-state-hardening-v2",
+    ]);
+    expect(
+      saved.skills.find((skill) => skill.id === "json-state-hardening-v2"),
+    ).not.toHaveProperty("confirmSimilar");
   });
 
   it("still allows an update candidate targeting an active skill", async () => {

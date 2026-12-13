@@ -36,7 +36,7 @@ import {
   validateSkillFiles,
   type SkillFile,
 } from "./skill-files.js";
-import { findSimilarSkill } from "./learning-merge.js";
+import { skillSimilarity, SIMILARITY_THRESHOLD } from "./learning-merge.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const REQUIRED_SKILL_SECTIONS = [
@@ -213,14 +213,18 @@ export async function promoteSkillCandidate(
   root: string,
   role: string,
   id: string,
+  options: { confirmSimilar?: string } = {},
 ): Promise<PromoteResult> {
-  return withMemoryProjectLock(root, () => promoteSkillCandidateLocked(root, role, id));
+  return withMemoryProjectLock(root, () =>
+    promoteSkillCandidateLocked(root, role, id, options),
+  );
 }
 
 async function promoteSkillCandidateLocked(
   root: string,
   role: string,
   id: string,
+  options: { confirmSimilar?: string },
 ): Promise<PromoteResult> {
   const candidate = await readCandidate(root, role, id);
   if (!candidate) throw new Error(`learning candidate ${id} not found`);
@@ -266,22 +270,39 @@ async function promoteSkillCandidateLocked(
   }
   const title = candidate.title?.trim() || existing?.title || proposed;
   const description = candidate.description?.trim() || existing?.description || "";
+  let confirmedSimilar: string | undefined;
   if (!updating) {
-    const similar = findSimilarSkill(
-      {
-        id: proposed,
-        title,
-        description,
-        ...(candidate.keywords ? { keywords: candidate.keywords } : {}),
-        ...(candidate.trigger ? { trigger: candidate.trigger } : {}),
-        confidence: candidate.confidence,
-      },
-      index.skills,
-    );
-    if (similar) {
-      throw new Error(
-        `similar skill ${similar.skill.id} exists; merge it with merge_skills or update that skill`,
-      );
+    const candidateSkill = {
+      id: proposed,
+      title,
+      description,
+      ...(candidate.keywords ? { keywords: candidate.keywords } : {}),
+    };
+    const suggestions = index.skills
+      .filter((skill) => skill.id !== proposed)
+      .map((skill) => ({
+        skill,
+        score: skillSimilarity(candidateSkill, skill).score,
+      }))
+      .filter((item) => item.score >= SIMILARITY_THRESHOLD)
+      .sort((left, right) => right.score - left.score);
+    if (suggestions.length > 0) {
+      const best = suggestions[0]!;
+      if (options.confirmSimilar !== best.skill.id) {
+        const lines = suggestions.map(
+          (item) =>
+            `- ${item.skill.id} (${item.skill.title ?? item.skill.id}, score=${item.score.toFixed(2)})`,
+        );
+        throw new Error(
+          [
+            "similar skill suggestions:",
+            ...lines,
+            "If they are the same skill, use merge_skills.",
+            `If they are different, retry with confirmSimilar:"${best.skill.id}".`,
+          ].join("\n"),
+        );
+      }
+      confirmedSimilar = best.skill.id;
     }
   }
   const previousChars = existing
@@ -410,6 +431,9 @@ async function promoteSkillCandidateLocked(
       schedule: { before: snapshot, after: snapshot },
       rejected: [],
       of: candidate.id,
+      ...(confirmedSimilar
+        ? { stats: { confirmedSimilar } }
+        : {}),
     };
     await writeAudit(root, role, audit);
     await appendUsage(root, role, {
