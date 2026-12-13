@@ -1002,19 +1002,26 @@ export async function registerLearningTools(
         properties: {
           id: { type: "string" },
           role: { type: "string" },
+          confirmSimilar: {
+            type: "string",
+            description:
+              "When promote reports a similar skill, set this to the suggested id only after confirming they are different skills.",
+          },
         },
         required: ["id"],
         additionalProperties: false,
       } as const,
       options: { codemode: true },
       execute: async (input, context) => {
-        assertOnlyKeys(input, ["id", "role"]);
+        assertOnlyKeys(input, ["id", "role", "confirmSimilar"]);
         const root = ctx.location.project.canonical;
         const caller = await callerRole(root, chiefAgentID, context);
         chiefOnly(caller);
-        const value = input as { id: string; role?: string };
+        const value = input as { id: string; role?: string; confirmSimilar?: string };
         const role = targetRole(caller, value.role);
-        const result = await promoteSkillCandidate(root, role, value.id);
+        const result = await promoteSkillCandidate(root, role, value.id, {
+          ...(value.confirmSimilar ? { confirmSimilar: value.confirmSimilar } : {}),
+        });
         return {
           content: `learning_promote: committed ${result.skillID} candidate=${result.candidate} audit=${result.audit}`,
           metadata: result,
@@ -1053,7 +1060,7 @@ export async function registerLearningTools(
     editor.add({
       name: "merge_skills",
       description:
-        "Merge one active skill into another (Chief only): copy the source body into the target references, append a reference section, archive the source and remove it from skills.json.",
+        "Merge one active skill into another (Chief only): migrate the source references/scripts/assets, copy the source body into the target references, append a reference section, archive the source and remove it from skills.json.",
       input: {
         type: "object",
         properties: {
@@ -1081,6 +1088,8 @@ export async function registerLearningTools(
             `into=${result.into}`,
             `archive=${result.archive}`,
             `reference=${result.reference}`,
+            `files=${result.files.length}`,
+            ...result.files.map((file) => `${file.path}`),
           ].join("\n"),
           metadata: result,
         };

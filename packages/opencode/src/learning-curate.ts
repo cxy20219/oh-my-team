@@ -15,6 +15,7 @@ const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export interface CurateResult {
   archived: Array<{ role: string; id: string; reason: string }>;
   regressions: Array<{ role: string; id: string; failure: number; harmful: number }>;
+  duplicates: Array<{ role: string; id: string; pair: string; score: number }>;
 }
 
 export interface CurateOptions {
@@ -232,7 +233,9 @@ async function moveSkill(
   return true;
 }
 
-function duplicateLosers(skills: SimilarSkill[]): Map<string, string> {
+function duplicateSuggestions(
+  skills: SimilarSkill[],
+): Array<{ id: string; pair: string; score: number }> {
   const ordered = [...skills].sort((left, right) => {
     const confidence = (right.confidence ?? 0) - (left.confidence ?? 0);
     if (confidence !== 0) return confidence;
@@ -242,13 +245,18 @@ function duplicateLosers(skills: SimilarSkill[]): Map<string, string> {
     return left.id.localeCompare(right.id);
   });
   const kept: SimilarSkill[] = [];
-  const losers = new Map<string, string>();
+  const suggestions: Array<{ id: string; pair: string; score: number }> = [];
   for (const skill of ordered) {
-    const match = kept.find((candidate) => skillSimilarity(candidate, skill).score >= 0.7);
-    if (match) losers.set(skill.id, match.id);
+    let best: { skill: SimilarSkill; score: number } | undefined;
+    for (const candidate of kept) {
+      const score = skillSimilarity(candidate, skill).score;
+      if (score < 0.7) continue;
+      if (!best || score > best.score) best = { skill: candidate, score };
+    }
+    if (best) suggestions.push({ id: skill.id, pair: best.skill.id, score: best.score });
     else kept.push(skill);
   }
-  return losers;
+  return suggestions;
 }
 
 export async function curateLearning(
@@ -259,6 +267,7 @@ export async function curateLearning(
   const dryRun = options.dryRun === true;
   const archived: CurateResult["archived"] = [];
   const regressions: CurateResult["regressions"] = [];
+  const duplicates: CurateResult["duplicates"] = [];
 
   for (const role of await roles(root)) {
     try {
@@ -286,7 +295,41 @@ export async function curateLearning(
       if (!trusted || entry.path !== trusted.path) continue;
       duplicateCandidates.push({ ...trusted, ...entry, id: entry.id });
     }
-    const duplicates = duplicateLosers(duplicateCandidates);
+    const suggestions = duplicateSuggestions(duplicateCandidates);
+    if (suggestions.length > 0) {
+      duplicates.push(
+        ...suggestions.map((suggestion) => ({
+          role,
+          id: suggestion.id,
+          pair: suggestion.pair,
+          score: suggestion.score,
+        })),
+      );
+      if (!dryRun) {
+        const curatorLog = join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl");
+        if (await safeLearningPath(root, curatorLog)) {
+          await ensurePrivateDir(dirname(curatorLog));
+          await appendFile(
+            curatorLog,
+            suggestions
+              .map(
+                (suggestion) =>
+                  JSON.stringify({
+                    version: 1,
+                    at: new Date(now).toISOString(),
+                    role,
+                    id: suggestion.id,
+                    pair: suggestion.pair,
+                    score: suggestion.score,
+                    action: "suggest-merge",
+                  }) + "\n",
+              )
+              .join(""),
+            { encoding: "utf8", mode: 0o600 },
+          );
+        }
+      }
+    }
 
     const stats = new Map<string, SkillStats>();
     for (const event of await readUsage(root, role)) {
@@ -369,46 +412,7 @@ export async function curateLearning(
         }
       }
       if (!stale && !failing && !harmful) {
-        const duplicateOf = duplicates.get(id);
-        if (!duplicateOf) {
-          keep.push(skill);
-          continue;
-        }
-        const reason = `duplicate-of:${duplicateOf}`;
-        let from: string;
-        let to: string;
-        try {
-          from = directChild(skillsRoot, id);
-          to = directChild(archiveRoot, id);
-        } catch (error) {
-          log(root, "WARN", "curator skipped unsafe skill id", { role, id }, error);
-          keep.push(skill);
-          continue;
-        }
-        if (dryRun) {
-          archived.push({ role, id, reason });
-          keep.push(skill);
-          continue;
-        }
-        if (!(await moveSkill(root, role, id, from, to, now))) {
-          keep.push(skill);
-          continue;
-        }
-        archived.push({ role, id, reason });
-        const curatorLog = join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl");
-        if (await safeLearningPath(root, curatorLog)) {
-          await appendFile(
-            curatorLog,
-            JSON.stringify({
-              version: 1,
-              at: new Date(now).toISOString(),
-              role,
-              id,
-              action: "archive",
-              reason,
-            }) + "\n",
-          );
-        }
+        keep.push(skill);
         continue;
       }
 
@@ -450,7 +454,7 @@ export async function curateLearning(
     }
   }
 
-  return { archived, regressions };
+  return { archived, regressions, duplicates };
 }
 
 /**

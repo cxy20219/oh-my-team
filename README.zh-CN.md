@@ -132,7 +132,7 @@ pnpm skills:validate --strict
 
 worker 用 `learning.candidate` 提交技能草稿；Chief 用 `learning.candidates` 审核，`learning.promote` / `learning.reject` 处理（技能更新带审计，可撤销）。记忆候选用 `learning.apply_memory`。审查与提升都会写入 audit batch。
 
-技能生命周期：新建技能 promote 前会检查 active 相似度（归一标题相同，或 title/description/keywords 的 Jaccard ≥0.6）；命中时改用 `learning_merge_skills` 或更新已有技能。`learning_merge_skills` 把源技能正文写入目标 `references/merged-<源>.md`，在目标 SKILL.md 追加“Merged from”段落，把源目录软归档到 `archive/skills/`，从 `skills.json` 移除，并写入 `curator.jsonl`。每周 curator 会软归档 stale、failing、harmful 和重复技能（相似度 ≥0.7）；归档内容保留在磁盘，可恢复。
+技能生命周期：相似度只作建议（归一标题相同，或按字段取 max 的 Jaccard ≥0.55）。promote 遇到相似技能时列出候选，不再硬拦截；判断是同一技能请用 `learning_merge_skills`，确认不同则带 `confirmSimilar:"<建议 id>"` 重试。`learning_merge_skills` 把源 SKILL.md 正文写入目标 `references/merged-<源>.md`，并迁移源技能 `references/`、`scripts/`、`assets/` 下所有一层资源，统一加 `merged-<源>-` 前缀（脚本保留可执行位）；在目标 SKILL.md 追加“Merged from”段落并逐行列出迁移路径，把源目录软归档到 `archive/skills/`，从 `skills.json` 移除，并把迁移文件清单写入 `curator.jsonl`。每周 curator 仍自动归档 stale、failing、harmful；重复技能（≥0.7）只写 `suggest-merge` 建议，不移动文件，由 Chief 判断后合并。归档内容保留在磁盘，可恢复。
 
 便携的项目意图（plan、team memory、角色 memory/skills/learning）与设备本地运行时（state、snapshot、queue、worktree）分开。会话本身不跨设备；新设备首次 Chief 对话时，插件会在项目根重建缺失的角色会话。详见 [docs/cross-device.md](docs/cross-device.md)。
 

@@ -161,7 +161,7 @@ describe("weekly curator (P2)", () => {
     expect(index.skills.map((skill) => skill.id)).toEqual(["evil"]);
   });
 
-  it("archives the newer/lower-confidence duplicate once and is idempotent", async () => {
+  it("suggests the newer/lower-confidence duplicate without archiving", async () => {
     const project = await root();
     const agent = join(project, ".oh-my-team", "agents", "backend");
     await mkdir(join(agent, "learning"), { recursive: true });
@@ -200,26 +200,36 @@ describe("weekly curator (P2)", () => {
     );
 
     const first = await curateLearning(project, Date.now());
-    expect(first.archived).toEqual([
-      {
-        role: "backend",
-        id: "json-state-hardening-v2",
-        reason: "duplicate-of:json-state-hardening",
-      },
-    ]);
+    expect(first.archived).toEqual([]);
+    expect(first.duplicates).toHaveLength(1);
+    expect(first.duplicates[0]).toMatchObject({
+      role: "backend",
+      id: "json-state-hardening-v2",
+      pair: "json-state-hardening",
+    });
+    expect(first.duplicates[0]!.score).toBeGreaterThanOrEqual(0.7);
     const index = JSON.parse(await readFile(join(agent, "skills.json"), "utf8")) as {
       skills: Array<{ id: string }>;
     };
-    expect(index.skills.map((skill) => skill.id)).toEqual(["json-state-hardening"]);
-    const archived = await readFile(
-      join(agent, "archive", "skills", "json-state-hardening-v2", "SKILL.md"),
-      "utf8",
-    );
-    expect(archived).toContain("本地 JSON 状态存储加固");
+    expect(index.skills.map((skill) => skill.id).sort()).toEqual([
+      "json-state-hardening",
+      "json-state-hardening-v2",
+    ]);
+    expect(
+      await readFile(
+        join(agent, "skills", "json-state-hardening-v2", "SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("本地 JSON 状态存储加固");
     const logText = await readFile(join(agent, "learning", "curator.jsonl"), "utf8");
-    expect(logText).toContain("duplicate-of:json-state-hardening");
+    expect(logText).toContain('"action":"suggest-merge"');
+    expect(logText).not.toContain("duplicate-of:");
 
     const second = await curateLearning(project, Date.now());
     expect(second.archived).toEqual([]);
+    expect(second.duplicates[0]).toMatchObject({
+      id: "json-state-hardening-v2",
+      pair: "json-state-hardening",
+    });
   });
 });
