@@ -4,6 +4,7 @@ import { assertProjectLocal, ensurePrivateDir, writePrivateFile } from "@oh-my-t
 import { listSkills, roleDir, type SkillInfo } from "./memory-store.js";
 import { assertNoSymlinkPath } from "./skill-files.js";
 import { readUsage } from "./learning-usage.js";
+import { skillSimilarity, type SimilarSkill } from "./learning-merge.js";
 import { log } from "./logger.js";
 
 const DAY = 86_400_000;
@@ -231,6 +232,25 @@ async function moveSkill(
   return true;
 }
 
+function duplicateLosers(skills: SimilarSkill[]): Map<string, string> {
+  const ordered = [...skills].sort((left, right) => {
+    const confidence = (right.confidence ?? 0) - (left.confidence ?? 0);
+    if (confidence !== 0) return confidence;
+    const leftAt = left.createdAt ?? left.updatedAt ?? "";
+    const rightAt = right.createdAt ?? right.updatedAt ?? "";
+    if (leftAt !== rightAt) return leftAt.localeCompare(rightAt);
+    return left.id.localeCompare(right.id);
+  });
+  const kept: SimilarSkill[] = [];
+  const losers = new Map<string, string>();
+  for (const skill of ordered) {
+    const match = kept.find((candidate) => skillSimilarity(candidate, skill).score >= 0.7);
+    if (match) losers.set(skill.id, match.id);
+    else kept.push(skill);
+  }
+  return losers;
+}
+
 export async function curateLearning(
   root: string,
   now = Date.now(),
@@ -255,6 +275,18 @@ export async function curateLearning(
     const active = await listSkills(root, role);
     if (active.length === 0) continue;
     const activeByID = activeSkillMap(active);
+    const duplicateCandidates: SimilarSkill[] = [];
+    for (const skill of raw.skills) {
+      if (!skill || typeof skill !== "object") continue;
+      const entry = skill as Record<string, unknown>;
+      if (typeof entry.id !== "string" || entry.pinned === true || entry.id.startsWith("core-")) {
+        continue;
+      }
+      const trusted = activeByID.get(entry.id);
+      if (!trusted || entry.path !== trusted.path) continue;
+      duplicateCandidates.push({ ...trusted, ...entry, id: entry.id });
+    }
+    const duplicates = duplicateLosers(duplicateCandidates);
 
     const stats = new Map<string, SkillStats>();
     for (const event of await readUsage(root, role)) {
@@ -337,7 +369,46 @@ export async function curateLearning(
         }
       }
       if (!stale && !failing && !harmful) {
-        keep.push(skill);
+        const duplicateOf = duplicates.get(id);
+        if (!duplicateOf) {
+          keep.push(skill);
+          continue;
+        }
+        const reason = `duplicate-of:${duplicateOf}`;
+        let from: string;
+        let to: string;
+        try {
+          from = directChild(skillsRoot, id);
+          to = directChild(archiveRoot, id);
+        } catch (error) {
+          log(root, "WARN", "curator skipped unsafe skill id", { role, id }, error);
+          keep.push(skill);
+          continue;
+        }
+        if (dryRun) {
+          archived.push({ role, id, reason });
+          keep.push(skill);
+          continue;
+        }
+        if (!(await moveSkill(root, role, id, from, to, now))) {
+          keep.push(skill);
+          continue;
+        }
+        archived.push({ role, id, reason });
+        const curatorLog = join(root, ".oh-my-team", "agents", role, "learning", "curator.jsonl");
+        if (await safeLearningPath(root, curatorLog)) {
+          await appendFile(
+            curatorLog,
+            JSON.stringify({
+              version: 1,
+              at: new Date(now).toISOString(),
+              role,
+              id,
+              action: "archive",
+              reason,
+            }) + "\n",
+          );
+        }
         continue;
       }
 

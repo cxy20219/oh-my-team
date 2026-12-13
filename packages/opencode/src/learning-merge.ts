@@ -1,0 +1,346 @@
+import { randomUUID } from "node:crypto";
+import { appendFile, readFile, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
+import {
+  assertProjectLocal,
+  ensurePrivateDir,
+  nowIso,
+  writePrivateFile,
+} from "@oh-my-team/core";
+import {
+  SKILLS_FILE_MAX_BYTES,
+  roleDir,
+  withMemoryProjectLock,
+} from "./memory-store.js";
+import { assertNoSymlinkPath } from "./skill-files.js";
+import { log } from "./logger.js";
+
+const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SIMILARITY_THRESHOLD = 0.6;
+const STOPWORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "by",
+  "for",
+  "from",
+  "in",
+  "is",
+  "it",
+  "of",
+  "on",
+  "or",
+  "that",
+  "the",
+  "this",
+  "to",
+  "use",
+  "using",
+  "when",
+  "with",
+  "的",
+  "了",
+  "和",
+  "与",
+  "在",
+  "是",
+  "为",
+]);
+
+export interface SimilarSkill {
+  id: string;
+  title?: string;
+  description?: string;
+  keywords?: string[];
+  trigger?: string[];
+  confidence?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+function normalizedTitle(value: string | undefined): string {
+  return (value ?? "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "")
+    .trim();
+}
+
+export function skillTokens(skill: SimilarSkill): Set<string> {
+  const parts = [
+    skill.title ?? "",
+    skill.description ?? "",
+    ...(skill.keywords ?? []),
+  ];
+  const tokens = new Set<string>();
+  for (const part of parts) {
+    const normalized = part.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!normalized) continue;
+    for (const token of normalized.split(/\s+/)) {
+      if (!token || STOPWORDS.has(token)) continue;
+      tokens.add(token);
+      if (/[\u3400-\u9fff]/.test(token)) {
+        const chars = [...token];
+        for (const char of chars) {
+          if (!STOPWORDS.has(char)) tokens.add(char);
+        }
+        for (let index = 0; index + 1 < chars.length; index += 1) {
+          tokens.add(`${chars[index]}${chars[index + 1]}`);
+        }
+      }
+    }
+  }
+  return tokens;
+}
+
+export function skillSimilarity(
+  left: SimilarSkill,
+  right: SimilarSkill,
+): { similar: boolean; score: number } {
+  const leftTitle = normalizedTitle(left.title);
+  const rightTitle = normalizedTitle(right.title);
+  if (leftTitle && leftTitle === rightTitle) return { similar: true, score: 1 };
+  const a = skillTokens(left);
+  const b = skillTokens(right);
+  if (a.size === 0 || b.size === 0) return { similar: false, score: 0 };
+  let intersection = 0;
+  for (const token of a) if (b.has(token)) intersection += 1;
+  const union = a.size + b.size - intersection;
+  const score = union === 0 ? 0 : intersection / union;
+  return { similar: score >= SIMILARITY_THRESHOLD, score };
+}
+
+export function findSimilarSkill(
+  candidate: SimilarSkill,
+  skills: SimilarSkill[],
+): { skill: SimilarSkill; score: number } | undefined {
+  let best: { skill: SimilarSkill; score: number } | undefined;
+  for (const skill of skills) {
+    if (skill.id === candidate.id) continue;
+    const result = skillSimilarity(candidate, skill);
+    if (!result.similar) continue;
+    if (!best || result.score > best.score) best = { skill, score: result.score };
+  }
+  return best;
+}
+
+interface SkillIndexEntry extends SimilarSkill {
+  id: string;
+  path: string;
+}
+
+async function readText(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeAtomic(root: string, path: string, text: string): Promise<void> {
+  assertProjectLocal(root, path);
+  await assertNoSymlinkPath(root, path);
+  await ensurePrivateDir(dirname(path));
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writePrivateFile(tmp, text);
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => undefined);
+  }
+}
+
+function directChild(parent: string, id: string): string {
+  if (!SKILL_ID_PATTERN.test(id)) throw new Error(`invalid skill id: ${id}`);
+  const path = join(parent, id);
+  if (basename(path) !== id) throw new Error(`invalid skill path: ${id}`);
+  assertProjectLocal(parent, path);
+  return path;
+}
+
+async function readSkills(
+  root: string,
+  role: string,
+): Promise<{ path: string; before: string; skills: SkillIndexEntry[] }> {
+  const path = join(roleDir(root, role), "skills.json");
+  assertProjectLocal(root, path);
+  await assertNoSymlinkPath(root, path);
+  const info = await stat(path);
+  if (!info.isFile()) throw new Error(`skills.json for ${role} is not a file`);
+  if (info.size > SKILLS_FILE_MAX_BYTES) {
+    throw new Error(`skills.json for ${role} exceeds ${SKILLS_FILE_MAX_BYTES} bytes`);
+  }
+  const before = await readFile(path, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(before);
+  } catch {
+    throw new Error(`invalid skills.json for ${role}`);
+  }
+  const values = (parsed as { skills?: unknown })?.skills;
+  if (!Array.isArray(values)) throw new Error(`invalid skills.json for ${role}`);
+  const skills = values.filter(
+    (item): item is SkillIndexEntry =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as SkillIndexEntry).id === "string" &&
+      typeof (item as SkillIndexEntry).path === "string",
+  );
+  return { path, before, skills };
+}
+
+function stripFrontmatter(text: string): string {
+  return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+}
+
+export interface MergeResult {
+  role: string;
+  from: string;
+  into: string;
+  archive: string;
+  reference: string;
+}
+
+/**
+ * Merge one active skill into another: copy the source body into
+ * into/references/, append a reference section, move the source to archive and
+ * remove it from skills.json. The index is written last; failures roll back
+ * files/archive/index changes that were already made.
+ */
+export async function mergeSkills(
+  root: string,
+  role: string,
+  from: string,
+  into: string,
+): Promise<MergeResult> {
+  return withMemoryProjectLock(root, () => mergeSkillsLocked(root, role, from, into));
+}
+
+async function mergeSkillsLocked(
+  root: string,
+  role: string,
+  from: string,
+  into: string,
+): Promise<MergeResult> {
+  if (from === into) throw new Error("merge source and target must differ");
+  const index = await readSkills(root, role);
+  const fromEntry = index.skills.find((skill) => skill.id === from);
+  const intoEntry = index.skills.find((skill) => skill.id === into);
+  if (!fromEntry) throw new Error(`skill ${from} is not active`);
+  if (!intoEntry) throw new Error(`skill ${into} is not active`);
+
+  const skillsRoot = join(roleDir(root, role), "skills");
+  const fromRoot = directChild(skillsRoot, from);
+  const intoRoot = directChild(skillsRoot, into);
+  assertProjectLocal(root, fromRoot);
+  assertProjectLocal(root, intoRoot);
+  await assertNoSymlinkPath(root, fromRoot);
+  await assertNoSymlinkPath(root, intoRoot);
+
+  const fromFile = join(fromRoot, "SKILL.md");
+  const intoFile = join(intoRoot, "SKILL.md");
+  const referenceName = `merged-${from}.md`;
+  const reference = join(intoRoot, "references", referenceName);
+  assertProjectLocal(root, fromFile);
+  assertProjectLocal(root, intoFile);
+  assertProjectLocal(root, reference);
+  await assertNoSymlinkPath(root, fromFile);
+  await assertNoSymlinkPath(root, intoFile);
+  await assertNoSymlinkPath(root, reference);
+
+  const fromBefore = await readText(fromFile);
+  const intoBefore = await readText(intoFile);
+  if (!fromBefore) throw new Error(`skill ${from} has no SKILL.md`);
+  if (!intoBefore) throw new Error(`skill ${into} has no SKILL.md`);
+  const referenceBefore = await readText(reference);
+  if (referenceBefore !== null) {
+    throw new Error(`merge reference for ${from} already exists`);
+  }
+
+  const archiveRoot = join(roleDir(root, role), "archive", "skills");
+  assertProjectLocal(root, archiveRoot);
+  await assertNoSymlinkPath(root, archiveRoot);
+  const archive = directChild(archiveRoot, `${from}-${Date.now()}`);
+  const nextSkills = index.skills.filter((skill) => skill.id !== from);
+  const afterSkills = `${JSON.stringify({ skills: nextSkills }, null, 2)}\n`;
+  if (Buffer.byteLength(afterSkills) > SKILLS_FILE_MAX_BYTES) {
+    throw new Error(`skills.json would exceed ${SKILLS_FILE_MAX_BYTES} bytes`);
+  }
+  const body = stripFrontmatter(fromBefore);
+  const referenceBody = `# ${fromEntry.title ?? from}\n\n${body}\n`;
+  const intoAfter = `${intoBefore.trimEnd()}\n\n## Merged from ${from}\n\nSee [references/${referenceName}](references/${referenceName}).\n`;
+
+  let referenceWritten = false;
+  let intoWritten = false;
+  let archiveMoved = false;
+  let indexWritten = false;
+  try {
+    await writeAtomic(root, reference, referenceBody);
+    referenceWritten = true;
+    await writeAtomic(root, intoFile, intoAfter);
+    intoWritten = true;
+    await ensurePrivateDir(archiveRoot);
+    await assertNoSymlinkPath(root, archiveRoot);
+    await rename(fromRoot, archive);
+    archiveMoved = true;
+    await writeAtomic(root, index.path, afterSkills);
+    indexWritten = true;
+    const curatorLog = join(
+      root,
+      ".oh-my-team",
+      "agents",
+      role,
+      "learning",
+      "curator.jsonl",
+    );
+    assertProjectLocal(root, curatorLog);
+    await assertNoSymlinkPath(root, curatorLog);
+    await ensurePrivateDir(dirname(curatorLog));
+    await appendFile(
+      curatorLog,
+      JSON.stringify({
+        version: 1,
+        at: nowIso(),
+        role,
+        action: "merge",
+        from,
+        into,
+      }) + "\n",
+      { encoding: "utf8", mode: 0o600 },
+    );
+  } catch (error) {
+    log(root, "WARN", "skill merge failed", { role, from, into }, error);
+    if (archiveMoved) {
+      await rename(archive, fromRoot).catch((rollbackError) => {
+        log(root, "WARN", "skill merge archive rollback failed", { role, from }, rollbackError);
+      });
+    }
+    if (intoWritten) {
+      await writeAtomic(root, intoFile, intoBefore).catch((rollbackError) => {
+        log(root, "WARN", "skill merge target rollback failed", { role, into }, rollbackError);
+      });
+    }
+    if (referenceWritten) {
+      await rm(reference, { force: true }).catch(() => undefined);
+    }
+    if (indexWritten) {
+      await writeAtomic(root, index.path, index.before).catch((rollbackError) => {
+        log(root, "WARN", "skill merge index rollback failed", { role }, rollbackError);
+      });
+    }
+    throw error;
+  }
+
+  return {
+    role,
+    from,
+    into,
+    archive: relative(root, archive),
+    reference: `references/${referenceName}`,
+  };
+}

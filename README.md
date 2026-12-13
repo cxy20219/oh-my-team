@@ -132,6 +132,8 @@ The legacy vault is opt-in (`OH_MY_TEAM_VAULT=1`) for offline use; it stores enc
 
 Workers can submit skill drafts with `learning.candidate`; the Chief reviews with `learning.candidates` and uses `learning.promote` / `learning.reject` (skill updates are audited and undoable). Memory candidates are applied with `learning.apply`. Reviews and promotions are recorded in audit batches.
 
+Skill lifecycle: a new skill promotion is blocked when an active skill is similar (normalized title equal or Jaccard ≥0.6 over title/description/keywords); use `learning.merge` or update the existing skill. `learning.merge` copies the source body into the target's `references/merged-<source>.md`, appends a “Merged from” section, archives the source under `archive/skills/`, removes it from `skills.json`, and logs `curator.jsonl`. The weekly curator soft-archives stale, failing, harmful, and duplicate (≥0.7) skills; archived skills remain recoverable on disk.
+
 Portable project intent (plan, team memory, role memory/skills/learning) is separate from device-local runtime (state, snapshots, queue, worktrees). Sessions are device-local; on a new device the plugin recreates missing role sessions at the project root. See [docs/cross-device.md](docs/cross-device.md).
 
 ## Project state

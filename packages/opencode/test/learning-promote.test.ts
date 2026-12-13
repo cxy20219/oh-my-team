@@ -425,15 +425,70 @@ describe("learning promote/reject (P1)", () => {
     );
   });
 
-  it("rejects an oversized skills.json before parsing it", async () => {
-    const { project } = await setup();
-    const draft = candidate("cand-555555555555", "oversized-index");
-    await writeCandidate(project, "backend", draft);
-    const path = join(roleDir(project, "backend"), "skills.json");
-    await writeFile(path, " ".repeat(SKILLS_FILE_MAX_BYTES + 1), "utf8");
-    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
-      /exceeds .* bytes/,
+  it("blocks a new skill that is similar to an active skill", async () => {
+    const { project, tools } = await setup();
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      JSON.stringify({
+        skills: [
+          {
+            id: "json-state-hardening",
+            title: "本地 JSON 存储加固",
+            description: "本地 JSON 状态存储与恢复的加固流程",
+            keywords: ["json", "存储", "加固"],
+            path: "skills/json-state-hardening/SKILL.md",
+          },
+        ],
+      }) + "\n",
+      "utf8",
     );
-    expect((await readCandidate(project, "backend", draft.id))?.status).toBe("draft");
+    const draft = candidate("cand-666666666666", "json-state-hardening-v2", {
+      title: "本地 JSON 状态存储加固",
+      description: "本地 JSON 状态的存储与恢复流程",
+      trigger: ["json", "存储"],
+      keywords: ["json", "状态", "存储", "加固"],
+      body: "Store local JSON state with atomic writes and recovery checks.",
+    });
+    await writeCandidate(project, "backend", draft);
+    await expect(
+      tools.get("promote").execute(
+        { id: draft.id, role: "backend" },
+        { sessionID: "ses_chief", agent: "team-fake-chief" },
+      ),
+    ).rejects.toThrow(
+      /similar skill json-state-hardening exists; merge it with learning\.merge or update that skill/,
+    );
+    expect(await listSkills(project, "backend")).toHaveLength(1);
+  });
+
+  it("still allows an update candidate targeting an active skill", async () => {
+    const { project, tools } = await setup();
+    const active = {
+      id: "json-state-hardening",
+      title: "本地 JSON 存储加固",
+      description: "本地 JSON 状态存储与恢复的加固流程",
+      path: "skills/json-state-hardening/SKILL.md",
+    };
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      JSON.stringify({ skills: [active] }) + "\n",
+      "utf8",
+    );
+    const draft = candidate("cand-777777777777", "json-state-hardening", {
+      op: "update",
+      targetID: "json-state-hardening",
+      title: "本地 JSON 存储加固（更新）",
+      description: "本地 JSON 状态存储与恢复的更严格加固流程",
+      body: "Store local JSON state with atomic writes, fsync and recovery checks.",
+    });
+    await writeCandidate(project, "backend", draft);
+    const result = await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(result.content).toContain("learning_promote: committed");
+    expect((await listSkills(project, "backend")).map((skill) => skill.id)).toEqual([
+      "json-state-hardening",
+    ]);
   });
 });

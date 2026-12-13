@@ -53,6 +53,7 @@ import {
   promoteSkillCandidate,
   rejectLearningCandidate,
 } from "./learning-promote.js";
+import { mergeSkills } from "./learning-merge.js";
 import {
   listSkills,
   memoryFile,
@@ -1045,6 +1046,43 @@ export async function registerLearningTools(
         return {
           content: `learning_reject: rejected ${candidate.id}`,
           metadata: { candidate: candidate.id, status: candidate.status },
+        };
+      },
+    });
+
+    editor.add({
+      name: "merge",
+      description:
+        "Merge one active skill into another (Chief only): copy the source body into the target references, append a reference section, archive the source and remove it from skills.json.",
+      input: {
+        type: "object",
+        properties: {
+          role: { type: "string" },
+          from: { type: "string" },
+          into: { type: "string" },
+        },
+        required: ["from", "into"],
+        additionalProperties: false,
+      } as const,
+      options: { codemode: true },
+      execute: async (input, context) => {
+        assertOnlyKeys(input, ["role", "from", "into"]);
+        const root = ctx.location.project.canonical;
+        const caller = await callerRole(root, chiefAgentID, context);
+        chiefOnly(caller);
+        const value = input as { role?: string; from: string; into: string };
+        const role = targetRole(caller, value.role);
+        const result = await mergeSkills(root, role, value.from, value.into);
+        return {
+          content: [
+            "learning_merge: committed",
+            `role=${result.role}`,
+            `from=${result.from}`,
+            `into=${result.into}`,
+            `archive=${result.archive}`,
+            `reference=${result.reference}`,
+          ].join("\n"),
+          metadata: result,
         };
       },
     });
