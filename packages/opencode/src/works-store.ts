@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { open, readFile, rename, rm, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   assertProjectLocal,
   ensurePrivateDir,
@@ -37,7 +37,6 @@ export interface WorkNote {
 export interface Work {
   id: string;
   ref: string;
-  parentId?: string;
   fromRole: string;
   toRole: string;
   goal: string;
@@ -50,9 +49,6 @@ export interface Work {
   question?: string;
   answer?: string;
   requestId?: string;
-  followUpTo?: string;
-  deliverTo: "caller" | "user";
-  when: "now" | "queue";
   sessionID?: string;
   createdAt: string;
   startedAt?: string;
@@ -72,7 +68,6 @@ export interface WorksState {
 export interface CreateWorkInput {
   /** Optional pre-generated id; work_delegate materializes attachments before creating the Work. */
   id?: string;
-  parentId?: string;
   fromRole: string;
   toRole: string;
   goal: string;
@@ -82,8 +77,6 @@ export interface CreateWorkInput {
   attachments?: WorkAttachment[];
   status?: WorkStatus;
   requestId?: string;
-  followUpTo?: string;
-  deliverTo?: "caller" | "user";
   when?: "now" | "queue";
   sessionID?: string;
 }
@@ -117,6 +110,11 @@ export const WORK_LIMITS = {
   attachments: 8,
   queued: 50,
   result: 20_000,
+  question: 4_000,
+  answer: 4_000,
+  note: 2_000,
+  notes: 50,
+  requestId: 200,
 } as const;
 
 const WORK_ID = /^[a-z0-9][a-z0-9._-]{0,95}$/i;
@@ -144,27 +142,59 @@ function worksLockFile(root: string): string {
  * plugin instance for the same project, and each watchEvents loop sees the same
  * event. A file lock makes a Work transition single-winner across instances.
  */
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 10_000;
+const LOCK_POLL_MS = 5;
+
+interface WorksLockOwner {
+  pid: number;
+  time: number;
+  token: string;
+}
+
 async function acquireWorksLock(root: string): Promise<() => Promise<void>> {
   const projectRoot = resolve(root);
   const path = worksLockFile(projectRoot);
   assertProjectLocal(projectRoot, path);
   await ensurePrivateDir(dirname(path));
-  for (let attempt = 0; attempt < 400; attempt += 1) {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (Date.now() <= deadline) {
+    const token = randomUUID();
     try {
       const handle = await open(path, "wx", 0o600);
-      await handle.writeFile(`${process.pid}\n${Date.now()}\n`, "utf8");
-      await handle.close();
+      const owner: WorksLockOwner = { pid: process.pid, time: Date.now(), token };
+      try {
+        await handle.writeFile(JSON.stringify(owner), "utf8");
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
       return async () => {
+        try {
+          const current = JSON.parse(await readFile(path, "utf8")) as {
+            token?: unknown;
+          };
+          if (current?.token !== token) return;
+        } catch {
+          // Gone, torn, or taken over: never delete a lock this owner does not own.
+          return;
+        }
         await rm(path, { force: true }).catch(() => undefined);
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
       const info = await stat(path).catch(() => undefined);
-      if (info && Date.now() - info.mtimeMs > 30_000) {
-        await rm(path, { force: true }).catch(() => undefined);
-        continue;
+      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+        // rename is the arbitration: only one contender can move this inode.
+        const stale = `${path}.stale-${randomUUID()}`;
+        try {
+          await rename(path, stale);
+          await rm(stale, { force: true }).catch(() => undefined);
+          continue;
+        } catch {
+          // Another instance won the takeover; retry acquisition.
+        }
       }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
     }
   }
   throw new Error("timed out waiting for works lock");
@@ -241,8 +271,9 @@ async function writeWorksUnlocked(root: string, state: WorksState): Promise<void
 }
 
 export async function readWorks(root: string): Promise<WorksState> {
-  const projectRoot = resolve(root);
-  return withWorksLock(projectRoot, () => readWorksUnlocked(projectRoot));
+  // Writers replace works.json with an atomic rename, so a lock-free reader
+  // sees either the old or the new complete snapshot, never a torn file.
+  return readWorksUnlocked(resolve(root));
 }
 
 /**
@@ -334,33 +365,6 @@ export async function listQueuedWorks(root: string, toRole: string): Promise<Wor
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-function assertParentAllowed(
-  state: WorksState,
-  parentId: string | undefined,
-  toRole: string,
-  workId?: string,
-): void {
-  if (!parentId) return;
-  if (workId && workId === parentId) throw new Error("work parent cycle detected");
-  const seen = new Set<string>();
-  let current: Work | undefined = state.works.find((work) => work.id === parentId);
-  if (!current) throw new Error(`parent work not found: ${parentId}`);
-  while (current) {
-    if (seen.has(current.id)) throw new Error("work parent cycle detected");
-    seen.add(current.id);
-    if (
-      current.status === "waiting_input" &&
-      (current.toRole === toRole || current.fromRole === toRole)
-    ) {
-      throw new Error(`cannot delegate back to waiting ancestor #${current.ref}`);
-    }
-    const nextId: string | undefined = current.parentId;
-    current = nextId
-      ? state.works.find((work) => work.id === nextId)
-      : undefined;
-  }
-}
-
 function nextRef(state: WorksState): string {
   const refs = new Set(state.works.map((work) => work.ref.toUpperCase()));
   let at = Math.max(1, state.nextRef);
@@ -388,6 +392,9 @@ function assertWorkFields(input: CreateWorkInput): void {
   if ((input.attachments?.length ?? 0) > WORK_LIMITS.attachments) {
     throw new Error(`attachments exceed ${WORK_LIMITS.attachments} files`);
   }
+  if (input.requestId && fieldSize(input.requestId) > WORK_LIMITS.requestId) {
+    throw new Error(`requestId exceeds ${WORK_LIMITS.requestId} characters`);
+  }
 }
 
 export async function createWork(root: string, input: CreateWorkInput): Promise<Work> {
@@ -399,15 +406,27 @@ export async function createWork(root: string, input: CreateWorkInput): Promise<
       if (existing) return false;
     }
     assertWorkFields(input);
+    const status = input.status ?? "queued";
+    if (status !== "queued") {
+      const active = state.works.find(
+        (work) =>
+          work.toRole === input.toRole &&
+          (work.status === "running" || work.status === "waiting_input"),
+      );
+      if (active) {
+        throw new Error(
+          `role ${input.toRole} already has active work #${active.ref} (${active.status})`,
+        );
+      }
+    }
     if (
-      (input.status ?? "queued") === "queued" &&
+      status === "queued" &&
       state.works.filter(
         (work) => work.status === "queued" && work.toRole === input.toRole,
       ).length >= WORK_LIMITS.queued
     ) {
       throw new Error(`work queue for ${input.toRole} is full (${WORK_LIMITS.queued})`);
     }
-    assertParentAllowed(state, input.parentId, input.toRole, input.id);
     const id = input.id ?? newWorkId();
     if (!WORK_ID.test(id) || id === "." || id === "..") {
       throw new Error(`invalid work id: ${id}`);
@@ -419,7 +438,6 @@ export async function createWork(root: string, input: CreateWorkInput): Promise<
     const work: Work = {
       id,
       ref: nextRef(state),
-      ...(input.parentId ? { parentId: input.parentId } : {}),
       fromRole: input.fromRole,
       toRole: input.toRole,
       goal: input.goal,
@@ -427,11 +445,8 @@ export async function createWork(root: string, input: CreateWorkInput): Promise<
       acceptance: input.acceptance,
       ...(input.boundaries ? { boundaries: input.boundaries } : {}),
       attachments: input.attachments ?? [],
-      status: input.status ?? "queued",
+      status,
       ...(input.requestId ? { requestId: input.requestId } : {}),
-      ...(input.followUpTo ? { followUpTo: input.followUpTo } : {}),
-      deliverTo: input.deliverTo ?? "caller",
-      when: input.when ?? "now",
       ...(input.sessionID ? { sessionID: input.sessionID } : {}),
       createdAt: now,
       ...(input.status === "running" ? { startedAt: now } : {}),
@@ -463,6 +478,17 @@ export async function transitionWork(
       if (!ALLOWED_TRANSITIONS[work.status].includes(patch.status)) {
         throw new Error(`invalid work transition ${work.status} -> ${patch.status}`);
       }
+    }
+    if ((patch.status ?? work.status) === "running") {
+      const busy = state.works.find(
+        (candidate) =>
+          candidate.id !== work.id &&
+          candidate.toRole === work.toRole &&
+          (candidate.status === "running" || candidate.status === "waiting_input"),
+      );
+      if (busy) return false;
+    }
+    if (patch.status && patch.status !== work.status) {
       work.status = patch.status;
       if (patch.status === "running" && !work.startedAt) work.startedAt = nowIso();
       if (["done", "failed", "cancelled"].includes(patch.status) && !work.endedAt) {
@@ -472,8 +498,12 @@ export async function transitionWork(
     if (patch.result !== undefined) {
       work.result = Array.from(patch.result).slice(0, WORK_LIMITS.result).join("");
     }
-    if (patch.question !== undefined) work.question = patch.question;
-    if (patch.answer !== undefined) work.answer = patch.answer;
+    if (patch.question !== undefined) {
+      work.question = Array.from(patch.question).slice(0, WORK_LIMITS.question).join("");
+    }
+    if (patch.answer !== undefined) {
+      work.answer = Array.from(patch.answer).slice(0, WORK_LIMITS.answer).join("");
+    }
     if (patch.sessionID !== undefined) work.sessionID = patch.sessionID;
     if (patch.attachments !== undefined) work.attachments = patch.attachments;
     if (patch.startedAt !== undefined) work.startedAt = patch.startedAt;
@@ -494,28 +524,11 @@ export async function appendWorkNote(
   await updateWorks(root, (state) => {
     const work = findWorkIn(state, idOrRef);
     if (!work) throw new Error(`work not found: ${idOrRef}`);
-    work.notes = [...(work.notes ?? []), note];
+    const text = Array.from(note.text).slice(0, WORK_LIMITS.note).join("");
+    work.notes = [...(work.notes ?? []), { ...note, text }].slice(-WORK_LIMITS.notes);
     work.updatedAt = nowIso();
     result = { ...work };
     return true;
   });
   return result;
-}
-
-/** Test/diagnostic helper: true when the works file exists. */
-export async function worksFileExists(root: string): Promise<boolean> {
-  try {
-    return (await stat(worksFile(root))).isFile();
-  } catch {
-    return false;
-  }
-}
-
-/** Project-relative path used in prompts and attachments. */
-export function workRelativePath(root: string, absolute: string): string {
-  const rel = relative(resolve(root), resolve(absolute));
-  if (!rel || rel.startsWith("..") || rel.startsWith("/")) {
-    throw new Error(`path escapes project root: ${absolute}`);
-  }
-  return rel;
 }
