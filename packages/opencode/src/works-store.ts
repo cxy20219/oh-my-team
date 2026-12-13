@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, stat } from "node:fs/promises";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   assertProjectLocal,
@@ -7,7 +7,6 @@ import {
   nowIso,
   writePrivateFile,
 } from "@oh-my-team/core";
-import { withMemoryProjectLock } from "./memory-store.js";
 import { assertNoSymlinkPath } from "./skill-files.js";
 
 export type WorkStatus =
@@ -136,6 +135,50 @@ const ALLOWED_TRANSITIONS: Record<WorkStatus, readonly WorkStatus[]> = {
   cancelled: [],
 };
 
+function worksLockFile(root: string): string {
+  return join(resolve(root), ".oh-my-team", "works.lock");
+}
+
+/**
+ * File lock, not just a process-local promise: the host can load more than one
+ * plugin instance for the same project, and each watchEvents loop sees the same
+ * event. A file lock makes a Work transition single-winner across instances.
+ */
+async function acquireWorksLock(root: string): Promise<() => Promise<void>> {
+  const projectRoot = resolve(root);
+  const path = worksLockFile(projectRoot);
+  assertProjectLocal(projectRoot, path);
+  await ensurePrivateDir(dirname(path));
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    try {
+      const handle = await open(path, "wx", 0o600);
+      await handle.writeFile(`${process.pid}\n${Date.now()}\n`, "utf8");
+      await handle.close();
+      return async () => {
+        await rm(path, { force: true }).catch(() => undefined);
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+      const info = await stat(path).catch(() => undefined);
+      if (info && Date.now() - info.mtimeMs > 30_000) {
+        await rm(path, { force: true }).catch(() => undefined);
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  throw new Error("timed out waiting for works lock");
+}
+
+export async function withWorksLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const release = await acquireWorksLock(root);
+  try {
+    return await work();
+  } finally {
+    await release();
+  }
+}
+
 export function worksFile(root: string): string {
   return join(resolve(root), ".oh-my-team", "works.json");
 }
@@ -199,7 +242,7 @@ async function writeWorksUnlocked(root: string, state: WorksState): Promise<void
 
 export async function readWorks(root: string): Promise<WorksState> {
   const projectRoot = resolve(root);
-  return withMemoryProjectLock(projectRoot, () => readWorksUnlocked(projectRoot));
+  return withWorksLock(projectRoot, () => readWorksUnlocked(projectRoot));
 }
 
 /**
@@ -211,7 +254,7 @@ export async function updateWorks(
   mutate: (state: WorksState) => boolean | void | Promise<boolean | void>,
 ): Promise<WorksState> {
   const projectRoot = resolve(root);
-  return withMemoryProjectLock(projectRoot, async () => {
+  return withWorksLock(projectRoot, async () => {
     const state = await readWorksUnlocked(projectRoot);
     const changed = await mutate(state);
     if (changed === false) return state;
