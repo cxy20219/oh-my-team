@@ -79,6 +79,7 @@ work_delegate({ to, goal, background, acceptance, boundaries?,
 work_ask({ question, workId? })
 work_answer({ answer, workId? })
 work_cancel({ workId, reason? })
+work_accept({ workId, result? })
 work_note({ to, text })
 work_status({ workId? })
 ```
@@ -91,13 +92,13 @@ work_status({ workId? })
 - `deliverTo=user`：worker 直接回复用户（可选）。
 - `when=queue`：worker 忙时排队。
 - `work_ask` 只允许当前 active Work 的 assignee；`work_answer` 只允许 caller。
-- `work_cancel` 只允许 caller 或 Chief。
+- `work_accept` 只允许 caller/Chief，把 review 的 Work 置为 done；`work_cancel` 只允许 caller 或 Chief。
 - `work_note` 单向记录，不唤醒。
 
 ### 3.2 保留/改造
 
 ```text
-team_spawn   只创建/复用角色 agent、worktree、session；不再发送任务
+team_spawn   只创建/复用角色 agent、worktree、session；不再发送任务（不再有 prompt/files 参数）
 team_status  session 概览 + work board
 team_verify  绑定 work acceptance；结果写回 work
 team_merge / team_cleanup / team_doctor / team_agents / team_permission / team_form
@@ -156,7 +157,7 @@ queued -> running -> waiting_input -> running -> review -> done
 - worker 完成（execution.succeeded/idle/fallback）：
   - 取最后 assistant 文本作为 result；
   - status=review（默认）→ 唤醒 caller；
-  - caller 验收后 `work_status`/`work_done`（可选）→ done。
+  - caller 验收后用 `work_accept` → done。
 - worker `ask`：waiting_input，唤醒 caller；`answer` 唤醒 worker。
 - cancel：cancelled，通知；不等待回复。
 - 每个 transition 只发一次通知；删除 `notifiedStatus/lastActivityAt`。
