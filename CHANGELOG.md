@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.5
+
+Memory and skill lifecycle follow-up.
+
+- Change: memory overflow no longer deletes entries first. Resident entries are
+  deduplicated, then the oldest unpinned ones move into `earlier`/`earlier-N`
+  topics (40 topics, 16K each, 48K total); only when topics are full are they
+  archived to `retired.jsonl`. Pinned entries never move.
+- Fix: a memory apply that can make room now succeeds instead of being skipped
+  as "memory exceeds its limit". A pinned-only overflow enqueues a tidy and
+  reports the reason.
+- Add: `learning.merge({ role, from, into })` moves the source skill body into
+  `into/references/merged-<from>.md`, links it from the target skill, archives
+  the source under `archive/skills/`, and updates `skills.json` last (with
+  rollback on failure).
+- Add: promote refuses a new skill that is too similar to an active one
+  (normalized title equality or token Jaccard ≥ 0.6), pointing at
+  `learning.merge`.
+- Add: curator archives near-duplicate skills (Jaccard ≥ 0.7 or equal
+  normalized title) as `duplicate-of:<id>`.
+- Fix: promote requires the skill body sections 何时使用 / 边界 / 执行流程 /
+  验证 (English aliases accepted), so new skills pass `skills:validate
+  --strict`.
+
 ## 1.0.4
 
 - Fix: Work completion/failure notices are batched through a project-local file
