@@ -61,7 +61,6 @@ describe("work board", () => {
       background: "The parser regressed",
       acceptance: "tests pass",
       boundaries: "no UI changes",
-      parentId: "work_6",
       question: "Which parser?",
       answer: "the JSON parser",
       result: "Fixed in parser.ts",
@@ -73,7 +72,6 @@ describe("work board", () => {
     expect(text).toContain("# Work #W7");
     expect(text).toContain("- role: backend");
     expect(text).toContain("- status: review");
-    expect(text).toContain("- parent: work_6");
     expect(text).toContain("Acceptance: tests pass");
     expect(text).toContain("Result: Fixed in parser.ts");
     expect(text).toContain("Question: Which parser?");

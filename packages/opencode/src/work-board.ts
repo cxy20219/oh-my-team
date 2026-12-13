@@ -26,7 +26,6 @@ export interface WorkDetailLike extends WorkBoardItem {
   background: string;
   acceptance: string;
   boundaries?: string;
-  parentId?: string;
   result?: string;
   question?: string;
   answer?: string;
@@ -110,7 +109,6 @@ export function renderWorkDetail(work: WorkDetailLike): string {
     `- from: ${work.fromRole?.trim() || "-"}`,
     `- status: ${work.status}`,
   ];
-  if (work.parentId) lines.push(`- parent: ${work.parentId}`);
   if (work.createdAt) lines.push(`- created: ${work.createdAt}`);
   if (work.updatedAt) lines.push(`- updated: ${work.updatedAt}`);
   if (work.endedAt) lines.push(`- ended: ${work.endedAt}`);

@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  WORK_LIMITS,
   activeWorkForSession,
   appendWorkNote,
   createWork,
@@ -10,6 +11,7 @@ import {
   listQueuedWorks,
   readWorks,
   transitionWork,
+  withWorksLock,
   worksFile,
 } from "../src/works-store.js";
 
@@ -36,6 +38,10 @@ function input(overrides: Record<string, unknown> = {}) {
   } as Parameters<typeof createWork>[1];
 }
 
+function lockPath(project: string): string {
+  return join(project, ".oh-my-team", "works.lock");
+}
+
 describe("works store", () => {
   it("creates refs, dedupes requestId and writes atomically", async () => {
     const project = await root();
@@ -57,7 +63,7 @@ describe("works store", () => {
     expect(await findWork(project, "#W2")).toMatchObject({ id: third.id });
   });
 
-  it("tracks active and queued work", async () => {
+  it("keeps queued work while the role has one active work, then claims it", async () => {
     const project = await root();
     const running = await createWork(
       project,
@@ -71,6 +77,10 @@ describe("works store", () => {
     expect((await listQueuedWorks(project, "backend")).map((work) => work.id)).toEqual([
       queued.id,
     ]);
+    expect(
+      await transitionWork(project, queued.ref, { status: "running" }, { expectedStatus: "queued" }),
+    ).toBeUndefined();
+    await transitionWork(project, running.ref, { status: "review" });
     const started = await transitionWork(
       project,
       queued.ref,
@@ -81,6 +91,32 @@ describe("works store", () => {
     expect(
       await transitionWork(project, queued.ref, { status: "running" }, { expectedStatus: "queued" }),
     ).toBeUndefined();
+  });
+
+  it("allows only one running work per role under concurrent creation", async () => {
+    const project = await root();
+    const results = await Promise.allSettled([
+      createWork(project, input({ status: "running", goal: "first" })),
+      createWork(project, input({ status: "running", goal: "second" })),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const state = await readWorks(project);
+    expect(state.works).toHaveLength(1);
+    expect(state.works[0]?.status).toBe("running");
+  });
+
+  it("lets only one queued claim win for the same role", async () => {
+    const project = await root();
+    const first = await createWork(project, input({ status: "queued", goal: "first" }));
+    const second = await createWork(project, input({ status: "queued", goal: "second" }));
+    const claimed = await Promise.all([
+      transitionWork(project, first.ref, { status: "running" }, { expectedStatus: "queued" }),
+      transitionWork(project, second.ref, { status: "running" }, { expectedStatus: "queued" }),
+    ]);
+    expect(claimed.filter(Boolean)).toHaveLength(1);
+    const state = await readWorks(project);
+    expect(state.works.filter((work) => work.status === "running")).toHaveLength(1);
   });
 
   it("enforces status transitions and terminal timestamps", async () => {
@@ -97,34 +133,7 @@ describe("works store", () => {
     );
   });
 
-  it("rejects delegating back to a waiting ancestor", async () => {
-    const project = await root();
-    const parent = await createWork(
-      project,
-      input({
-        fromRole: "chief",
-        toRole: "backend",
-        status: "waiting_input",
-        sessionID: "ses_backend",
-      }),
-    );
-    await expect(
-      createWork(
-        project,
-        input({
-          fromRole: "backend",
-          toRole: "backend",
-          parentId: parent.id,
-          goal: "child",
-        }),
-      ),
-    ).rejects.toThrow(/waiting ancestor/);
-    await expect(
-      createWork(project, input({ parentId: "missing", goal: "orphan" })),
-    ).rejects.toThrow(/parent work not found/);
-  });
-
-  it("records notes without changing status", async () => {
+  it("records notes without changing status and keeps only the latest 50", async () => {
     const project = await root();
     const work = await createWork(project, input({ status: "running" }));
     const noted = await appendWorkNote(project, work.ref, {
@@ -134,6 +143,104 @@ describe("works store", () => {
     });
     expect(noted?.status).toBe("running");
     expect(noted?.notes?.[0]?.text).toBe("remember the migration");
+
+    for (let index = 0; index < 55; index += 1) {
+      await appendWorkNote(project, work.ref, {
+        fromRole: "chief",
+        text: `${index}:${"x".repeat(WORK_LIMITS.note + 10)}`,
+        at: new Date().toISOString(),
+      });
+    }
+    const latest = await findWork(project, work.ref);
+    expect(latest?.notes).toHaveLength(WORK_LIMITS.notes);
+    expect(latest?.notes?.[0]?.text.startsWith("5:")).toBe(true);
+    expect(Array.from(latest?.notes?.[0]?.text ?? "")).toHaveLength(WORK_LIMITS.note);
+  });
+
+  it("truncates question and answer and rejects an oversized requestId", async () => {
+    const project = await root();
+    const work = await createWork(project, input({ status: "running" }));
+    await transitionWork(project, work.ref, {
+      status: "waiting_input",
+      question: "q".repeat(WORK_LIMITS.question + 100),
+    });
+    let saved = await findWork(project, work.ref);
+    expect(Array.from(saved?.question ?? "")).toHaveLength(WORK_LIMITS.question);
+
+    await transitionWork(project, work.ref, {
+      status: "running",
+      answer: "a".repeat(WORK_LIMITS.answer + 100),
+    });
+    saved = await findWork(project, work.ref);
+    expect(Array.from(saved?.answer ?? "")).toHaveLength(WORK_LIMITS.answer);
+    expect(saved?.status).toBe("running");
+
+    await expect(
+      createWork(project, input({ requestId: "r".repeat(WORK_LIMITS.requestId + 1) })),
+    ).rejects.toThrow(new RegExp(`requestId exceeds ${WORK_LIMITS.requestId}`));
+  });
+
+  it("does not delete a lock another owner replaced", async () => {
+    const project = await root();
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = withWorksLock(project, async () => {
+      entered();
+      await hold;
+    });
+    await enteredPromise;
+    await writeFile(
+      lockPath(project),
+      JSON.stringify({ pid: 1, time: Date.now(), token: "someone-else" }),
+    );
+    release();
+    await held;
+    expect((await stat(lockPath(project))).isFile()).toBe(true);
+  });
+
+  it("atomically takes over a stale lock", async () => {
+    const project = await root();
+    await mkdir(join(project, ".oh-my-team"), { recursive: true });
+    const path = lockPath(project);
+    await writeFile(path, JSON.stringify({ pid: 999, time: 0, token: "stale" }));
+    const old = new Date(Date.now() - 31_000);
+    await utimes(path, old, old);
+
+    let ran = false;
+    await withWorksLock(project, async () => {
+      ran = true;
+    });
+    expect(ran).toBe(true);
+    await expect(stat(path)).rejects.toThrow();
+  });
+
+  it("reads works without waiting for the write lock", async () => {
+    const project = await root();
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = withWorksLock(project, async () => {
+      entered();
+      await hold;
+    });
+    await enteredPromise;
+    const started = Date.now();
+    const state = await readWorks(project);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(state.works).toEqual([]);
+    release();
+    await held;
   });
 
   it("refuses a symlinked .oh-my-team", async () => {
