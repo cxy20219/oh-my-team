@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTeamState, writeTeamState, type TeamSession } from "@oh-my-team/core";
 import {
   finishActiveWork,
-  notifyCallerSoon,
   registerWorkToolScope,
   registerWorkTools,
-  resetWorkNoticeBuffers,
 } from "../src/works-tools.js";
+import {
+  queueWorkNotice,
+  resetWorkNoticeBuffers,
+} from "../src/notice-queue.js";
 import { createWork, readWorks, type Work } from "../src/works-store.js";
 import { forgetAssistantSnapshot, recordAssistantSnapshot } from "../src/session-latest.js";
 import type { Ctx } from "../src/state-sync.js";
@@ -201,7 +203,7 @@ describe("work notice aggregation (B)", () => {
     vi.useFakeTimers();
     process.env.OH_MY_TEAM_WORK_NOTICE_MS = "100";
     for (let index = 1; index <= 12; index += 1) {
-      await notifyCallerSoon(
+      await queueWorkNotice(
         run.ctx,
         project,
         {

@@ -16,6 +16,7 @@ import { updateTeamState } from "./state-queue.js";
 import { renderWorkEnvelope } from "./work-envelope.js";
 import { renderWorkBoard, renderWorkData, renderWorkDetail } from "./work-board.js";
 import { assertNoSymlinkPath } from "./skill-files.js";
+import { promptRole, queueWorkNotice, sessionInfoFor } from "./notice-queue.js";
 import { resolveTeamRole, type TeamRole } from "./team-role.js";
 import type { Ctx } from "./state-sync.js";
 import {
@@ -80,135 +81,6 @@ async function teamState(root: string): Promise<TeamState> {
   }
 }
 
-interface SessionInfoLike {
-  projectID?: string;
-  location?: { directory?: string };
-  parentID?: string;
-  time?: { busy?: number; idle?: number };
-}
-
-interface SessionCheck {
-  ok: boolean;
-  info?: SessionInfoLike;
-  reason?: string;
-}
-
-/** Validate a team session before prompting; a failed get is treated as unknown. */
-async function sessionInfoFor(
-  ctx: Ctx,
-  root: string,
-  sessionID: string,
-): Promise<SessionCheck> {
-  const get = ctx.session.get;
-  if (typeof get !== "function") return { ok: true };
-  let info: SessionInfoLike;
-  try {
-    info = (await get({ sessionID })) as SessionInfoLike;
-  } catch (error) {
-    log(root, "WARN", "work session check failed; allowing", { sessionID }, error);
-    return { ok: true };
-  }
-  if (info.projectID !== undefined && info.projectID !== ctx.location.project.id) {
-    return { ok: false, reason: `project ${info.projectID} != ${ctx.location.project.id}` };
-  }
-  if (info.location?.directory) {
-    try {
-      assertProjectLocal(root, info.location.directory);
-    } catch {
-      return { ok: false, reason: "session directory escapes project root" };
-    }
-  }
-  if (info.parentID) return { ok: false, reason: "nested/subagent session" };
-  return { ok: true, info };
-}
-
-const NOTICE_DEFAULT_MS = 2_500;
-const NOTICE_MAX_MS = 30_000;
-const NOTICE_MAX_LINES = 10;
-
-interface NoticeBuffer {
-  ctx: Ctx;
-  root: string;
-  role: string;
-  first: Work;
-  lines: string[];
-  timer: ReturnType<typeof setTimeout>;
-}
-
-const noticeBuffers = new Map<string, NoticeBuffer>();
-
-function noticeWindowMs(): number {
-  const raw = process.env.OH_MY_TEAM_WORK_NOTICE_MS;
-  if (raw === undefined || raw.trim() === "") return NOTICE_DEFAULT_MS;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return NOTICE_DEFAULT_MS;
-  return Math.min(NOTICE_MAX_MS, Math.max(0, Math.floor(value)));
-}
-
-function noticeKey(root: string, role: string): string {
-  return `${root}\u0000${role}`;
-}
-
-async function flushNotice(key: string): Promise<void> {
-  const buffer = noticeBuffers.get(key);
-  if (!buffer) return;
-  noticeBuffers.delete(key);
-  const lines = buffer.lines.slice(0, NOTICE_MAX_LINES);
-  const more = buffer.lines.length - lines.length;
-  const text = `${lines.join("\n")}${
-    more > 0 ? `\n…(${more} more; see work_status)` : ""
-  }`;
-  await promptRole(buffer.ctx, buffer.root, buffer.role, text, {
-    work: buffer.first.id,
-    ref: buffer.first.ref,
-    notify: true,
-  });
-}
-
-/**
- * Completion/failure notices are buffered per caller for a short window so a
- * burst of finished Works produces one prompt. Ask/answer stay immediate.
- */
-export async function notifyCallerSoon(
-  ctx: Ctx,
-  root: string,
-  work: Work,
-  text: string,
-): Promise<void> {
-  const windowMs = noticeWindowMs();
-  if (windowMs === 0) {
-    await notifyCaller(ctx, root, work, text);
-    return;
-  }
-  const key = noticeKey(root, work.fromRole);
-  const existing = noticeBuffers.get(key);
-  if (existing) {
-    existing.lines.push(oneLine(text));
-    return;
-  }
-  const buffer: NoticeBuffer = {
-    ctx,
-    root,
-    role: work.fromRole,
-    first: work,
-    lines: [oneLine(text)],
-    timer: setTimeout(() => {
-      void flushNotice(key);
-    }, windowMs),
-  };
-  const timer = buffer.timer as ReturnType<typeof setTimeout> & {
-    unref?: () => void;
-  };
-  timer.unref?.();
-  noticeBuffers.set(key, buffer);
-}
-
-/** Test helper: drop pending buffers without sending. */
-export function resetWorkNoticeBuffers(): void {
-  for (const buffer of noticeBuffers.values()) clearTimeout(buffer.timer);
-  noticeBuffers.clear();
-}
-
 async function callerRole(
   root: string,
   context: ToolContext,
@@ -239,42 +111,6 @@ function filesFor(work: Work): Array<{ uri: string; name: string }> {
     uri: attachment.uri,
     name: attachment.name,
   }));
-}
-
-async function promptRole(
-  ctx: Ctx,
-  root: string,
-  role: string,
-  text: string,
-  metadata: Record<string, string | boolean>,
-): Promise<boolean> {
-  const state = await teamState(root).catch(() => undefined);
-  const sessionID = state ? sessionIDForRole(state, role) : undefined;
-  if (!sessionID) {
-    log(root, "WARN", "work notify skipped", { role });
-    return false;
-  }
-  const check = await sessionInfoFor(ctx, root, sessionID);
-  if (!check.ok) {
-    log(root, "WARN", "work notify skipped: invalid session", {
-      role,
-      sessionID,
-      reason: check.reason,
-    });
-    return false;
-  }
-  try {
-    await ctx.session.prompt({
-      sessionID,
-      text,
-      delivery: "steer",
-      metadata: { "oh-my-team": metadata },
-    });
-    return true;
-  } catch (error) {
-    log(root, "WARN", "work notification failed", { role }, error);
-    return false;
-  }
 }
 
 async function markSessionStatus(
@@ -448,7 +284,9 @@ async function finishActiveWorkInner(
   );
   if (!next) return undefined;
   await applyWorkToSession(root, next);
-  await notifyCallerSoon(ctx, root, next, finishNotice(next, text));
+  await queueWorkNotice(ctx, root, next, finishNotice(next, text)).catch((error) => {
+    log(root, "WARN", "work notice enqueue failed", { ref: next.ref }, error);
+  });
   await pumpQueuedWork(ctx, root, work.toRole);
   return next;
 }
@@ -498,7 +336,9 @@ async function failActiveWorkInner(
     log(root, "WARN", "work failure skill outcome failed", { ref: work.ref }, error);
   });
   await applyWorkToSession(root, next);
-  await notifyCallerSoon(ctx, root, next, finishNotice(next, text));
+  await queueWorkNotice(ctx, root, next, finishNotice(next, text)).catch((error) => {
+    log(root, "WARN", "work notice enqueue failed", { ref: next.ref }, error);
+  });
   await pumpQueuedWork(ctx, root, work.toRole);
   return next;
 }
@@ -584,7 +424,9 @@ export async function pumpQueuedWork(
       );
       if (failed) {
         await applyWorkToSession(root, failed);
-        await notifyCallerSoon(ctx, root, failed, finishNotice(failed, failed.result));
+        await queueWorkNotice(ctx, root, failed, finishNotice(failed, failed.result)).catch((error) => {
+          log(root, "WARN", "work notice enqueue failed", { ref: failed.ref }, error);
+        });
       }
       return undefined;
     }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTeamState, writeTeamState } from "@oh-my-team/core";
 import { watchEvents } from "../src/index.js";
 import { createWork, readWorks } from "../src/works-store.js";
-import { resetWorkNoticeBuffers } from "../src/works-tools.js";
+import { resetWorkNoticeBuffers } from "../src/notice-queue.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];

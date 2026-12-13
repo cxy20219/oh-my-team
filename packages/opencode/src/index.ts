@@ -8,6 +8,7 @@ import {
 import { CHIEF_SYSTEM } from "./chief-prompt.js";
 import { registerTools } from "./tools.js";
 import { failActiveWork, finishActiveWork, pumpQueuedWork, registerWorkToolScope, registerWorkTools } from "./works-tools.js";
+import { resumeWorkNotices } from "./notice-queue.js";
 import {
   CHIEF_COLOR,
   CHIEF_DESCRIPTION,
@@ -287,6 +288,7 @@ async function installRuntime(
   await run("tool registration", () => registerTools(ctx, agentID));
   await run("work tool registration", () => registerWorkTools(ctx, agentID));
   await run("work tool scope", () => registerWorkToolScope(ctx, agentID));
+  await run("work notice resume", () => resumeWorkNotices(ctx, root));
   await run("secret policy registration", () => registerSecretPolicy(ctx));
   await run("secret tool registration", () => registerSecretTools(ctx));
   await run("memory tool registration", () => registerMemoryTools(ctx, agentID));

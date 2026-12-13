@@ -73,7 +73,7 @@ npm 尚未纳入默认发布流程；请使用上面的 GitHub release checkout�
 Work 生命周期说明：
 
 - 终态 Work 归档到 `.oh-my-team/works-archive.jsonl`；`work_status` 会回退读取归档并标注 `archived (read-only)`。
-- 完成/失败通知按 caller 缓冲 2.5s（`OH_MY_TEAM_WORK_NOTICE_MS`，0–30000；`0` 立即发送）；`work_ask` / `work_answer` 仍立即发送。
+- 完成/失败通知使用跨实例文件队列（`.oh-my-team/work-notices.json`）按 caller 缓冲 2.5s（`OH_MY_TEAM_WORK_NOTICE_MS`，0–30000；`0` 立即发送）；`work_ask` / `work_answer` 仍立即发送。
 - 非 Chief 上下文不暴露管理工具（`work_delegate` / `work_accept` / `work_cancel` / `work_answer`，`team_plan` / `team_spawn` / `team_verify` / `team_merge` / `team_cleanup`）。
 - 安装可选 `sharp` 依赖时，大图片附件会在物化前降采样。
 - `team_verify` 只接受 `running` / `waiting_input` / `review` 状态的 Work；只写 note，不改 Work 状态。
