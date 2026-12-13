@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- Fix: Work completion/failure notices are batched through a project-local file
+  queue (`.oh-my-team/work-notices.json`) under the works lock, so multiple
+  plugin instances drain once and send one merged message. The window stays
+  `OH_MY_TEAM_WORK_NOTICE_MS` (default 2500 ms, 0 = immediate). Ask/answer
+  notices remain immediate. Leftover notices are flushed on the next setup.
+
 ## 1.0.3
 
 Follow-up hardening from the v1.0.2 optimization list.
