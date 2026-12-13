@@ -460,7 +460,7 @@ describe("learning promote/reject (P1)", () => {
         { sessionID: "ses_chief", agent: "team-fake-chief" },
       ),
     ).rejects.toThrow(
-      /similar skill json-state-hardening exists; merge it with learning\.merge or update that skill/,
+      /similar skill json-state-hardening exists; merge it with merge_skills or update that skill/,
     );
     expect(await listSkills(project, "backend")).toHaveLength(1);
   });

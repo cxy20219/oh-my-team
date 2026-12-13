@@ -280,7 +280,7 @@ async function promoteSkillCandidateLocked(
     );
     if (similar) {
       throw new Error(
-        `similar skill ${similar.skill.id} exists; merge it with learning.merge or update that skill`,
+        `similar skill ${similar.skill.id} exists; merge it with merge_skills or update that skill`,
       );
     }
   }

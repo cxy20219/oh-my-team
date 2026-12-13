@@ -149,7 +149,7 @@ describe("learning skill merge", () => {
     ).toBe(false);
   });
 
-  it("exposes a Chief-only learning.merge tool", async () => {
+  it("exposes a Chief-only learning_merge_skills tool", async () => {
     const { project, from, into } = await fixture();
     const state = createTeamState(project, "main");
     state.sessions.push({
@@ -187,16 +187,16 @@ describe("learning skill merge", () => {
     } as unknown as Ctx;
     await registerLearningTools(ctx, "team-test-chief");
     await expect(
-      tools.get("merge").execute(
+      tools.get("merge_skills").execute(
         { role: "backend", from, into },
         { sessionID: "ses_backend", agent: "team-test-backend" },
       ),
     ).rejects.toThrow(/Chief/);
-    const result = await tools.get("merge").execute(
+    const result = await tools.get("merge_skills").execute(
       { role: "backend", from, into },
       { sessionID: "ses_chief", agent: "team-test-chief" },
     );
-    expect(result.content).toContain("learning_merge: committed");
+    expect(result.content).toContain("learning_merge_skills: committed");
     expect(result.metadata.reference).toBe(`references/merged-${from}.md`);
   });
 });

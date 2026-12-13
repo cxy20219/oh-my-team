@@ -960,7 +960,7 @@ export async function registerLearningTools(
     });
 
     editor.add({
-      name: "apply",
+      name: "apply_memory",
       description:
         "Apply a draft memory candidate to its agent or team memory (Chief only).",
       input: {
@@ -1051,7 +1051,7 @@ export async function registerLearningTools(
     });
 
     editor.add({
-      name: "merge",
+      name: "merge_skills",
       description:
         "Merge one active skill into another (Chief only): copy the source body into the target references, append a reference section, archive the source and remove it from skills.json.",
       input: {
@@ -1075,7 +1075,7 @@ export async function registerLearningTools(
         const result = await mergeSkills(root, role, value.from, value.into);
         return {
           content: [
-            "learning_merge: committed",
+            "learning_merge_skills: committed",
             `role=${result.role}`,
             `from=${result.from}`,
             `into=${result.into}`,
@@ -1090,7 +1090,7 @@ export async function registerLearningTools(
     editor.add({
       name: "candidates",
       description:
-        "Chief review entry: list draft learning candidates; bodies are returned only with includeBody. Promote skill candidates with learning.promote, reject with learning.reject, and apply memory candidates with learning.apply.",
+        "Chief review entry: list draft learning candidates; bodies are returned only with includeBody. Promote skill candidates with learning.promote, reject with learning.reject, and apply memory candidates with learning.apply_memory.",
       input: {
         type: "object",
         properties: {
@@ -1234,67 +1234,6 @@ export async function registerLearningTools(
     });
 
     editor.add({
-      name: "promote",
-      description: "Promote one draft skill candidate into active skills (Chief only).",
-      input: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          role: { type: "string" },
-        },
-        required: ["id"],
-        additionalProperties: false,
-      } as const,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        assertOnlyKeys(input, ["id", "role"]);
-        const root = ctx.location.project.canonical;
-        const caller = await callerRole(root, chiefAgentID, context);
-        chiefOnly(caller);
-        const value = input as { id: string; role?: string };
-        const role = targetRole(caller, value.role);
-        const result = await promoteSkillCandidate(root, role, value.id);
-        return {
-          content: [
-            "learning_promote: committed",
-            `candidate=${result.candidate}`,
-            `skill=${result.skillID}`,
-            `audit=${result.audit}`,
-          ].join("\n"),
-          metadata: result,
-        };
-      },
-    });
-
-    editor.add({
-      name: "reject",
-      description: "Reject one draft learning candidate (Chief only).",
-      input: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          role: { type: "string" },
-        },
-        required: ["id"],
-        additionalProperties: false,
-      } as const,
-      options: { codemode: true },
-      execute: async (input, context) => {
-        assertOnlyKeys(input, ["id", "role"]);
-        const root = ctx.location.project.canonical;
-        const caller = await callerRole(root, chiefAgentID, context);
-        chiefOnly(caller);
-        const value = input as { id: string; role?: string };
-        const role = targetRole(caller, value.role);
-        const candidate = await rejectLearningCandidate(root, role, value.id);
-        return {
-          content: `learning_reject: ${candidate.id} -> ${candidate.status}`,
-          metadata: { id: candidate.id, role, status: candidate.status },
-        };
-      },
-    });
-
-    editor.add({
       name: "feedback",
       description: "Record whether one active skill helped or harmed a task (Chief only).",
       input: {
@@ -1330,7 +1269,7 @@ export async function registerLearningTools(
     });
 
     editor.add({
-      name: "undo",
+      name: "undo_batch",
       description: "Undo one committed learning review batch after hash verification.",
       input: {
         type: "object",

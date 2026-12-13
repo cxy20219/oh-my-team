@@ -197,7 +197,7 @@ describe("learning tools", () => {
     const review = run.tools.get("review");
     const candidates = run.tools.get("candidates");
     const audit = run.tools.get("audit");
-    const undo = run.tools.get("undo");
+    const undo = run.tools.get("undo_batch");
     const worker = { sessionID: "ses_backend", agent: backendAgent };
 
     await review.execute({ scope: "own" }, { sessionID: "ses_chief", agent: chief });
@@ -222,7 +222,7 @@ describe("learning tools", () => {
     run.ctx.options.learningManualWorkers = true;
     const review = run.tools.get("review");
     const candidates = run.tools.get("candidates");
-    const undo = run.tools.get("undo");
+    const undo = run.tools.get("undo_batch");
     const worker = { sessionID: "ses_backend", agent: backendAgent };
     const chiefContext = { sessionID: "ses_chief", agent: chief };
 

@@ -127,7 +127,7 @@ describe("learning.memory apply", () => {
     ]);
     await writeCandidate(projectRoot, "backend", candidate);
 
-    const result = await run.tools.get("apply").execute(
+    const result = await run.tools.get("apply_memory").execute(
       { id: candidate.id, role: "backend" },
       { sessionID: "ses_chief", agent: chief },
     );
@@ -154,7 +154,7 @@ describe("learning.memory apply", () => {
     ]);
     await writeCandidate(projectRoot, "backend", candidate);
     await expect(
-      run.tools.get("apply").execute(
+      run.tools.get("apply_memory").execute(
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_backend", agent: backendAgent },
       ),
@@ -173,7 +173,7 @@ describe("learning.memory apply", () => {
     await writeCandidate(projectRoot, "backend", candidate);
     const before = await readEntries(projectRoot, { kind: "agent", role: "backend" });
     await expect(
-      run.tools.get("apply").execute(
+      run.tools.get("apply_memory").execute(
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_chief", agent: chief },
       ),
@@ -198,7 +198,7 @@ describe("learning.memory apply", () => {
     await writeCandidate(projectRoot, "backend", candidate);
     const before = await readEntries(projectRoot, { kind: "agent", role: "backend" });
     await expect(
-      run.tools.get("apply").execute(
+      run.tools.get("apply_memory").execute(
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_chief", agent: chief },
       ),
@@ -223,7 +223,7 @@ describe("learning.memory apply", () => {
     await writeCandidate(projectRoot, "backend", candidate);
     const before = await readEntries(projectRoot, { kind: "agent", role: "backend" });
     await expect(
-      run.tools.get("apply").execute(
+      run.tools.get("apply_memory").execute(
         { id: candidate.id, role: "backend" },
         { sessionID: "ses_chief", agent: chief },
       ),
@@ -242,7 +242,7 @@ describe("learning.memory apply", () => {
       { scope: "team", role: "chief" },
     );
     await writeCandidate(projectRoot, "chief", candidate);
-    const result = await run.tools.get("apply").execute(
+    const result = await run.tools.get("apply_memory").execute(
       { id: candidate.id, role: "chief" },
       { sessionID: "ses_chief", agent: chief },
     );
@@ -279,7 +279,7 @@ describe("learning.memory apply", () => {
     for (const candidate of cases) {
       await writeCandidate(projectRoot, "backend", candidate);
       await expect(
-        run.tools.get("apply").execute(
+        run.tools.get("apply_memory").execute(
           { id: candidate.id, role: "backend" },
           { sessionID: "ses_chief", agent: chief },
         ),
