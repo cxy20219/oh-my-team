@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.7
+
+- Change: `merge_skills` merges the whole skill, not just SKILL.md. It moves
+  `references/`, `scripts/`, and `assets/` files into the target skill as
+  `merged-<from>-<name>` (collision suffixes, script mode preserved), lists each
+  migrated path in the target SKILL.md, archives the source, writes
+  `skills.json` last, and rolls back on failure.
+- Change: lexical similarity is advisory only. Promote lists similar skills and
+  waits for the model's decision: call `merge_skills`, or retry with
+  `confirmSimilar: "<id>"` after judging them different. Curator records
+  `suggest-merge` for duplicates instead of archiving them automatically.
+
 ## 1.0.6
 
 - Fix: skill similarity is scored per field (title, description, combined, and
