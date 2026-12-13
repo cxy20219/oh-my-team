@@ -39,6 +39,12 @@ import {
 import { findSimilarSkill } from "./learning-merge.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const REQUIRED_SKILL_SECTIONS = [
+  { key: "何时使用", names: ["何时使用", "when to use", "usage"] },
+  { key: "边界", names: ["边界", "boundar", "scope"] },
+  { key: "执行流程", names: ["执行流程", "workflow", "process", "steps"] },
+  { key: "验证", names: ["验证", "verification", "verify", "validation"] },
+] as const;
 
 export interface PromoteResult {
   candidate: string;
@@ -116,10 +122,25 @@ function skillsFilePath(root: string, role: string): string {
   return join(roleDir(root, role), "skills.json");
 }
 
+function hasRequiredSection(body: string, names: readonly string[]): boolean {
+  const headings = [...body.matchAll(/^#{1,6}\s+(.+)$/gm)].map((match) =>
+    String(match[1]).toLowerCase(),
+  );
+  return headings.some((heading) => names.some((name) => heading.includes(name)));
+}
+
 function skillBody(candidate: LearningCandidate): string {
   const body = typeof candidate.body === "string" ? candidate.body.trim() : "";
   if (!body || Array.from(body).length > SKILL_BODY_MAX) {
     throw new Error(`candidate ${candidate.id} has no valid skill body`);
+  }
+  const missing = REQUIRED_SKILL_SECTIONS.filter(
+    (section) => !hasRequiredSection(body, section.names),
+  ).map((section) => section.key);
+  if (missing.length > 0) {
+    throw new Error(
+      `skill body is missing required section: ${missing.join(", ")}`,
+    );
   }
   return body;
 }

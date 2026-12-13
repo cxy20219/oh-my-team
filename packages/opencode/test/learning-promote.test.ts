@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,6 +33,8 @@ import { failActiveWork, registerWorkTools } from "../src/works-tools.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
+const SECTIONS =
+  "\n\n## 何时使用\n\nWhen the test applies.\n\n## 边界\n\nTest scope.\n\n## 执行流程\n\nRun the test.\n\n## 验证\n\nCheck the result.";
 
 async function root(): Promise<string> {
   const value = await mkdtemp(join(tmpdir(), "oh-my-team-promote-"));
@@ -107,7 +109,7 @@ function candidate(
     description: `Description ${skillID}`,
     trigger: ["test"],
     keywords: ["test"],
-    body: "Do the test.",
+    body: `Do the test.${SECTIONS}`,
     evidence: ["msg:1"],
     confidence: 0.8,
     createdBy: "backend",
@@ -198,7 +200,7 @@ describe("learning promote/reject (P1)", () => {
       proposedSkillID: undefined,
       title: "Updated title",
       description: "Updated description",
-      body: "# Updated workflow\n\nUpdated body.",
+      body: `# Updated workflow\n\nUpdated body.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", update);
     const result = await promoteSkillCandidate(project, "backend", update.id);
@@ -287,8 +289,7 @@ describe("learning promote/reject (P1)", () => {
     const { project, tools } = await setup();
     const draft = candidate("cand-eeeeeeeeeeee", "resource-skill", {
       description: 'Description "resource" skill',
-      body:
-        "Use references/notes.md for the contract and run scripts/check.sh before release.",
+      body: `Use references/notes.md for the contract and run scripts/check.sh before release.${SECTIONS}`,
       files: [
         { path: "references/notes.md", content: "# Notes\n\nUse stable cursors.\n" },
         { path: "scripts/check.sh", content: "#!/bin/sh\nset -eu\necho ok\n" },
@@ -362,7 +363,7 @@ describe("learning promote/reject (P1)", () => {
     const first = candidate("cand-111111111111", "concurrent-one");
     const second = candidate("cand-222222222222", "concurrent-two", {
       title: "Skill concurrent-two",
-      body: "Do the other concurrent test.",
+      body: `Do the other concurrent test.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", first);
     await writeCandidate(project, "backend", second);
@@ -388,7 +389,7 @@ describe("learning promote/reject (P1)", () => {
       proposedSkillID: undefined,
       title: "Missing target",
       description: "Missing target description",
-      body: "Updated workflow.",
+      body: `Updated workflow.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", update);
     await expect(
@@ -447,7 +448,7 @@ describe("learning promote/reject (P1)", () => {
       description: "本地 JSON 状态的存储与恢复流程",
       trigger: ["json", "存储"],
       keywords: ["json", "状态", "存储", "加固"],
-      body: "Store local JSON state with atomic writes and recovery checks.",
+      body: `Store local JSON state with atomic writes and recovery checks.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", draft);
     await expect(
@@ -479,7 +480,7 @@ describe("learning promote/reject (P1)", () => {
       targetID: "json-state-hardening",
       title: "本地 JSON 存储加固（更新）",
       description: "本地 JSON 状态存储与恢复的更严格加固流程",
-      body: "Store local JSON state with atomic writes, fsync and recovery checks.",
+      body: `Store local JSON state with atomic writes, fsync and recovery checks.${SECTIONS}`,
     });
     await writeCandidate(project, "backend", draft);
     const result = await tools.get("promote").execute(
@@ -490,5 +491,108 @@ describe("learning promote/reject (P1)", () => {
     expect((await listSkills(project, "backend")).map((skill) => skill.id)).toEqual([
       "json-state-hardening",
     ]);
+  });
+
+  it("rejects a new candidate missing any required section before writing files", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-888888888888", "missing-sections", {
+      body:
+        "Intro.\n\n## 何时使用\n\nUse it.\n\n## 边界\n\nProject only.\n\n## 执行流程\n\nRun it.",
+    });
+    await writeCandidate(project, "backend", draft);
+    await expect(
+      tools.get("promote").execute(
+        { id: draft.id, role: "backend" },
+        { sessionID: "ses_chief", agent: "team-fake-chief" },
+      ),
+    ).rejects.toThrow("skill body is missing required section: 验证");
+    expect((await readCandidate(project, "backend", draft.id))?.status).toBe("draft");
+    expect(await listSkills(project, "backend")).toEqual([]);
+    expect(
+      await readFile(
+        join(project, ".oh-my-team", "agents", "backend", "skills", "missing-sections", "SKILL.md"),
+        "utf8",
+      ).catch(() => undefined),
+    ).toBeUndefined();
+  });
+
+  it("lists every missing required section", async () => {
+    const { project } = await setup();
+    const draft = candidate("cand-999999999999", "missing-many", {
+      body: "Only prose, no headings at all.",
+    });
+    await writeCandidate(project, "backend", draft);
+    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
+      "skill body is missing required section: 何时使用, 边界, 执行流程, 验证",
+    );
+  });
+
+  it("accepts English aliases at any heading level", async () => {
+    const { project, tools } = await setup();
+    const draft = candidate("cand-aaaaaaaaaaab", "english-sections", {
+      body: [
+        "Intro.",
+        "### When to use",
+        "Use it for tests.",
+        "## Boundaries",
+        "Project only.",
+        "#### Workflow",
+        "Run it.",
+        "###### Verification",
+        "Check it.",
+      ].join("\n\n"),
+    });
+    await writeCandidate(project, "backend", draft);
+    const result = await tools.get("promote").execute(
+      { id: draft.id, role: "backend" },
+      { sessionID: "ses_chief", agent: "team-fake-chief" },
+    );
+    expect(result.content).toContain("learning_promote: committed");
+    expect((await listSkills(project, "backend")).map((skill) => skill.id)).toEqual([
+      "english-sections",
+    ]);
+  });
+
+  it("applies the section gate to update candidates and leaves the active file untouched", async () => {
+    const { project } = await setup();
+    const skillDir = join(project, ".oh-my-team", "agents", "backend", "skills", "section-update");
+    await mkdir(skillDir, { recursive: true });
+    const original = "# Original\n\nOriginal body.\n";
+    await writeFile(join(skillDir, "SKILL.md"), original, "utf8");
+    const index = {
+      skills: [
+        {
+          id: "section-update",
+          title: "Section update",
+          description: "Existing skill",
+          path: "skills/section-update/SKILL.md",
+        },
+      ],
+    };
+    await writeFile(
+      join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+      `${JSON.stringify(index, null, 2)}\n`,
+      "utf8",
+    );
+    const draft = candidate("cand-bbbbbbbbbbbb", "section-update", {
+      op: "update",
+      targetID: "section-update",
+      body:
+        "Updated body.\n\n## 何时使用\n\nUse it.\n\n## 执行流程\n\nRun it.\n\n## 验证\n\nCheck it.",
+    });
+    await writeCandidate(project, "backend", draft);
+    await expect(promoteSkillCandidate(project, "backend", draft.id)).rejects.toThrow(
+      "skill body is missing required section: 边界",
+    );
+    expect(await readFile(join(skillDir, "SKILL.md"), "utf8")).toBe(original);
+    expect(
+      JSON.parse(
+        await readFile(
+          join(project, ".oh-my-team", "agents", "backend", "skills.json"),
+          "utf8",
+        ),
+      ),
+    ).toEqual(index);
+    expect((await readCandidate(project, "backend", draft.id))?.status).toBe("draft");
   });
 });
