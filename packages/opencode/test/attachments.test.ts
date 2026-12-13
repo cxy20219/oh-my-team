@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { callerAttachments, forwardPrompt } from "../src/attachments.js";
+import { attachmentsByName, callerAttachments, forwardPrompt } from "../src/attachments.js";
 import type { Ctx } from "../src/state-sync.js";
 
 const roots: string[] = [];
@@ -88,6 +88,44 @@ describe("caller attachments", () => {
     expect(text).not.toContain("两个弹窗职责不同");
     expect(text).toContain("背景、结论和任务见下方说明。");
     expect(forwardPrompt("只发文字", [])).toBe("只发文字");
+  });
+
+  it("auto-forward uses only the latest user message", async () => {
+    const project = await root();
+    const oldFile = {
+      data: "b2xk",
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "old.png",
+    };
+    const newFile = {
+      data: "bmV3",
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "new.png",
+    };
+    const messages = [
+      { type: "user", text: "old task", files: [oldFile] },
+      { type: "assistant", text: "done" },
+      { type: "user", text: "new task without files" },
+    ];
+    const latest = await callerAttachments(ctxWith(messages), "ses_test", project, 5, {
+      latestOnly: true,
+    });
+    expect(latest).toEqual([]);
+    const recent = await callerAttachments(ctxWith(messages), "ses_test", project);
+    expect(recent[0]?.name).toBe("old.png");
+
+    const named = await attachmentsByName(
+      ctxWith([...messages, { type: "user", text: "new task", files: [newFile] }]),
+      "ses_test",
+      project,
+      ["old.png"],
+    );
+    expect(named[0]?.name).toBe("old.png");
+    await expect(
+      attachmentsByName(ctxWith(messages), "ses_test", project, ["missing.png"]),
+    ).rejects.toThrow(/not found/);
   });
 
   it("accepts /var and /private/var aliases", async () => {

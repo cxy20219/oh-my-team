@@ -199,6 +199,52 @@ describe("tool results stay compact", () => {
     expect(run.prompts[0]?.files).toHaveLength(1);
   });
 
+  it("auto-forwards the latest message and binds named attachments", async () => {
+    const project = await root();
+    const state = createTeamState(project, "master");
+    state.sessions.push(session("backend", "ses_backend", project));
+    await writeTeamState(project, state);
+
+    const run = harness(project);
+    (run.ctx.session as unknown as {
+      context: (input: { sessionID: string }) => Promise<unknown[]>;
+    }).context = async () => [
+      {
+        type: "user",
+        text: "old task",
+        files: [
+          { data: "b2xk", mime: "image/png", source: { type: "inline" }, name: "old.png" },
+        ],
+      },
+      { type: "assistant", text: "old done" },
+      {
+        type: "user",
+        text: "new task",
+        files: [
+          { data: "bmV3", mime: "image/png", source: { type: "inline" }, name: "new.png" },
+        ],
+      },
+    ];
+    await registerTools(run.ctx);
+
+    const auto = await run.tools.get("send").execute(
+      { role: "backend", text: "handle the new task" },
+      CHIEF,
+    );
+    expect(auto.content).toContain("attachments: new.png");
+    expect(String(run.prompts[0]?.text ?? "")).toContain("new.png");
+    expect(String(run.prompts[0]?.text ?? "")).not.toContain("old.png");
+
+    run.prompts.length = 0;
+    const named = await run.tools.get("send").execute(
+      { role: "backend", text: "handle the old task", attachmentNames: ["old.png"] },
+      CHIEF,
+    );
+    expect(named.content).toContain("attachments: old.png");
+    expect(String(run.prompts[0]?.text ?? "")).toContain("old.png");
+    expect(String(run.prompts[0]?.text ?? "")).not.toContain("new.png");
+  });
+
   it("does not echo the full state table from spawn", async () => {
     const project = await makeGitProject();
     roots.push(project);

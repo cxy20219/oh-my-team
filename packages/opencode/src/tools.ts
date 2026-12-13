@@ -38,7 +38,7 @@ import {
   recordAssistantSnapshot,
 } from "./session-latest.js";
 import { rolePromptFile } from "./prompts.js";
-import { callerAttachments, forwardPrompt } from "./attachments.js";
+import { attachmentsByName, attachmentNames, callerAttachments, forwardPrompt } from "./attachments.js";
 import { ensureProjectInfo, projectRoleAgent } from "./project-store.js";
 import {
   commitsAhead,
@@ -163,6 +163,12 @@ const spawnSchema = {
               "Task for the worker. When files are forwarded, include a short background, confirmed conclusion, and the task.",
           },
           files: { type: "array", items: fileSchema },
+          attachmentNames: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Named attachments from recent user messages; use when one message has several tasks or attachments.",
+          },
         },
         required: ["role", "title", "branch", "prompt"],
         additionalProperties: false,
@@ -186,6 +192,12 @@ const sendSchema = {
     task: { type: "string" },
     forwardAttachments: { type: "boolean" },
     files: { type: "array", items: fileSchema },
+    attachmentNames: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Named attachments from recent user messages; use when one message has several tasks or attachments.",
+    },
   },
   required: ["role", "text"],
   additionalProperties: false,
@@ -361,6 +373,13 @@ function projectID(ctx: Ctx): string {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim());
 }
 
 function files(value: unknown): Array<{ uri: string; name?: string }> {
@@ -582,7 +601,7 @@ export async function registerTools(
     editor.add({
       name: "spawn",
       description:
-        "Create or reuse project-local worktrees and top-level sessions, send prompts, and publish SESSION_STATE.md. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in each prompt; the plugin forwards only the files.",
+        "Create or reuse project-local worktrees and top-level sessions, send prompts, and publish SESSION_STATE.md. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in each prompt; the plugin forwards only the files. Auto-forward uses only the latest user message; use per-session attachmentNames when tasks differ.",
       input: spawnSchema,
       options: { codemode: true },
       execute: async (input, context) => {
@@ -608,6 +627,7 @@ export async function registerTools(
             task?: string;
             prompt: string;
             files?: unknown;
+            attachmentNames?: unknown;
           }>;
         };
         if (!value.base || !Array.isArray(value.sessions) || value.sessions.length === 0) {
@@ -646,7 +666,19 @@ export async function registerTools(
         const forwarded =
           value.forwardAttachments === false
             ? []
-            : await callerAttachments(ctx, context.sessionID, root);
+            : await callerAttachments(ctx, context.sessionID, root, 5, {
+                latestOnly: true,
+              });
+        const unbound = value.sessions.filter(
+          (spec) =>
+            stringList(spec.attachmentNames).length === 0 &&
+            files(spec.files).length === 0,
+        ).length;
+        if (value.sessions.length > 1 && forwarded.length > 0 && unbound > 0) {
+          warnings.push(
+            `forwarded the latest attachments to ${unbound} unbound session(s); use attachmentNames per session when tasks differ`,
+          );
+        }
 
         for (const spec of value.sessions) {
           if (!spec.role || !spec.title || !spec.branch || !spec.prompt) {
@@ -740,9 +772,30 @@ export async function registerTools(
             updatedAt: nowIso(),
           };
           plannedEntries.set(spec.role, entry);
-          lines.push(`${spec.role} -> ${sessionID} (agent=${ensured.agentID})`);
           const explicit = files(spec.files);
-          const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
+          const named = stringList(spec.attachmentNames);
+          if (explicit.length > 0 && named.length > 0) {
+            throw new Error(`${spec.role}: use files or attachmentNames, not both`);
+          }
+          const selected =
+            explicit.length > 0
+              ? explicit
+              : named.length > 0
+                ? await attachmentsByName(ctx, context.sessionID, root, named)
+                : forwarded;
+          const promptFiles = dedupeFiles(selected);
+          if (promptFiles.length > 0 && spec.prompt.trim().length < 30) {
+            warnings.push(
+              `${spec.role}: short prompt with attachments; add a background and conclusion`,
+            );
+          }
+          const fileSuffix =
+            promptFiles.length > 0
+              ? `, attachments: ${attachmentNames(promptFiles).join(", ")}`
+              : "";
+          lines.push(
+            `${spec.role} -> ${sessionID} (agent=${ensured.agentID}${fileSuffix})`,
+          );
           prepared.push({
             role: spec.role,
             sessionID,
@@ -1556,7 +1609,7 @@ export async function registerTools(
     editor.add({
       name: "send",
       description:
-        "Send a follow-up task to one existing role and mark it running. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in text; the plugin forwards only the files.",
+        "Send a follow-up task to one existing role and mark it running. When forwarding attachments, write a 2-3 sentence background, confirmed conclusion, and task in text; the plugin forwards only the files. Auto-forward uses only the latest user message; use attachmentNames to pick specific files when a message has several tasks or attachments.",
       input: sendSchema,
       options: { codemode: true },
       execute: async (input, context) => {
@@ -1568,17 +1621,31 @@ export async function registerTools(
           task?: string;
           forwardAttachments?: boolean;
           files?: unknown;
+          attachmentNames?: unknown;
         };
         const state = await readTeamState(root);
         const session = findSession(state, value.role);
         if (!session?.sessionID) throw new Error(`role ${value.role} has no session`);
         await ensureProjectSession(ctx, session.sessionID, root);
         const explicit = files(value.files);
+        const named = stringList(value.attachmentNames);
+        if (explicit.length > 0 && named.length > 0) {
+          throw new Error("use files or attachmentNames, not both");
+        }
         const forwarded =
-          explicit.length === 0 && value.forwardAttachments !== false
-            ? await callerAttachments(ctx, context.sessionID, root)
+          explicit.length === 0 && named.length === 0 && value.forwardAttachments !== false
+            ? await callerAttachments(ctx, context.sessionID, root, 5, {
+                latestOnly: true,
+              })
             : [];
-        const promptFiles = dedupeFiles(explicit.length > 0 ? explicit : forwarded);
+        const selected =
+          explicit.length > 0
+            ? explicit
+            : named.length > 0
+              ? await attachmentsByName(ctx, context.sessionID, root, named)
+              : forwarded;
+        const promptFiles = dedupeFiles(selected);
+        const shortBrief = promptFiles.length > 0 && value.text.trim().length < 30;
         const promptText = forwardPrompt(value.text, promptFiles);
         const promptedAt = nowIso();
         // Mark running before sending so an immediate completion event is not
@@ -1614,7 +1681,14 @@ export async function registerTools(
         const summary = await sync(ctx, root, false, context.sessionID, [
           session.sessionID,
         ]);
-        return { content: `sent: ${value.role}\n${summary}` };
+        const filesLine =
+          promptFiles.length > 0
+            ? `\nattachments: ${attachmentNames(promptFiles).join(", ")}`
+            : "";
+        const warning = shortBrief
+          ? "\nwarning: attachment task text is short; add a background and conclusion"
+          : "";
+        return { content: `sent: ${value.role}${filesLine}${warning}\n${summary}` };
       },
     });
 

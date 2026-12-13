@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.17
+
+- Attachment dispatch is task-bound: auto-forward uses only the latest user
+  message; older files require explicit `files` or `attachmentNames`.
+  `team_send` / `team_spawn` accept per-task `attachmentNames`; spawn warns when
+  several unbound sessions would receive the same files. Tool results list the
+  forwarded files and warn when an attachment task text is too short.
+- Chief prompt: work-order discipline (goal, background/conclusion, current
+  attachments, acceptance, boundaries), split multi-task messages, and never
+  reuse a previous round's attachments. Worker prompt: handle only the current
+  task and attachments; report missing or mismatched files instead of guessing.
+
 ## 0.1.16
 
 - Attachment forwarding no longer copies the user's original request or the

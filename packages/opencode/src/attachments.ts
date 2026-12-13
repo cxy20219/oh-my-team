@@ -84,6 +84,7 @@ export async function callerAttachments(
   callerSessionID: string | undefined,
   projectRoot: string,
   maxMessages = 5,
+  options: { latestOnly?: boolean } = {},
 ): Promise<Attachment[]> {
   if (!callerSessionID) return [];
   const messages = await ctx.session.context({ sessionID: callerSessionID });
@@ -91,11 +92,52 @@ export async function callerAttachments(
     .filter((message) => message.type === "user")
     .slice(-maxMessages)
     .reverse();
-  for (const message of users) {
+  const candidates = options.latestOnly ? users.slice(0, 1) : users;
+  for (const message of candidates) {
     const files = messageFiles(message, projectRoot);
     if (files.length > 0) return files;
   }
   return [];
+}
+
+/**
+ * Resolve explicitly named attachments from recent user messages. Auto-forward
+ * only looks at the current message; a Chief that needs an older file must name
+ * it deliberately, which avoids silently reusing a previous round's attachment.
+ */
+export async function attachmentsByName(
+  ctx: Ctx,
+  callerSessionID: string | undefined,
+  projectRoot: string,
+  names: readonly string[],
+  maxMessages = 5,
+): Promise<Attachment[]> {
+  if (!callerSessionID) return [];
+  const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (wanted.length === 0) return [];
+  const messages = await ctx.session.context({ sessionID: callerSessionID });
+  const users = messages
+    .filter((message) => message.type === "user")
+    .slice(-maxMessages)
+    .reverse();
+  const found = new Map<string, Attachment>();
+  for (const message of users) {
+    for (const attachment of messageFiles(message, projectRoot)) {
+      if (attachment.name && !found.has(attachment.name)) {
+        found.set(attachment.name, attachment);
+      }
+    }
+  }
+  const missing = wanted.filter((name) => !found.has(name));
+  if (missing.length > 0) {
+    throw new Error(`attachments not found: ${missing.join(", ")}`);
+  }
+  return wanted.map((name) => found.get(name)!).filter(Boolean);
+}
+
+/** Human-readable file names for tool results. */
+export function attachmentNames(files: readonly Attachment[]): string[] {
+  return [...new Set(files.map(attachmentName))];
 }
 
 function attachmentName(attachment: Attachment): string {
