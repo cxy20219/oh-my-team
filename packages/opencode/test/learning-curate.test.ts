@@ -160,4 +160,66 @@ describe("weekly curator (P2)", () => {
     ) as { skills: Array<{ id: string }> };
     expect(index.skills.map((skill) => skill.id)).toEqual(["evil"]);
   });
+
+  it("archives the newer/lower-confidence duplicate once and is idempotent", async () => {
+    const project = await root();
+    const agent = join(project, ".oh-my-team", "agents", "backend");
+    await mkdir(join(agent, "learning"), { recursive: true });
+    for (const [id, title] of [
+      ["json-state-hardening", "本地 JSON 存储加固"],
+      ["json-state-hardening-v2", "本地 JSON 状态存储加固"],
+    ] as const) {
+      await mkdir(join(agent, "skills", id), { recursive: true });
+      await writeFile(join(agent, "skills", id, "SKILL.md"), `# ${title}\n`, "utf8");
+    }
+    await writeFile(
+      join(agent, "skills.json"),
+      JSON.stringify({
+        skills: [
+          {
+            id: "json-state-hardening",
+            title: "本地 JSON 存储加固",
+            description: "本地 JSON 状态存储与恢复流程",
+            keywords: ["json", "存储", "恢复", "加固"],
+            confidence: 0.9,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            path: "skills/json-state-hardening/SKILL.md",
+          },
+          {
+            id: "json-state-hardening-v2",
+            title: "本地 JSON 状态存储加固",
+            description: "本地 JSON 状态存储与恢复流程",
+            keywords: ["json", "存储", "恢复", "加固"],
+            confidence: 0.5,
+            createdAt: "2026-02-01T00:00:00.000Z",
+            path: "skills/json-state-hardening-v2/SKILL.md",
+          },
+        ],
+      }) + "\n",
+      "utf8",
+    );
+
+    const first = await curateLearning(project, Date.now());
+    expect(first.archived).toEqual([
+      {
+        role: "backend",
+        id: "json-state-hardening-v2",
+        reason: "duplicate-of:json-state-hardening",
+      },
+    ]);
+    const index = JSON.parse(await readFile(join(agent, "skills.json"), "utf8")) as {
+      skills: Array<{ id: string }>;
+    };
+    expect(index.skills.map((skill) => skill.id)).toEqual(["json-state-hardening"]);
+    const archived = await readFile(
+      join(agent, "archive", "skills", "json-state-hardening-v2", "SKILL.md"),
+      "utf8",
+    );
+    expect(archived).toContain("本地 JSON 状态存储加固");
+    const logText = await readFile(join(agent, "learning", "curator.jsonl"), "utf8");
+    expect(logText).toContain("duplicate-of:json-state-hardening");
+
+    const second = await curateLearning(project, Date.now());
+    expect(second.archived).toEqual([]);
+  });
 });

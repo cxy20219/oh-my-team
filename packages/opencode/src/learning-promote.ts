@@ -36,6 +36,7 @@ import {
   validateSkillFiles,
   type SkillFile,
 } from "./skill-files.js";
+import { findSimilarSkill } from "./learning-merge.js";
 
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -244,6 +245,24 @@ async function promoteSkillCandidateLocked(
   }
   const title = candidate.title?.trim() || existing?.title || proposed;
   const description = candidate.description?.trim() || existing?.description || "";
+  if (!updating) {
+    const similar = findSimilarSkill(
+      {
+        id: proposed,
+        title,
+        description,
+        ...(candidate.keywords ? { keywords: candidate.keywords } : {}),
+        ...(candidate.trigger ? { trigger: candidate.trigger } : {}),
+        confidence: candidate.confidence,
+      },
+      index.skills,
+    );
+    if (similar) {
+      throw new Error(
+        `similar skill ${similar.skill.id} exists; merge it with learning.merge or update that skill`,
+      );
+    }
+  }
   const previousChars = existing
     ? Array.from(existing.title ?? "").length +
       Array.from(existing.description ?? "").length
