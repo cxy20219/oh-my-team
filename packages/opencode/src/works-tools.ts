@@ -11,6 +11,7 @@ import {
 import { attachmentsByName } from "./attachments.js";
 import { log } from "./logger.js";
 import { recordSkillOutcome } from "./learning-usage.js";
+import { readAssistantSnapshot } from "./session-latest.js";
 import { updateTeamState } from "./state-queue.js";
 import { renderWorkEnvelope } from "./work-envelope.js";
 import { renderWorkBoard, renderWorkData, renderWorkDetail } from "./work-board.js";
@@ -22,6 +23,7 @@ import {
   activeWorkForSession,
   appendWorkNote,
   createWork,
+  findArchivedWork,
   findWork,
   findWorkByRequestId,
   listQueuedWorks,
@@ -78,6 +80,135 @@ async function teamState(root: string): Promise<TeamState> {
   }
 }
 
+interface SessionInfoLike {
+  projectID?: string;
+  location?: { directory?: string };
+  parentID?: string;
+  time?: { busy?: number; idle?: number };
+}
+
+interface SessionCheck {
+  ok: boolean;
+  info?: SessionInfoLike;
+  reason?: string;
+}
+
+/** Validate a team session before prompting; a failed get is treated as unknown. */
+async function sessionInfoFor(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+): Promise<SessionCheck> {
+  const get = ctx.session.get;
+  if (typeof get !== "function") return { ok: true };
+  let info: SessionInfoLike;
+  try {
+    info = (await get({ sessionID })) as SessionInfoLike;
+  } catch (error) {
+    log(root, "WARN", "work session check failed; allowing", { sessionID }, error);
+    return { ok: true };
+  }
+  if (info.projectID !== undefined && info.projectID !== ctx.location.project.id) {
+    return { ok: false, reason: `project ${info.projectID} != ${ctx.location.project.id}` };
+  }
+  if (info.location?.directory) {
+    try {
+      assertProjectLocal(root, info.location.directory);
+    } catch {
+      return { ok: false, reason: "session directory escapes project root" };
+    }
+  }
+  if (info.parentID) return { ok: false, reason: "nested/subagent session" };
+  return { ok: true, info };
+}
+
+const NOTICE_DEFAULT_MS = 2_500;
+const NOTICE_MAX_MS = 30_000;
+const NOTICE_MAX_LINES = 10;
+
+interface NoticeBuffer {
+  ctx: Ctx;
+  root: string;
+  role: string;
+  first: Work;
+  lines: string[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const noticeBuffers = new Map<string, NoticeBuffer>();
+
+function noticeWindowMs(): number {
+  const raw = process.env.OH_MY_TEAM_WORK_NOTICE_MS;
+  if (raw === undefined || raw.trim() === "") return NOTICE_DEFAULT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return NOTICE_DEFAULT_MS;
+  return Math.min(NOTICE_MAX_MS, Math.max(0, Math.floor(value)));
+}
+
+function noticeKey(root: string, role: string): string {
+  return `${root}\u0000${role}`;
+}
+
+async function flushNotice(key: string): Promise<void> {
+  const buffer = noticeBuffers.get(key);
+  if (!buffer) return;
+  noticeBuffers.delete(key);
+  const lines = buffer.lines.slice(0, NOTICE_MAX_LINES);
+  const more = buffer.lines.length - lines.length;
+  const text = `${lines.join("\n")}${
+    more > 0 ? `\n…(${more} more; see work_status)` : ""
+  }`;
+  await promptRole(buffer.ctx, buffer.root, buffer.role, text, {
+    work: buffer.first.id,
+    ref: buffer.first.ref,
+    notify: true,
+  });
+}
+
+/**
+ * Completion/failure notices are buffered per caller for a short window so a
+ * burst of finished Works produces one prompt. Ask/answer stay immediate.
+ */
+export async function notifyCallerSoon(
+  ctx: Ctx,
+  root: string,
+  work: Work,
+  text: string,
+): Promise<void> {
+  const windowMs = noticeWindowMs();
+  if (windowMs === 0) {
+    await notifyCaller(ctx, root, work, text);
+    return;
+  }
+  const key = noticeKey(root, work.fromRole);
+  const existing = noticeBuffers.get(key);
+  if (existing) {
+    existing.lines.push(oneLine(text));
+    return;
+  }
+  const buffer: NoticeBuffer = {
+    ctx,
+    root,
+    role: work.fromRole,
+    first: work,
+    lines: [oneLine(text)],
+    timer: setTimeout(() => {
+      void flushNotice(key);
+    }, windowMs),
+  };
+  const timer = buffer.timer as ReturnType<typeof setTimeout> & {
+    unref?: () => void;
+  };
+  timer.unref?.();
+  noticeBuffers.set(key, buffer);
+}
+
+/** Test helper: drop pending buffers without sending. */
+export function resetWorkNoticeBuffers(): void {
+  for (const buffer of noticeBuffers.values()) clearTimeout(buffer.timer);
+  noticeBuffers.clear();
+}
+
 async function callerRole(
   root: string,
   context: ToolContext,
@@ -121,6 +252,15 @@ async function promptRole(
   const sessionID = state ? sessionIDForRole(state, role) : undefined;
   if (!sessionID) {
     log(root, "WARN", "work notify skipped", { role });
+    return false;
+  }
+  const check = await sessionInfoFor(ctx, root, sessionID);
+  if (!check.ok) {
+    log(root, "WARN", "work notify skipped: invalid session", {
+      role,
+      sessionID,
+      reason: check.reason,
+    });
     return false;
   }
   try {
@@ -236,6 +376,8 @@ async function latestAssistant(
   ctx: Ctx,
   sessionID: string,
 ): Promise<LatestAssistant | undefined> {
+  const snapshot = readAssistantSnapshot(sessionID);
+  if (snapshot) return { text: snapshot.text };
   try {
     const messages = await ctx.session.context({ sessionID });
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -280,7 +422,13 @@ function staleCompletion(work: Work, latest: LatestAssistant | undefined): boole
  * Close the running Work for a worker session. Called from the event bridge;
  * the first event wins and later idle/succeeded duplicates see no running Work.
  */
-export async function finishActiveWork(
+const completionInFlight = new Map<string, Promise<Work | undefined>>();
+
+function completionKey(root: string, sessionID: string): string {
+  return `${root}\u0000${sessionID}`;
+}
+
+async function finishActiveWorkInner(
   ctx: Ctx,
   root: string,
   sessionID: string,
@@ -300,13 +448,30 @@ export async function finishActiveWork(
   );
   if (!next) return undefined;
   await applyWorkToSession(root, next);
-  await notifyCaller(ctx, root, next, finishNotice(next, text));
+  await notifyCallerSoon(ctx, root, next, finishNotice(next, text));
   await pumpQueuedWork(ctx, root, work.toRole);
   return next;
 }
 
+export function finishActiveWork(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  result?: string,
+  status: WorkStatus = "review",
+): Promise<Work | undefined> {
+  const key = completionKey(root, sessionID);
+  const existing = completionInFlight.get(key);
+  if (existing) return existing;
+  const run = finishActiveWorkInner(ctx, root, sessionID, result, status).finally(() => {
+    if (completionInFlight.get(key) === run) completionInFlight.delete(key);
+  });
+  completionInFlight.set(key, run);
+  return run;
+}
+
 /** Mark the active Work failed when execution fails/interrupts. */
-export async function failActiveWork(
+async function failActiveWorkInner(
   ctx: Ctx,
   root: string,
   sessionID: string,
@@ -333,9 +498,25 @@ export async function failActiveWork(
     log(root, "WARN", "work failure skill outcome failed", { ref: work.ref }, error);
   });
   await applyWorkToSession(root, next);
-  await notifyCaller(ctx, root, next, finishNotice(next, text));
+  await notifyCallerSoon(ctx, root, next, finishNotice(next, text));
   await pumpQueuedWork(ctx, root, work.toRole);
   return next;
+}
+
+export function failActiveWork(
+  ctx: Ctx,
+  root: string,
+  sessionID: string,
+  reason?: string,
+): Promise<Work | undefined> {
+  const key = completionKey(root, sessionID);
+  const existing = completionInFlight.get(key);
+  if (existing) return existing;
+  const run = failActiveWorkInner(ctx, root, sessionID, reason).finally(() => {
+    if (completionInFlight.get(key) === run) completionInFlight.delete(key);
+  });
+  completionInFlight.set(key, run);
+  return run;
 }
 
 /** Start the oldest queued Work for a now-free worker. */
@@ -353,16 +534,21 @@ export async function pumpQueuedWork(
       (work.status === "running" || work.status === "waiting_input"),
   );
   if (busy) return undefined;
-  const get = ctx.session.get;
-  if (typeof get === "function") {
-    const info = await get({ sessionID: session.sessionID }).catch(() => undefined);
-    const idle = info?.time?.idle;
-    const hostBusy = info?.time?.busy;
-    // Do not steer the next Work into a session that is still finishing the
-    // previous turn; the next session.idle event will pump it.
-    if (hostBusy !== undefined && (idle === undefined || idle < hostBusy)) {
-      return undefined;
-    }
+  const check = await sessionInfoFor(ctx, root, session.sessionID);
+  if (!check.ok) {
+    log(root, "WARN", "work pump skipped: invalid session", {
+      role: toRole,
+      sessionID: session.sessionID,
+      reason: check.reason,
+    });
+    return undefined;
+  }
+  const idle = check.info?.time?.idle;
+  const hostBusy = check.info?.time?.busy;
+  // Do not steer the next Work into a session that is still finishing the
+  // previous turn; the next session.idle event will pump it.
+  if (hostBusy !== undefined && (idle === undefined || idle < hostBusy)) {
+    return undefined;
   }
   for (const candidate of await listQueuedWorks(root, toRole)) {
     const work = await transitionWork(
@@ -398,12 +584,61 @@ export async function pumpQueuedWork(
       );
       if (failed) {
         await applyWorkToSession(root, failed);
-        await notifyCaller(ctx, root, failed, finishNotice(failed, failed.result));
+        await notifyCallerSoon(ctx, root, failed, finishNotice(failed, failed.result));
       }
       return undefined;
     }
   }
   return undefined;
+}
+
+const SCOPED_TOOLS = [
+  "work_delegate",
+  "work_accept",
+  "work_cancel",
+  "work_answer",
+  "team_plan",
+  "team_spawn",
+  "team_verify",
+  "team_merge",
+  "team_cleanup",
+] as const;
+
+function toolNameVariants(name: string): string[] {
+  return [...new Set([name, name.replaceAll("_", ".")])];
+}
+
+function scopedToolKey(key: string, name: string): boolean {
+  return toolNameVariants(name).some(
+    (variant) =>
+      key === variant ||
+      key.endsWith(`.${variant}`) ||
+      key.endsWith(`_${variant}`),
+  );
+}
+
+/**
+ * Non-Chief contexts must not see management tools. The host exposes a mutable
+ * tool map on the context hook; remove exact, dot and underscore key variants.
+ */
+export async function registerWorkToolScope(
+  ctx: Ctx,
+  chiefAgentID: string,
+): Promise<void> {
+  const hook = ctx.session.hook;
+  if (typeof hook !== "function") return;
+  await hook("context", (event) => {
+    const value = event as {
+      agent?: string;
+      tools?: Record<string, unknown>;
+    };
+    if (value.agent === chiefAgentID || !value.tools) return;
+    for (const key of Object.keys(value.tools)) {
+      if (SCOPED_TOOLS.some((name) => scopedToolKey(key, name))) {
+        delete value.tools[key];
+      }
+    }
+  });
 }
 
 export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise<void> {
@@ -472,6 +707,12 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
         const target = sessionForRole(state, value.to);
         if (!target?.sessionID) {
           throw new Error(`role ${value.to} has no session; call team_spawn first`);
+        }
+        const targetCheck = await sessionInfoFor(ctx, root, target.sessionID);
+        if (!targetCheck.ok) {
+          throw new Error(
+            `role ${value.to} session is invalid: ${targetCheck.reason ?? "unknown"}`,
+          );
         }
 
         let sources: WorkAttachmentSource[] = [];
@@ -903,7 +1144,12 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
         const caller = await callerRole(root, context, chiefAgentID);
         const value = input as { workId?: string };
         if (value.workId) {
-          const work = await findWork(root, value.workId);
+          let work = await findWork(root, value.workId);
+          let archived = false;
+          if (!work) {
+            work = await findArchivedWork(root, value.workId);
+            archived = Boolean(work);
+          }
           if (!work) throw new Error(`work not found: ${value.workId}`);
           if (
             caller.role !== "chief" &&
@@ -913,8 +1159,14 @@ export async function registerWorkTools(ctx: Ctx, chiefAgentID: string): Promise
             throw new Error("workers can only read their own work");
           }
           return {
-            content: renderWorkDetail(work),
-            metadata: { ref: work.ref, status: work.status },
+            content: `${renderWorkDetail(work)}${
+              archived ? "\narchived (read-only)" : ""
+            }`,
+            metadata: {
+              ref: work.ref,
+              status: work.status,
+              ...(archived ? { archived: true } : {}),
+            },
           };
         }
         const state = await teamState(root).catch(() => undefined);

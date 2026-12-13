@@ -115,4 +115,27 @@ describe("team_verify work binding", () => {
       ),
     ).rejects.toThrow(/roles must include backend/);
   });
+
+  it("rejects terminal Work states", async () => {
+    const project = await root();
+    await seed(project);
+    for (const status of ["done", "cancelled"] as const) {
+      await createWork(project, {
+        fromRole: "chief",
+        toRole: "backend",
+        goal: `${status} work`,
+        background: "b",
+        acceptance: "a",
+        status,
+        sessionID: "ses_backend",
+      });
+    }
+    const tools = new Map<string, any>();
+    await registerTools(fakeCtx(project, tools), "chief");
+    for (const ref of ["W2", "W3"]) {
+      await expect(
+        tools.get("verify").execute({ workId: ref, commands: ["true"] }, chief),
+      ).rejects.toThrow(/verify requires running\/waiting_input\/review/);
+    }
+  });
 });

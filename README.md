@@ -70,6 +70,14 @@ Only the current project is managed. Workers are top-level sessions; do not crea
 | `work_note` | One-way note on a Work; never wakes anyone |
 | `work_status` | Work board, or one Work’s full state/result |
 
+Work lifecycle notes:
+
+- Terminal Works are archived to `.oh-my-team/works-archive.jsonl`; `work_status` falls back to the archive and marks the result `archived (read-only)`.
+- Completion/failure notices are buffered for 2.5s per caller (`OH_MY_TEAM_WORK_NOTICE_MS`, 0–30000; `0` sends immediately); `work_ask` / `work_answer` stay immediate.
+- Non-Chief contexts do not expose management tools (`work_delegate` / `work_accept` / `work_cancel` / `work_answer`, `team_plan` / `team_spawn` / `team_verify` / `team_merge` / `team_cleanup`).
+- When the optional `sharp` package is installed, large image attachments are downscaled before materialization.
+- `team_verify` only accepts Works in `running`, `waiting_input`, or `review`; it writes a note and does not change Work status.
+
 ### Team
 
 | Tool | Purpose |
